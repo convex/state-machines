@@ -6,7 +6,7 @@ Each machine's states are a plain Convex `v.union` in the schema, one member per
 
 ```bash
 npm install
-npm run check        # tsc on convex/ and scripts/, 34 tests, diagrams up to date
+npm run check        # tsc on convex/, scripts/ and eslint-rules/, 34 tests, diagrams up to date, and lint
 npx tsx scripts/diagrams.ts                # rewrite docs/diagrams.md
 CONVEX_AGENT_MODE=anonymous npx convex dev --local-cloud-port 3240 --local-site-port 3241
 npx convex run seed:seed                   # Mia, "Space cat game" (v1, v2), "Maths quiz"
@@ -167,7 +167,7 @@ The links are data on transitions, so the manifest and the diagrams can draw the
 - **Compile time.** `ctx.db.patch("projects", id, { stage: ... })` is an error (`"stage belongs to a machine: use its send()"`), as are `stageRev`, `versions.build`, inserting a project or version (`"projects rows are created by their machine's create()"`) and replacing one.
 - **Runtime.** The same wrapper throws `STATE_WRITE_OUTSIDE_MACHINE` if a write changes a machine's fields, so casts and plain JS are caught too. Effects get it as well. The library writes through the db underneath. Tested in `writeGuard.test.ts`.
 
-It only covers code that uses these builders. A raw `mutation` from `_generated/server`, a dashboard edit or an import can still write anything. A lint rule against importing the raw builders would close the first. It also costs a read: a patch or replace on a machine's table reads the row first, to see whether a machine field changed.
+It only covers code that uses these builders. A raw `mutation` from `_generated/server`, a dashboard edit or an import can still write anything. The lint rules in `eslint-rules/` close most of the first: `no-direct-state-writes` flags a patch, insert or replace that writes a machine's state field from anywhere, and `no-optional-on-machine-tables` stops a table that holds a machine's state from growing optional fields beside it (see `eslint-rules/README.md` for what each one misses). It also costs a read: a patch or replace on a machine's table reads the row first, to see whether a machine field changed.
 
 ## What got simpler
 
