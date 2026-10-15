@@ -313,18 +313,21 @@ export type Implementation<DM extends GenericDataModel, C> = ([
 // ------------------------------------------------- Checking the rules' types
 
 // `defineMachine` infers the rules as one literal type, C, then checks C
-// against this mirror of itself, built from the schema's types. A typo, a
-// target that isn't a state, a missing data producer or a guard that doesn't
-// exist fails on that exact property.
+// against this mirror of itself, built from the schema's types. Where
+// something's wrong, the mirror holds a sentence saying what, so the error
+// lands on that property and reads like a reason: "refund returns failed's
+// data, not ready's". (A conflicting literal there instead would collapse
+// the whole intersection to `never`, with a useless message.)
 type GuardName<C> = keyof GuardsOf<C> & string;
 type EventName<C> = (keyof EventsOf<C> | keyof ReceivesOf<C>) & string;
-type EffectsReturning<C, K> = {
-  [E in keyof EffectsOf<C>]: EffectsOf<C>[E] extends { returns: K } ? E : never;
-}[keyof EffectsOf<C>];
 type TransitionKey = keyof TransitionRule | "ms";
-type NoExtraKeys<T> = {
-  [P in Exclude<keyof T, TransitionKey>]: "not a transition option";
-};
+type ToOf<X> = X extends { to: infer P } ? P : never;
+type FirstProblem<Problems extends unknown[]> = Problems extends [infer Head, ...infer Rest]
+  ? [Head] extends [never]
+    ? FirstProblem<Rest>
+    : Head
+  : never;
+type OrFine<Problem> = [Problem] extends [never] ? unknown : Problem;
 
 type PathIn<DM extends GenericDataModel, C, From> =
   IsTopLevel<C> extends true
@@ -332,29 +335,51 @@ type PathIn<DM extends GenericDataModel, C, From> =
     :
         | (Exclude<keyof Doc<DM, TableOf<C>>, FieldOf<C>> & string)
         | `${FieldOf<C>}.${keyof MemberOf<StateUnion<DM, C>, From> & string}`;
-type SendCheck<DM extends GenericDataModel, C, From> = {
-  machine: string;
-  event: string;
-  to: PathIn<DM, C, From>;
-};
 
-type TransitionCheck<DM extends GenericDataModel, C, From, T, CanStay> = {
-  guard?: GuardName<C> | readonly GuardName<C>[];
-  sends?: SendCheck<DM, C, From> | readonly SendCheck<DM, C, From>[];
-  starts?: string | readonly string[];
-  label?: string;
-  note?: string;
-  description?: string;
-} & NoExtraKeys<T> &
-  (T extends { to: infer To }
-    ? To extends StatesOf<DM, C>
-      ? { to: To } & (IsEmpty<DataOf<DM, C, To>> extends true
-          ? { effect?: EffectsReturning<C, To> }
-          : { effect: EffectsReturning<C, To> })
-      : { to: StatesOf<DM, C> }
-    : CanStay extends true
-      ? { to?: undefined; effect?: EffectsReturning<C, From> }
-      : { to: StatesOf<DM, C> });
+type ExtraKeyProblem<T> = [Exclude<keyof T, TransitionKey>] extends [never]
+  ? never
+  : `${Exclude<keyof T, TransitionKey> & string} isn't a transition option`;
+type GuardProblem<C, T> = T extends { guard: infer G }
+  ? [Exclude<Flat<G>, GuardName<C>>] extends [never]
+    ? never
+    : `guard ${Exclude<Flat<G>, GuardName<C>> & string} isn't declared in guards`
+  : never;
+type EffectFor<C, E, Target> = E extends keyof EffectsOf<C>
+  ? EffectsOf<C>[E] extends { returns: Target }
+    ? never
+    : `${E & string} returns ${ReturnsOf<C, E> & string}'s data, not ${Target & string}'s`
+  : `effect ${E & string} isn't declared in effects`;
+type EffectProblem<DM extends GenericDataModel, C, From, T, CanStay> = T extends {
+  to: infer To;
+}
+  ? To extends StatesOf<DM, C>
+    ? T extends { effect: infer E }
+      ? EffectFor<C, E, To>
+      : IsEmpty<DataOf<DM, C, To>> extends true
+        ? never
+        : `${To & string} has data, so this needs an effect that returns it`
+    : `${To & string} isn't a state in the schema's union`
+  : CanStay extends true
+    ? T extends { effect: infer E }
+      ? EffectFor<C, E, From>
+      : never
+    : "this needs a `to`";
+type SendsProblem<DM extends GenericDataModel, C, From, T> = T extends { sends: infer S }
+  ? [Exclude<ToOf<Flat<S>>, PathIn<DM, C, From>>] extends [never]
+    ? never
+    : `sends via ${Exclude<ToOf<Flat<S>>, PathIn<DM, C, From>> & string}, which isn't a field here`
+  : never;
+
+type TransitionCheck<DM extends GenericDataModel, C, From, T, CanStay> = OrFine<
+  FirstProblem<
+    [
+      ExtraKeyProblem<T>,
+      EffectProblem<DM, C, From, T, CanStay>,
+      GuardProblem<C, T>,
+      SendsProblem<DM, C, From, T>,
+    ]
+  >
+>;
 
 type OnCheck<DM extends GenericDataModel, C, From, On, CanStay> = {
   [E in keyof On]: E extends EventName<C>
@@ -365,9 +390,6 @@ type OnCheck<DM extends GenericDataModel, C, From, On, CanStay> = {
 };
 
 type StateCheck<DM extends GenericDataModel, C, K, R> = {
-  label?: string;
-  description?: string;
-  final?: true;
   on?: OnCheck<DM, C, K, OnOf<R>, true>;
 } & (K extends TimedStates<StateUnion<DM, C>>
   ? // A timer always moves on: the member needs its timer while it stays.
@@ -375,8 +397,6 @@ type StateCheck<DM extends GenericDataModel, C, K, R> = {
   : { after?: "add `timer: machineTimer` to this state's member in the schema" });
 
 type GroupCheck<DM extends GenericDataModel, C, G> = {
-  label?: string;
-  description?: string;
   states: readonly StatesOf<DM, C>[];
   // A group's transitions need a `to`: staying put means a different data
   // shape in each of its states.
@@ -387,19 +407,26 @@ type FieldsWith<DM extends GenericDataModel, T, Shape> = {
   [F in keyof Doc<DM, T>]: Doc<DM, T>[F] extends Shape ? F : never;
 }[keyof Doc<DM, T>] &
   string;
+// For a string-valued option the reason is an object: two different string
+// literals would intersect to never, and the message with them.
+type Is<X, Allowed, Problem extends string> = [X] extends [Allowed]
+  ? unknown
+  : { problem: Problem };
 
 export type Validate<DM extends GenericDataModel, C> = {
-  table: TableNamesInDataModel<DM>;
-  field?: FieldsWith<DM, TableOf<C>, { status: string }>;
-  rev?: FieldsWith<DM, TableOf<C>, number>;
-  initial: StatesOf<DM, C>;
+  table: Is<TableOf<C>, TableNamesInDataModel<DM>, "not a table in the schema">;
+  field?: Is<FieldOf<C>, FieldsWith<DM, TableOf<C>, { status: string }>, "not a union field (with `status`) on this table">;
+  rev?: Is<RevOf<C>, FieldsWith<DM, TableOf<C>, number>, "not a number field on this table">;
+  initial: Is<InitialOf<C>, StatesOf<DM, C>, "not a state in the schema's union">;
   events: {
     [E in keyof EventsOf<C>]: E extends `$${string}`
       ? "names starting with $ are reserved"
       : PropertyValidators;
   };
   effects?: {
-    [E in keyof EffectsOf<C>]: { description: string; returns: StatesOf<DM, C> };
+    [E in keyof EffectsOf<C>]: {
+      returns: Is<ReturnsOf<C, E>, StatesOf<DM, C>, "not a state in the schema's union">;
+    };
   };
   groups?: { [Gp in keyof GroupsOf<C>]: GroupCheck<DM, C, GroupsOf<C>[Gp]> };
   // Every state in the union, and nothing else.
@@ -528,6 +555,7 @@ export type ErrorCode =
   | "LINK_LOOP"
   | "UNDECLARED_START"
   | "UNDECLARED_SEND"
+  | "BAD_EFFECT_DATA"
   | "STATE_WRITE_OUTSIDE_MACHINE";
 
 export function fail(code: ErrorCode, message: string): never {
@@ -1155,6 +1183,18 @@ export function machinesFor<Schema extends GenericSchema>(
           });
       } finally {
         steps.pop();
+      }
+
+      // Only the target state's own data. On a row union an extra key could
+      // be a shared field, and the step would rewrite it by the back door.
+      if (data) {
+        const allowed = shape.members.get(to)!.data;
+        const extra = Object.keys(data).filter((key) => !allowed.includes(key));
+        if (extra.length)
+          fail(
+            "BAD_EFFECT_DATA",
+            `${rules.id}'s ${effectName} returned ${extra.join(", ")} for "${to}", whose data is ${allowed.join(", ") || "nothing"}.`,
+          );
       }
 
       // Read again: the effect may have changed the app's own fields.
