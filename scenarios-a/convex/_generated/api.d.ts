@@ -30,6 +30,8 @@ import type * as subscription_states from "../subscription/states.js";
 import type * as subscription_subscription from "../subscription/subscription.js";
 import type * as subscription_subscriptions from "../subscription/subscriptions.js";
 import type * as ticket_states from "../ticket/states.js";
+import type * as ticket_ticket from "../ticket/ticket.js";
+import type * as ticket_tickets from "../ticket/tickets.js";
 import type * as timers from "../timers.js";
 
 import type {
@@ -61,6 +63,8 @@ declare const fullApi: ApiFromModules<{
   "subscription/subscription": typeof subscription_subscription;
   "subscription/subscriptions": typeof subscription_subscriptions;
   "ticket/states": typeof ticket_states;
+  "ticket/ticket": typeof ticket_ticket;
+  "ticket/tickets": typeof ticket_tickets;
   timers: typeof timers;
 }>;
 

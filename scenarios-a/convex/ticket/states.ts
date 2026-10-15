@@ -19,7 +19,10 @@ export const ticketLifecycle = v.union(
 // create can't start another machine on the row in a state with a timer.
 export const firstResponseSla = v.union(
   v.object({ status: v.literal("not_started") }),
-  v.object({ status: v.literal("due"), timer: machineTimer }),
+  // Due an hour after an urgent ticket opens, 8 hours after a normal one.
+  // The library arms a state's timer at one fixed `after.ms`, so the time is
+  // in the data and lib/dueAt.ts moves the timer to it.
+  v.object({ status: v.literal("due"), dueAt: v.number(), timer: machineTimer }),
   v.object({ status: v.literal("met"), respondedAt: v.number() }),
   v.object({ status: v.literal("breached"), breachedAt: v.number() }),
 );
