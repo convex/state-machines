@@ -1,0 +1,28 @@
+import { customCtx, customMutation } from "convex-helpers/server/customFunctions";
+import {
+  internalMutation as rawInternalMutation,
+  mutation as rawMutation,
+  type MutationCtx as RawMutationCtx,
+} from "./_generated/server";
+import { guardWrites } from "./machines";
+import { payment } from "./order/payment";
+import { fulfilment } from "./order/fulfilment";
+
+// The app's mutation builders. Their `ctx.db` can't write any machine's
+// fields (a compile error, and STATE_WRITE_OUTSIDE_MACHINE at runtime); the
+// machines write through the db underneath. App code imports `mutation` from
+// here, not from ./_generated/server. Importing this file also loads every
+// machine, which is what registers them for links, timers and the guard.
+const guard = guardWrites([payment, fulfilment]);
+
+/** The ctx these mutations' handlers get, for helpers they call. */
+export type MutationCtx = Omit<RawMutationCtx, "db"> & { db: ReturnType<typeof guard> };
+
+export const mutation = customMutation(
+  rawMutation,
+  customCtx((ctx) => ({ db: guard(ctx.db) })),
+);
+export const internalMutation = customMutation(
+  rawInternalMutation,
+  customCtx((ctx) => ({ db: guard(ctx.db) })),
+);
