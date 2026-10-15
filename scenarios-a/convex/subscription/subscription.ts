@@ -27,6 +27,7 @@ export const PERIOD_MS = 30 * DAY;
 /** Dunning: the failed invoice is retried this many days after it first failed. */
 export const DUNNING_DAYS = [1, 3, 7];
 export const PRICES = { basic: 10, pro: 30 } as const;
+export const GRACE_MS = 3 * DAY;
 
 const providerEvent = { occurredAt: v.number() };
 
@@ -67,6 +68,7 @@ export const subscription = defineMachine({
     startDunning: { returns: "past_due", description: "The first retry is due in a day." },
     retryCharge: { returns: "charging", description: "Asks the provider to retry the invoice." },
     nextRetry: { returns: "past_due", description: "Schedules the next retry: day 3, then day 7." },
+    startGrace: { returns: "grace", description: "Keeps access for 3 more days." },
     cancelUnpaid: { returns: "canceled", description: "Gives up on the invoice." },
     pause: { returns: "paused", description: "Pauses billing until the date given." },
     resume: { returns: "active", description: "A new period starts." },
@@ -76,12 +78,12 @@ export const subscription = defineMachine({
   groups: {
     live: {
       label: "Live",
-      states: ["trialing", "active", "past_due", "charging", "paused"],
+      states: ["trialing", "active", "past_due", "charging", "grace", "paused"],
       on: { CANCEL: { to: "canceled", effect: "cancelRequested", label: "Cancel" } },
     },
     owing: {
       label: "Owing",
-      states: ["past_due", "charging"],
+      states: ["past_due", "charging", "grace"],
       on: { RENEWED: { to: "active", guard: "newer", effect: "renew", label: "Paid" } },
     },
   },
@@ -113,9 +115,14 @@ export const subscription = defineMachine({
       on: {
         PAYMENT_FAILED: oneOf(
           { to: "past_due", guard: ["newer", "retriesLeft"], effect: "nextRetry", label: "Retry fails" },
-          { to: "canceled", guard: "newer", effect: "cancelUnpaid", label: "Last retry fails" },
+          { to: "grace", guard: "newer", effect: "startGrace", label: "Last retry fails" },
         ),
       },
+    },
+    grace: {
+      label: "Grace period",
+      description: "The last retry failed. Access continues for 3 days.",
+      after: { ms: GRACE_MS, to: "canceled", effect: "cancelUnpaid", label: "Grace ends" },
     },
     paused: {
       label: "Paused",
@@ -178,6 +185,11 @@ export const subscription = defineMachine({
       retries: state.retries + 1,
       nextRetryAt: state.failedAt + DUNNING_DAYS[state.retries + 1] * DAY,
     }),
+    startGrace: async (_ctx, { state }) => ({
+      plan: state.plan,
+      invoiceId: state.invoiceId,
+      endsAt: Date.now() + GRACE_MS,
+    }),
     cancelUnpaid: async (_ctx, { state }) => ({ plan: state.plan, canceledAt: Date.now(), reason: "unpaid" as const }),
     pause: async (_ctx, { state, event }) => ({ plan: state.plan, resumeAt: event.resumeAt }),
     resume: async (_ctx, { state }) => ({
@@ -204,3 +216,18 @@ function proration(state: Active, to: Active["plan"]) {
   const left = (state.periodEnd - Date.now()) / (state.periodEnd - state.periodStart);
   return Math.round((PRICES[to] - PRICES[state.plan]) * left * 100) / 100;
 }
+
+/**
+ * Whether the customer can use the product, per state. A record over every
+ * status, so adding a state is a compile error here until someone decides.
+ * A check written as `status === "active" || ...` would quietly say no.
+ */
+export const hasAccess = {
+  trialing: true,
+  active: true,
+  past_due: true,
+  charging: true,
+  grace: true,
+  paused: false,
+  canceled: false,
+} satisfies Record<(typeof subscription)["~types"]["status"], boolean>;

@@ -40,6 +40,15 @@ export const subscriptionBilling = v.union(
     failedAt: v.number(),
     retries: v.number(),
   }),
+  // Added later (the migration in the README): the last retry failed, and
+  // the customer keeps access for 3 more days before it's canceled.
+  v.object({
+    status: v.literal("grace"),
+    plan,
+    invoiceId: v.string(),
+    endsAt: v.number(),
+    timer: machineTimer,
+  }),
   // Paused by the customer until `resumeAt`.
   v.object({ status: v.literal("paused"), plan, resumeAt: v.number(), timer: machineTimer }),
   v.object({

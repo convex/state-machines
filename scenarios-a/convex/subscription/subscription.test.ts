@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api, internal } from "../_generated/api";
+import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { advance, errorOf, initConvexTest } from "../test.setup";
-import { DAY, PERIOD_MS, TRIAL_MS } from "./subscription";
+import { DAY, GRACE_MS, PERIOD_MS, TRIAL_MS, subscription } from "./subscription";
 
 // Scenario 2: a SaaS subscription. The trial, the dunning retries and pauses
 // are timers on fake time; the provider's webhooks are the internal endpoint
@@ -152,7 +152,7 @@ describe("the provider's webhooks", () => {
     });
   });
 
-  test("dunning: retries on days 1, 3 and 7, then canceled as unpaid", async () => {
+  test("dunning: retries on days 1, 3 and 7, then 3 days' grace, then canceled as unpaid", async () => {
     const s = await activeSetup("broke_inc");
     const failedAt = Date.now();
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: failedAt, invoiceId: "in_1" });
@@ -161,7 +161,24 @@ describe("the provider's webhooks", () => {
       expect(await s.billing(), `day ${day - 1}`).toMatchObject({ status: "past_due", retries, nextRetryAt: failedAt + day * DAY });
     }
     await advance(s.t, failedAt + 7 * DAY + 1_000 - Date.now(), 60_000);
+    expect(await s.billing()).toMatchObject({ status: "grace", invoiceId: "in_1" });
+    await advance(s.t, GRACE_MS, 60_000);
     expect(await s.billing()).toMatchObject({ status: "canceled", reason: "unpaid" });
+  });
+
+  test("paying in the grace period makes it active again (the migration's group membership)", async () => {
+    const s = await activeSetup("broke_inc");
+    const failedAt = Date.now();
+    await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: failedAt, invoiceId: "in_1" });
+    await advance(s.t, 7 * DAY + 1_000, 60_000);
+    expect((await s.billing()).status).toBe("grace");
+    // Without `grace` in the `owing` group, this compiles and is refused.
+    const now = Date.now();
+    expect(
+      await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }),
+    ).toMatchObject({ status: "transitioned", from: "grace", to: "active" });
+    await advance(s.t, GRACE_MS, 60 * 60 * 1000);
+    expect((await s.billing()).status).toBe("active");
   });
 
   test("canceled is final: a late webhook is refused, not applied", async () => {
@@ -175,5 +192,35 @@ describe("the provider's webhooks", () => {
     // Leaving past_due dropped the retry's timer.
     await advance(s.t, 8 * DAY, 60 * 60 * 1000);
     expect(await s.billing()).toMatchObject({ status: "canceled", reason: "requested" });
+  });
+});
+
+describe("after a deploy that changes the machine", () => {
+  test("a row from before it: its steps name a version whose manifest was never stored", async () => {
+    const t = initConvexTest();
+    // As an earlier deploy left it. This version of the machine hasn't
+    // created a row yet, and only create() stores a version's manifest.
+    const id = await t.run((ctx) =>
+      ctx.db.insert("subscriptions", {
+        accountId: "old",
+        billing: { status: "active", plan: "basic", periodStart: Date.now(), periodEnd: Date.now() + PERIOD_MS },
+        billingRev: 7,
+        providerEventAt: 0,
+      }),
+    );
+    await t.mutation(internal.subscription.subscriptions.providerEvent, {
+      subscriptionId: id,
+      eventId: "evt_1",
+      event: { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" },
+    });
+    const { page } = await t.query(components.machineHistory.lib.history, {
+      machine: "subscription",
+      subject: id,
+      paginationOpts: { numItems: 10, cursor: null },
+    });
+    expect(page).toMatchObject([{ rev: 8, from: "active", to: "past_due", version: subscription.version }]);
+    expect(
+      await t.query(components.machineHistory.lib.manifest, { machine: "subscription", version: subscription.version }),
+    ).toBeNull();
   });
 });
