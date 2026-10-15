@@ -29,7 +29,7 @@ versions: defineTable({
   ...audit,                                      // a spread whose fields are optional
   meta: v.object({ failedAt: v.optional(v.number()) }),   // nested in a plain object
 }),
-projects: defineTable({ stage: v.optional(projectStage), ... }),   // the state itself
+projects: defineTable({ stage: v.optional(projectStage), stageRev: v.optional(v.number()) }),   // the state, or its rev
 ```
 
 and, in any state union, a field that's optional in every member, which is the same field moved inside to get past the first check:

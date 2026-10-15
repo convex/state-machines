@@ -11,7 +11,7 @@ import { looseFields } from "./schema-check";
 // then on the agent mistakes the lint rule's tests use.
 
 const advice =
-  "State-specific data goes in its state's member of the union (repeated with a shared spread if several states have it); if every state has it, make it a required field. Only app data that's optional in every state belongs in `allowed`, with the reason.";
+  "State-specific data goes in its state's member of the union (repeated with a shared spread if several states have it); if every state has it, make it a required field. Only app data that's optional in every state goes in `allowed` in eslint-rules/schema-check.test.ts, with the reason";
 
 // Paths that may stay optional or nullable, each with its reason: this
 // check's eslint-disable. Nothing needs one today.

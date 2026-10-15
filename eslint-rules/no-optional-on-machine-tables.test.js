@@ -168,13 +168,8 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
             "projects.stage holds the project machine's state, so it must be required: every row is in exactly one state. For 'not started yet', add a state to projectStage in ./states instead.",
         },
         {
-          messageId: "optional",
-          data: {
-            path: "projects.stageRev",
-            how: "optional",
-            owner: "the project machine's state (projects.stage)",
-            union: "projectStage in ./states",
-          },
+          message:
+            "projects.stageRev is the project machine's rev, so it must be required: the machine sets it when it creates the row and bumps it on every step. Create the row with `project.create(ctx, fields)` rather than inserting it without one.",
         },
       ],
     },

@@ -38,6 +38,8 @@ export default {
       optional: `{{path}} is {{how}}, on a table that holds {{owner}}. If one state has it, put it in that state's member of {{union}}; if several do, repeat it in each of their members with a shared spread; if every state does, make it a required field here. Only if it's app data that's optional in every state, keep it and say why: ${disable}.`,
       optionalState:
         "{{path}} holds {{owner}}, so it must be required: every row is in exactly one state. For 'not started yet', add a state to {{union}} instead.",
+      optionalRev:
+        "{{path}} is the {{machine}} machine's rev, so it must be required: the machine sets it when it creates the row and bumps it on every step. Create the row with `{{create}}.create(ctx, fields)` rather than inserting it without one.",
       optionalEverywhere: `{{field}} is {{how}} in every member of {{union}}, so it isn't any state's data. If every state has it, make it required; if only some do, keep it in just those states' members, with a shared spread. Only if it's app data that's optional in every state, keep it and say why: ${disable}.`,
     },
   },
@@ -235,21 +237,26 @@ export default {
           doc.fields.find((field) => field.name === firstState),
           `${table}.${firstState}`,
         );
+        // A machine's rev is its bookkeeping: the library sets it on create.
+        const revs = new Map(configured.filter((machine) => machine.rev).map((machine) => [machine.rev, machine]));
         for (const field of doc.fields) {
-          if (!stateFields.has(field.name)) continue;
-          if (field.view.optional)
+          if (!field.view.optional) continue;
+          const path = `${table}.${field.name}`;
+          if (stateFields.has(field.name))
             context.report({
               node: field.node,
               messageId: "optionalState",
-              data: {
-                path: `${table}.${field.name}`,
-                owner: stateFields.get(field.name),
-                union: unionName(field, `${table}.${field.name}`),
-              },
+              data: { path, owner: stateFields.get(field.name), union: unionName(field, path) },
+            });
+          else if (revs.has(field.name))
+            context.report({
+              node: field.node,
+              messageId: "optionalRev",
+              data: { path, machine: revs.get(field.name).id, create: revs.get(field.name).export },
             });
         }
         checkFields(
-          doc.fields.filter((field) => !stateFields.has(field.name)),
+          doc.fields.filter((field) => !stateFields.has(field.name) && !revs.has(field.name)),
           table,
           owner,
           union,
