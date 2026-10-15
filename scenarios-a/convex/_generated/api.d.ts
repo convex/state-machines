@@ -22,7 +22,10 @@ import type * as order_payment from "../order/payment.js";
 import type * as order_provider from "../order/provider.js";
 import type * as order_states from "../order/states.js";
 import type * as order_stock from "../order/stock.js";
+import type * as subscription_provider from "../subscription/provider.js";
 import type * as subscription_states from "../subscription/states.js";
+import type * as subscription_subscription from "../subscription/subscription.js";
+import type * as subscription_subscriptions from "../subscription/subscriptions.js";
 import type * as ticket_states from "../ticket/states.js";
 import type * as timers from "../timers.js";
 
@@ -47,7 +50,10 @@ declare const fullApi: ApiFromModules<{
   "order/provider": typeof order_provider;
   "order/states": typeof order_states;
   "order/stock": typeof order_stock;
+  "subscription/provider": typeof subscription_provider;
   "subscription/states": typeof subscription_states;
+  "subscription/subscription": typeof subscription_subscription;
+  "subscription/subscriptions": typeof subscription_subscriptions;
   "ticket/states": typeof ticket_states;
   timers: typeof timers;
 }>;
