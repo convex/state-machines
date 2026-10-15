@@ -1,0 +1,24 @@
+{
+  "name": "convex-native-v2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "convex dev",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p convex && tsc --noEmit -p .",
+    "diagrams": "tsx scripts/diagrams.ts",
+    "check": "npm run typecheck && npm test && tsx scripts/diagrams.ts --check"
+  },
+  "dependencies": {
+    "convex": "1.46.0",
+    "convex-helpers": "0.1.128"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
+    "@types/node": "^24.19.2",
+    "convex-test": "0.0.61",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.10"
+  }
+}
