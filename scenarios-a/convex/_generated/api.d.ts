@@ -10,6 +10,8 @@
 
 import type * as approval_states from "../approval/states.js";
 import type * as functions from "../functions.js";
+import type * as job_job from "../job/job.js";
+import type * as job_jobs from "../job/jobs.js";
 import type * as job_states from "../job/states.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_dueAt from "../lib/dueAt.js";
@@ -33,6 +35,8 @@ import type {
 declare const fullApi: ApiFromModules<{
   "approval/states": typeof approval_states;
   functions: typeof functions;
+  "job/job": typeof job_job;
+  "job/jobs": typeof job_jobs;
   "job/states": typeof job_states;
   "lib/auth": typeof lib_auth;
   "lib/dueAt": typeof lib_dueAt;
