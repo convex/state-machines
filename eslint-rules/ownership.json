@@ -1,0 +1,64 @@
+{
+  "generatedBy": "npx tsx eslint-rules/ownership.ts",
+  "machines": [
+    {
+      "id": "lampColor",
+      "module": "convex/fixtures/shapes.fixture.ts",
+      "export": "lampColor",
+      "table": "lamps",
+      "field": "color",
+      "rev": null,
+      "owned": [
+        "color"
+      ]
+    },
+    {
+      "id": "lampPower",
+      "module": "convex/fixtures/shapes.fixture.ts",
+      "export": "lampPower",
+      "table": "lamps",
+      "field": "power",
+      "rev": null,
+      "owned": [
+        "power"
+      ]
+    },
+    {
+      "id": "ticket",
+      "module": "convex/fixtures/shapes.fixture.ts",
+      "export": "ticket",
+      "table": "tickets",
+      "field": null,
+      "rev": "rev",
+      "owned": [
+        "status",
+        "openedBy",
+        "resolution",
+        "rev"
+      ]
+    },
+    {
+      "id": "project",
+      "module": "convex/project.ts",
+      "export": "project",
+      "table": "projects",
+      "field": "stage",
+      "rev": "stageRev",
+      "owned": [
+        "stage",
+        "stageRev"
+      ]
+    },
+    {
+      "id": "version",
+      "module": "convex/version.ts",
+      "export": "version",
+      "table": "versions",
+      "field": "build",
+      "rev": null,
+      "owned": [
+        "build"
+      ]
+    }
+  ]
+}

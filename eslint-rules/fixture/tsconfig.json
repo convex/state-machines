@@ -1,0 +1,13 @@
+{
+  // For the type-aware RuleTester cases: each is linted as file.ts here,
+  // and can import convex's types from the repo's node_modules.
+  "compilerOptions": {
+    "strict": true,
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["*.ts"]
+}

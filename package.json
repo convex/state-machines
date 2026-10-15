@@ -5,9 +5,11 @@
   "scripts": {
     "dev": "convex dev",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p convex && tsc --noEmit -p .",
+    "typecheck": "tsc --noEmit -p convex && tsc --noEmit -p . && tsc --noEmit -p eslint-rules",
+    "lint": "tsx eslint-rules/ownership.ts --check && eslint . && vitest run --config eslint-rules/vitest.config.ts",
+    "lint:ownership": "tsx eslint-rules/ownership.ts",
     "diagrams": "tsx scripts/diagrams.ts",
-    "check": "npm run typecheck && npm test && tsx scripts/diagrams.ts --check"
+    "check": "npm run typecheck && npm test && npm run lint && tsx scripts/diagrams.ts --check"
   },
   "dependencies": {
     "convex": "1.46.0",
@@ -17,8 +19,10 @@
     "@edge-runtime/vm": "^5.0.0",
     "@types/node": "^24.19.2",
     "convex-test": "0.0.61",
+    "eslint": "^10.12.0",
     "tsx": "^4.20.0",
     "typescript": "~5.9.3",
+    "typescript-eslint": "^8.71.2",
     "vitest": "^4.1.10"
   }
 }
