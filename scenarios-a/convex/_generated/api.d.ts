@@ -8,6 +8,9 @@
  * @module
  */
 
+import type * as approval_approval from "../approval/approval.js";
+import type * as approval_approvals from "../approval/approvals.js";
+import type * as approval_review from "../approval/review.js";
 import type * as approval_states from "../approval/states.js";
 import type * as functions from "../functions.js";
 import type * as job_job from "../job/job.js";
@@ -36,6 +39,9 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  "approval/approval": typeof approval_approval;
+  "approval/approvals": typeof approval_approvals;
+  "approval/review": typeof approval_review;
   "approval/states": typeof approval_states;
   functions: typeof functions;
   "job/job": typeof job_job;

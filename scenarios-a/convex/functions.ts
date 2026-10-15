@@ -4,6 +4,8 @@ import {
   mutation as rawMutation,
   type MutationCtx as RawMutationCtx,
 } from "./_generated/server";
+import { approval } from "./approval/approval";
+import { review } from "./approval/review";
 import { job } from "./job/job";
 import { guardWrites } from "./machines";
 import { fulfilment } from "./order/fulfilment";
@@ -15,7 +17,7 @@ import { subscription } from "./subscription/subscription";
 // machines write through the db underneath. App code imports `mutation` from
 // here, not from ./_generated/server. Importing this file also loads every
 // machine, which is what registers them for links, timers and the guard.
-const guard = guardWrites([payment, fulfilment, subscription, job]);
+const guard = guardWrites([payment, fulfilment, subscription, review, approval, job]);
 
 /** The ctx these mutations' handlers get, for helpers they call. */
 export type MutationCtx = Omit<RawMutationCtx, "db"> & { db: ReturnType<typeof guard> };
