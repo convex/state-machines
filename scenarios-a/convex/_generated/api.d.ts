@@ -18,6 +18,7 @@ import type * as job_jobs from "../job/jobs.js";
 import type * as job_states from "../job/states.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_dueAt from "../lib/dueAt.js";
+import type * as lib_oneOf from "../lib/oneOf.js";
 import type * as machines from "../machines.js";
 import type * as order_fulfilment from "../order/fulfilment.js";
 import type * as order_orders from "../order/orders.js";
@@ -51,6 +52,7 @@ declare const fullApi: ApiFromModules<{
   "job/states": typeof job_states;
   "lib/auth": typeof lib_auth;
   "lib/dueAt": typeof lib_dueAt;
+  "lib/oneOf": typeof lib_oneOf;
   machines: typeof machines;
   "order/fulfilment": typeof order_fulfilment;
   "order/orders": typeof order_orders;

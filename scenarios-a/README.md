@@ -4,7 +4,7 @@ A stress test of the v2 design (`../README.md`, `../convex/lib/machine.ts`) on f
 
 ```bash
 cd scenarios-a       # no node_modules of its own: everything resolves from the root's
-npm run check        # tsc on convex/ and scripts/, 38 tests, the diagrams (docs/ and this README) up to date
+npm run check        # tsc on convex/ and scripts/, 39 tests, the diagrams (docs/ and this README) up to date
 npm run diagrams     # rewrite docs/diagrams.md and the diagram blocks in this README
 ```
 
@@ -54,9 +54,13 @@ None needed a different design, and none fit as is. Only the order needed no loc
 - **The write guard protects the state, not what the rules depend on.** The join counts approvals by `round`, the webhook guard compares `providerEventAt`, the clocks were set from `priority`, and stock is shared by every order. All are app data any mutation can write, and each can break a machine without touching its state.
 - **Every timed state's member has a `timer`, but most real timers here weren't a fixed time after entry.** Of the 12 timed states, 5 needed a due time from their data. "Leaving the state drops the timer" held up everywhere; "when it's due" is too simple.
 
+### On the agent-proofing notes
+
+The write guard caught every direct state write tried, in all five: at compile time (the `types.check.ts` probes) and at runtime, through casts (`writeGuard.test.ts`). The optional fields are the weak side. The root's lint rules (`../eslint-rules/`, added while this ran) refuse an optional or nullable field on a table that holds a machine's state, which by their README covers most of the temptations in the notes below (`refundReason?`, `slaPausedAt?`, `lastHeartbeatAt?` on the row). But they skip `scenarios-*/` (there's no ownership file for this app), and they allow what's left: optional data inside one state's member (`graceEndsAt?` in `past_due` is the migration's hidden state), and required app fields the rules depend on (`round`, `providerEventAt`, `priority`, stock).
+
 ### Checks
 
-`npm run check`, after the last change: `tsc --noEmit` clean on `convex/` and on `scripts/`; 38 tests in 6 files pass (order 9, subscription 10, approval 6, ticket 6, jobs 6, links 1); `docs/diagrams.md` and this README's diagrams are up to date; every `@ts-expect-error` in the five `types.check.ts` files is a real error. `checkLinks` finds no problems across the nine machines. `_generated/api.d.ts` was extended by hand for the new modules, in the generator's format, while the machine was in use; see the end of this file for whether codegen on a local backend agrees.
+`npm run check`, after the last change: `tsc --noEmit` clean on `convex/` and on `scripts/`; 39 tests in 7 files pass (order 9, subscription 10, approval 6, ticket 6, jobs 6, links 1, write guard 1); `docs/diagrams.md` and this README's diagrams are up to date; every `@ts-expect-error` in the five `types.check.ts` files is a real error. `checkLinks` finds no problems across the nine machines. `npm run codegen` (a local anonymous backend on ports 3250 and 3251) pushed every function and schema, and its `_generated/api.d.ts` matched the hand-edited one apart from one module line I'd missed (`lib/oneOf`). The Mermaid wasn't rendered here.
 
 ---
 
@@ -320,7 +324,7 @@ Not tried here, but it follows: removing or renaming a state is a data migration
 **Library changes wanted.** `after: { at }` (gap 1), lists that type-check (gap 2), a guard per event (gap 8), machine-owned shared fields (gap 6), manifests registered on a version's first step (gap 9).
 
 **Agent-proofing.**
-- *Optional fields.* The migration is where an agent reaches for one: `graceEndsAt?: number` on `past_due`, or on the row, instead of a state. It compiles, and nothing in the library can see that the state machine just grew a hidden state. `plan` as a plain top-level field is the obvious design too, and then any mutation changes it without proration.
+- *Optional fields.* The migration is where an agent reaches for one: `graceEndsAt?: number` on `past_due`, or on the row, instead of a state. It compiles, and nothing in the library can see that the machine just grew a hidden state. The root's lint rules would refuse it on the row, but not inside `past_due`'s member. `plan` as a plain top-level field is the obvious design too, and then any mutation changes it without proration.
 - *Direct writes.* Changing the plan by patching `billing`, or touching `billingRev`, is a compile error and throws at runtime (probe). Caught. An effect that forgets `plan` is a compile error (probe).
 - *Not caught.* `providerEventAt` is app data, and a time in the future blocks every webhook until then (probe). A new webhook transition without `newer` compiles. A send that skips `align` leaves `paused` firing 30 days after it started, whatever date the customer picked.
 
@@ -731,5 +735,6 @@ convex/
   */*.test.ts       convex-test, on fake time
   */types.check.ts  compile-time probes (each @ts-expect-error must be an error)
   links.test.ts     checkLinks across all nine machines
+  writeGuard.test.ts, writes.fixture.ts   the runtime write guard on every scenario's tables
 scripts/diagrams.ts docs/diagrams.md, and the diagram blocks in this README
 ```
