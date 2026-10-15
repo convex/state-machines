@@ -704,4 +704,5 @@ scripts/
   concurrency.ts           bookings at once, on a local backend
   subscriptions.ts         board re-runs per ping, on a local backend
 docs/diagrams.md           every machine, and the linked views
+docs/diagrams/             the same as PNGs, for viewing (mermaid-cli: mmdc -i docs/diagrams.md -o docs/diagrams/diagram.md -e png)
 ```
