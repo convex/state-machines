@@ -8,7 +8,8 @@
  * @module
  */
 
-import type * as lib from "../lib.js";
+import type * as history from "../history.js";
+import type * as timers from "../timers.js";
 
 import type {
   ApiFromModules,
@@ -18,7 +19,8 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
-  lib: typeof lib;
+  history: typeof history;
+  timers: typeof timers;
 }> = anyApi as any;
 
 /**

@@ -1,10 +1,11 @@
 import { v } from "convex/values";
 import { mutation } from "../functions";
+import { version } from "../version";
 
-// Writes app code shouldn't make, through the app's guarded `mutation`
+// Writes app code shouldn't make, through the app's public `mutation`
 // (convex/functions.ts), for writeGuard.test.ts. Each is a compile error
 // without the casts (types.check.ts proves that); these check the runtime
-// guard catches them anyway. Two dots in the name, so none of this deploys.
+// guards catch them anyway. Two dots in the name, so none of this deploys.
 
 type Loose = Record<string, unknown>;
 type Writer = {
@@ -16,15 +17,14 @@ type Writer = {
 export const write = mutation({
   args: {
     kind: v.union(
-      v.literal("patchStage"),
-      v.literal("patchRev"),
+      v.literal("patchState"),
       v.literal("patchName"),
-      v.literal("patchStageLegacy"),
-      v.literal("replaceSame"),
-      v.literal("replaceStage"),
+      v.literal("patchStateLegacy"),
+      v.literal("replaceProject"),
       v.literal("insertProject"),
       v.literal("insertVersion"),
-      v.literal("patchVersionBuild"),
+      v.literal("patchVersionState"),
+      v.literal("sendServerEvent"),
     ),
     projectId: v.id("projects"),
   },
@@ -34,19 +34,16 @@ export const write = mutation({
     const { _id, _creationTime, ...fields } = project;
     void _id;
     void _creationTime;
+    const building = project.state.kind === "building" ? project.state.building : undefined;
     switch (kind) {
-      case "patchStage":
-        return await db.patch("projects", projectId, { stage: { status: "deleted", deletedAt: 1 } });
-      case "patchRev":
-        return await db.patch("projects", projectId, { stageRev: 99 });
+      case "patchState":
+        return await db.patch("projects", projectId, { state: { kind: "deleted", deletedAt: 1 } });
       case "patchName":
         return await db.patch("projects", projectId, { name: "Space dog game" });
-      case "patchStageLegacy":
-        return await db.patch(projectId, { stage: { status: "noApp" } });
-      case "replaceSame":
+      case "patchStateLegacy":
+        return await db.patch(projectId, { state: { kind: "noApp" } });
+      case "replaceProject":
         return await db.replace("projects", projectId, { ...fields, name: "Renamed" });
-      case "replaceStage":
-        return await db.replace("projects", projectId, { ...fields, stage: { status: "noApp" } });
       case "insertProject":
         await db.insert("projects", { ...fields, name: "Sneaky" });
         return;
@@ -54,18 +51,18 @@ export const write = mutation({
         await db.insert("versions", {
           projectId,
           number: 9,
-          kind: "edit",
+          purpose: "edit",
           request: "free app",
           cost: 0,
-          build: { status: "ready", model: "primary", builtAt: 1 },
+          state: { kind: "ready", model: "primary", builtAt: 1 },
         });
         return;
-      case "patchVersionBuild": {
-        if (project.stage.status !== "building") throw new Error("Not building.");
-        return await db.patch("versions", project.stage.building, {
-          build: { status: "ready", model: "primary", builtAt: 1 },
-        });
-      }
+      case "patchVersionState":
+        return await db.patch("versions", building!, { state: { kind: "ready", model: "primary", builtAt: 1 } });
+      // A public endpoint claiming the pipeline's report.
+      case "sendServerEvent":
+        await version.send(ctx as never, building!, { type: "SUCCEEDED" });
+        return;
     }
   },
 });

@@ -1,28 +1,25 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { project } from "./project";
 import { initConvexTest } from "./test.setup";
 
-// App code can't change a machine's state without the machine. The types
-// refuse it (types.check.ts); these check the runtime guard under the app's
-// `mutation` (convex/functions.ts) refuses what gets past them.
+// App code can't change a machine's state without the machine, and a public
+// endpoint can't send a server event. The types refuse both (types.check.ts);
+// these check the runtime guards refuse what gets past them.
 
 type Kind =
-  | "patchStage"
-  | "patchRev"
+  | "patchState"
   | "patchName"
-  | "patchStageLegacy"
-  | "replaceSame"
-  | "replaceStage"
+  | "patchStateLegacy"
+  | "replaceProject"
   | "insertProject"
   | "insertVersion"
-  | "patchVersionBuild";
-const write = makeFunctionReference<"mutation", { kind: Kind; projectId: Id<"projects"> }>(
-  "fixtures/writes.fixture:write",
-);
+  | "patchVersionState"
+  | "sendServerEvent";
+const write = makeFunctionReference<"mutation", { kind: Kind; projectId: Id<"projects"> }>("fixtures/writes.fixture:write");
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -48,18 +45,17 @@ async function setup() {
   return { t, projectId, row, attempt: (kind: Kind) => codeOf(t.mutation(write, { kind, projectId })) };
 }
 
-describe("the runtime guard", () => {
-  test("writing a machine's field by hand throws, and nothing changes", async () => {
+describe("the runtime guards", () => {
+  test("writing a machine's state by hand throws, and nothing changes", async () => {
     const t = await setup();
     const before = await t.row();
     for (const kind of [
-      "patchStage",
-      "patchRev",
-      "patchStageLegacy",
-      "replaceStage",
+      "patchState",
+      "patchStateLegacy",
+      "replaceProject",
       "insertProject",
       "insertVersion",
-      "patchVersionBuild",
+      "patchVersionState",
     ] as const)
       expect(await t.attempt(kind), kind).toBe("STATE_WRITE_OUTSIDE_MACHINE");
     expect(await t.row()).toEqual(before);
@@ -68,27 +64,29 @@ describe("the runtime guard", () => {
   test("the app's own fields are still the app's", async () => {
     const t = await setup();
     expect(await t.attempt("patchName")).toBe("ok");
-    // A replace that leaves the machine's fields as they are is fine too.
-    expect(await t.attempt("replaceSame")).toBe("ok");
-    expect(await t.row()).toMatchObject({ name: "Renamed", stage: { status: "building" } });
+    expect(await t.row()).toMatchObject({ name: "Space dog game", state: { kind: "building" } });
+  });
+
+  test("a public endpoint can't send a server event", async () => {
+    const t = await setup();
+    expect(await t.attempt("sendServerEvent")).toBe("SERVER_EVENT");
+    expect((await t.row()).state.kind).toBe("building");
   });
 
   test("an effect can't write a machine's state either, its own included", async () => {
     const t = await setup();
-    await t.t.mutation(api.projects.report, {
-      versionId: ((await t.row()).stage as { building: Id<"versions"> }).building,
+    await t.t.mutation(internal.projects.report, {
+      versionId: ((await t.row()).state as { building: Id<"versions"> }).building,
       event: { type: "SUCCEEDED" },
     });
-    vi.spyOn(project.implementation.effects, "startEdit").mockImplementationOnce(
-      async (ctx, { id, state }) => {
-        await ctx.db.patch("projects", id, { stage: { status: "noApp" } });
-        return { current: state.current, building: state.current };
-      },
-    );
+    vi.spyOn(project.implementation.effects, "startEdit").mockImplementationOnce(async (ctx, { id, state }) => {
+      await ctx.db.patch("projects", id, { state: { kind: "noApp" } } as never);
+      return { current: state.current, building: state.current };
+    });
     const edit = { type: "EDIT", prompt: "Add lasers" } as const;
     expect(await codeOf(t.t.mutation(api.projects.send, { projectId: t.projectId, event: edit }))).toBe(
       "STATE_WRITE_OUTSIDE_MACHINE",
     );
-    expect((await t.row()).stage.status).toBe("ready");
+    expect((await t.row()).state.kind).toBe("ready");
   });
 });

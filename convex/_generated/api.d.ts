@@ -67,5 +67,5 @@ export declare const internal: FilterApi<
 >;
 
 export declare const components: {
-  machineHistory: import("../history/_generated/component.js").ComponentApi<"machineHistory">;
+  machineStore: import("../machineStore/_generated/component.js").ComponentApi<"machineStore">;
 };

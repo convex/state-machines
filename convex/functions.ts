@@ -1,28 +1,18 @@
 import { customCtx, customMutation } from "convex-helpers/server/customFunctions";
-import {
-  internalMutation as rawInternalMutation,
-  mutation as rawMutation,
-  type MutationCtx as RawMutationCtx,
-} from "./_generated/server";
-import { guardWrites } from "./machines";
-import { project } from "./project";
-import { version } from "./version";
+import { internalMutation as rawInternalMutation, mutation as rawMutation } from "./_generated/server";
+import { publicCtx, serverCtx } from "./machines";
 
-// The app's mutation builders. Their `ctx.db` belongs to no machine: writing
-// a machine's state (projects.stage, projects.stageRev, versions.build) is a
-// compile error, and if something gets past the types, it throws
-// STATE_WRITE_OUTSIDE_MACHINE. The machines write through the db underneath.
-// App code imports `mutation` from here, not from ./_generated/server.
-const guard = guardWrites([project, version]);
-
-/** The ctx these mutations' handlers get, for helpers they call. */
-export type MutationCtx = Omit<RawMutationCtx, "db"> & { db: ReturnType<typeof guard> };
-
-export const mutation = customMutation(
-  rawMutation,
-  customCtx((ctx) => ({ db: guard(ctx.db) })),
-);
-export const internalMutation = customMutation(
-  rawInternalMutation,
-  customCtx((ctx) => ({ db: guard(ctx.db) })),
-);
+// The app's mutation builders. App code imports these, not the ones in
+// ./_generated/server (a lint rule says so).
+//
+// Both give a `ctx.db` that can't write a machine's state (`projects.state`,
+// `versions.state`): a compile error, and if something gets past the types,
+// STATE_WRITE_OUTSIDE_MACHINE at runtime. The machines write through the db
+// underneath.
+//
+// Only `internalMutation`'s ctx can send a machine's server events (the
+// pipeline's SUCCEEDED, a webhook's result): a public endpoint can't, at
+// compile time or at runtime (SERVER_EVENT). Actions, webhooks and scheduled
+// work reach the machines through an internalMutation.
+export const mutation = customMutation(rawMutation, customCtx(publicCtx));
+export const internalMutation = customMutation(rawInternalMutation, customCtx(serverCtx));

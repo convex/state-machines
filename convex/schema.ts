@@ -1,10 +1,11 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
-import { projectStage, versionBuild } from "./states";
+import { projectState, versionState } from "./states";
 
-// Let's Build It, with each machine's states as a union field on its table
-// (convex/states.ts). Credits are plain app data on `accounts`: no machine
-// owns them, and effects spend and refund them.
+// Let's Build It. Each machine's states are the `state` field of its table
+// (convex/states.ts), and nothing else about the machine is on the row.
+// Credits are plain app data on `accounts`: no machine owns them, and
+// effects spend and refund them.
 export default defineSchema({
   accounts: defineTable({
     name: v.string(),
@@ -16,24 +17,21 @@ export default defineSchema({
     name: v.string(),
     nextNumber: v.number(),
     // The project machine's state (project.ts).
-    stage: projectStage,
-    // +1 per step of the project machine, so a stale click can be refused
-    // (`expectedRev`) and history has an order. Opt-in, per machine.
-    stageRev: v.number(),
+    state: projectState,
   })
     .index("by_account", ["accountId"])
     // "Every project that's building" is an ordinary index.
-    .index("by_stage", ["stage.status"]),
+    .index("by_state", ["state.kind"]),
 
   versions: defineTable({
     projectId: v.id("projects"),
     number: v.number(),
-    kind: v.union(v.literal("create"), v.literal("edit")),
+    purpose: v.union(v.literal("create"), v.literal("edit")),
     request: v.string(),
     cost: v.number(),
     // The version machine's state (version.ts).
-    build: versionBuild,
+    state: versionState,
   })
     .index("by_project", ["projectId", "number"])
-    .index("by_build", ["build.status"]),
+    .index("by_state", ["state.kind"]),
 });

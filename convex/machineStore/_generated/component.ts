@@ -23,8 +23,15 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
-    lib: {
-      history: FunctionReference<
+    history: {
+      forget: FunctionReference<
+        "mutation",
+        "internal",
+        { machine: string; subject: string },
+        null,
+        Name
+      >;
+      list: FunctionReference<
         "query",
         "internal",
         {
@@ -45,78 +52,86 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             _creationTime: number;
             _id: string;
-            actor?: string;
-            effects: Array<string>;
+            by?: string;
             event: string;
             from: string;
             machine: string;
             payload?: Record<string, any>;
-            payloadHash: string;
+            payloadHash?: string;
+            refused?: string;
             requestId?: string;
-            rev: number;
+            seq: number;
             subject: string;
             to: string;
-            version: string;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
         },
         Name
       >;
-      manifest: FunctionReference<
-        "query",
-        "internal",
-        { machine: string; version: string },
-        { manifest: any; version: string } | null,
-        Name
-      >;
       receipt: FunctionReference<
         "query",
         "internal",
         { machine: string; requestId: string; subject: string },
-        { from: string; payloadHash: string; rev: number; to: string } | null,
+        { from: string; payloadHash?: string; to: string } | null,
         Name
       >;
       record: FunctionReference<
         "mutation",
         "internal",
         {
-          actor?: string;
-          effects: Array<string>;
+          by?: string;
           event: string;
           from: string;
           keep?: number;
           machine: string;
           payload?: Record<string, any>;
-          payloadHash: string;
+          payloadHash?: string;
+          refused?: string;
           requestId?: string;
-          rev: number;
           subject: string;
           to: string;
-          version: string;
         },
         null,
         Name
       >;
-      registerManifest: FunctionReference<
-        "mutation",
-        "internal",
-        { machine: string; manifest: any; version: string },
-        { created: boolean },
-        Name
-      >;
-      removeSubject: FunctionReference<
-        "mutation",
-        "internal",
-        { machine: string; subject: string },
-        { more: boolean; removed: number },
-        Name
-      >;
-      versions: FunctionReference<
+    };
+    timers: {
+      list: FunctionReference<
         "query",
         "internal",
-        { machine: string },
-        Array<{ storedAt: number; version: string }>,
+        { machine: string; subject: string },
+        Array<{
+          attempt: number;
+          dueAt: number;
+          error?: string;
+          event: string;
+          job?: string;
+        }>,
+        Name
+      >;
+      sync: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          add: Array<{
+            attempt: number;
+            dueAt: number;
+            error?: string;
+            event: string;
+            job?: string;
+          }>;
+          machine: string;
+          remove: "all" | Array<string>;
+          subject: string;
+        },
+        Array<{
+          attempt: number;
+          dueAt: number;
+          error?: string;
+          event: string;
+          job?: string;
+        }>,
         Name
       >;
     };

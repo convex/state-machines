@@ -1,10 +1,8 @@
-import { v, type GenericId } from "convex/values";
+import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import fixtureSchema from "./fixtures/schema.fixture";
-import { guardFixtureWrites, ticket } from "./fixtures/shapes.fixture";
-import type { MutationCtx } from "./functions";
-import { machinesFor } from "./lib/machine";
-import { defineMachine } from "./machines";
+import type { MutationCtx as RawMutationCtx } from "./_generated/server";
+import { defineMachine, type MutationCtx } from "./machines";
+import type { ServerMark } from "./lib/machine";
 import { project } from "./project";
 import { version } from "./version";
 
@@ -12,331 +10,331 @@ import { version } from "./version";
 // and nothing runs it (two dots in the name, so Convex doesn't deploy it).
 // Each @ts-expect-error must really be an error, or tsc fails.
 
-type Equal<A, B> =
-  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>() => undefined as unknown as T;
 
 // ------------------------------------------- States come from the schema
 
-type ProjectStatus = (typeof project)["~types"]["status"];
-assert<Equal<ProjectStatus, "noApp" | "building" | "failed" | "ready" | "editing" | "deleted">>();
-assert<Equal<Doc<"projects">["stage"]["status"], ProjectStatus>>();
-assert<
-  Equal<(typeof version)["~types"]["status"], "building" | "ready" | "failed" | "timedOut" | "cancelled">
->();
-// Illegal combinations aren't representable: only ready and editing have
-// `current`, and building can't be without its version.
-assert<Equal<Extract<Doc<"projects">["stage"], { current: unknown }>["status"], "ready" | "editing">>();
-assert<
-  Equal<Extract<Doc<"projects">["stage"], { status: "building" }>, { status: "building"; building: Id<"versions"> }>
->();
+type ProjectKind = (typeof project)["~types"]["kind"];
+assert<Equal<ProjectKind, "noApp" | "building" | "failed" | "ready" | "editing" | "deleted">>();
+assert<Equal<Doc<"projects">["state"]["kind"], ProjectKind>>();
+// Illegal combinations aren't representable: only ready and editing have `current`.
+assert<Equal<Extract<Doc<"projects">["state"], { current: unknown }>["kind"], "ready" | "editing">>();
 
-// Callers' events come from the validators. What only a version can send
+// Public endpoints take public events only. What a version sends
 // (BUILD_SUCCEEDED, BUILD_FAILED) isn't among them.
 assert<
   Equal<
-    Parameters<typeof project.send>[2],
-    | { type: "CREATE" }
-    | { type: "EDIT"; prompt: string }
-    | { type: "RETRY" }
-    | { type: "PROMOTE" }
-    | { type: "DELETE" }
+    (typeof project)["publicEvents"]["type"],
+    { type: "CREATE" } | { type: "EDIT"; prompt: string } | { type: "RETRY" } | { type: "PROMOTE" } | { type: "DELETE" }
   >
 >();
+// The version takes no public events at all: the pipeline's are server events.
+assert<Equal<(typeof version)["publicEvents"]["type"], never>>();
 
-// -------------------------------- Transitions must produce the next data
+// ------------------------------------------------ Who may send what
 
-// A small machine on `versions.build`, to probe the rules.
-const base = {
-  id: "probe",
-  table: "versions",
-  field: "build",
-  initial: "building",
-  events: { DONE: {}, OOPS: { error: v.string() } },
-  effects: {
-    finish: { returns: "ready", description: "Saves the app." },
-    refund: { returns: "failed", description: "Refunds." },
-    refundTimeout: { returns: "timedOut", description: "Refunds." },
-    cancel: { returns: "cancelled", description: "Refunds." },
-  },
-} as const;
-const after = { ms: 1_000, to: "timedOut", effect: "refundTimeout" } as const;
-const ends = {
-  ready: { final: true },
-  failed: { final: true },
-  timedOut: { final: true },
-  cancelled: { final: true },
-} as const;
-
-const probe = defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: {
-        // @ts-expect-error ready has data (model, builtAt), so entering it needs an effect
-        DONE: { to: "ready" },
-      },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: {
-        // @ts-expect-error refund returns failed's data, not ready's
-        DONE: { to: "ready", effect: "refund" },
-      },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: {
-        // @ts-expect-error a typo in a target
-        DONE: { to: "redy", effect: "finish" },
-      },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: {
-        // @ts-expect-error an event the machine doesn't declare
-        SLAM: { to: "ready", effect: "finish" },
-      },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: {
-        // @ts-expect-error a guard that isn't declared
-        DONE: { to: "ready", effect: "finish", guard: "isGood" },
-      },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: {
-      after,
-      on: {
-        // @ts-expect-error a misspelled option
-        DONE: { to: "ready", effect: "finish", gaurd: "isGood" },
-      },
-    },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  // @ts-expect-error every state in the union needs rules: cancelled is missing
-  states: {
-    building: { after },
-    ready: { final: true },
-    failed: { final: true },
-    timedOut: { final: true },
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: { after },
-    ...ends,
-    // @ts-expect-error a state that isn't in the schema's union
-    queued: {},
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    // @ts-expect-error building's member has a timer, so it needs `after`
-    building: { on: { DONE: { to: "ready", effect: "finish" } } },
-    ...ends,
-  },
-});
-
-defineMachine({
-  ...base,
-  states: {
-    building: { after },
-    ...ends,
-    // @ts-expect-error ready's member has no timer
-    ready: { after: { ms: 1, to: "failed", effect: "refund" } },
-  },
-});
-
-defineMachine({
-  ...base,
-  // @ts-expect-error the initial state must be in the union
-  initial: "queued",
-  states: { building: { after }, ...ends },
-});
-
-// A field that isn't a union of states has no states, so every state errors
-// too. One line, so the one directive covers them.
-// @ts-expect-error the machine's field must be a union field on its table
-defineMachine({ ...base, field: "request", states: { building: { after }, ...ends } });
-
-// --------------------------------------------- The code behind each name
-
-probe.implement({
-  effects: {
-    finish: async (_ctx, { state, event }) => {
-      // Narrowed to where and why the effect runs.
-      assert<Equal<typeof state.status, "building">>();
-      assert<Equal<typeof event, { type: "DONE" }>>();
-      return { model: state.model, builtAt: Date.now() };
-    },
-    refund: async (_ctx, { state, event }) => ({ model: state.model, error: event.error, refunded: 9 }),
-    refundTimeout: async (_ctx, { state }) => ({ model: state.model, refunded: 9 }),
-    cancel: async () => ({ refunded: 9 }),
-  },
-});
-
-probe.implement({
-  effects: {
-    finish: async () => ({ model: "primary", builtAt: 1 }),
-    // @ts-expect-error failed's data needs `error` and `refunded` too
-    refund: async () => ({ model: "primary" }),
-    refundTimeout: async () => ({ model: "primary", refunded: 9 }),
-    cancel: async () => ({ refunded: 9 }),
-  },
-});
-
-probe.implement({
-  effects: {
-    // @ts-expect-error builtAt is a number
-    finish: async () => ({ model: "primary", builtAt: "now" }),
-    refund: async () => ({ model: "primary", error: "x", refunded: 9 }),
-    refundTimeout: async () => ({ model: "primary", refunded: 9 }),
-    cancel: async () => ({ refunded: 9 }),
-  },
-});
-
-probe.implement({
-  // @ts-expect-error every declared effect needs code: cancel is missing
-  effects: {
-    finish: async () => ({ model: "primary", builtAt: 1 }),
-    refund: async () => ({ model: "primary", error: "x", refunded: 9 }),
-    refundTimeout: async () => ({ model: "primary", refunded: 9 }),
-  },
-});
-
-// ------------------------------------------------------ Write enforcement
-
-declare const ctx: MutationCtx; // the app's guarded mutation ctx (functions.ts)
+declare const publicCtx: MutationCtx; // the app's public mutation (functions.ts)
+declare const serverCtx: MutationCtx & ServerMark; // its internalMutation
+declare const rawCtx: RawMutationCtx;
 declare const projectId: Id<"projects">;
 declare const versionId: Id<"versions">;
 declare const accountId: Id<"accounts">;
 
-export async function appWrites() {
-  // The app's own fields and tables are the app's.
-  await ctx.db.patch("projects", projectId, { name: "Space dog game" });
-  await ctx.db.insert("accounts", { name: "Sam", credits: 10 });
-  await ctx.db.patch("accounts", accountId, { credits: 50 });
-
-  // @ts-expect-error the stage belongs to the project machine
-  await ctx.db.patch("projects", projectId, { stage: { status: "noApp" } });
-  // @ts-expect-error so does its rev
-  await ctx.db.patch("projects", projectId, { stageRev: 9 });
-  await ctx.db.patch("versions", versionId, {
-    // @ts-expect-error a version's build belongs to the version machine
-    build: { status: "ready", model: "primary", builtAt: 1 },
-  });
-  // @ts-expect-error projects are created by project.create(), which sets the stage
-  await ctx.db.insert("projects", {
-    accountId,
-    name: "Sneaky",
-    nextNumber: 1,
-    stage: { status: "noApp" },
-    stageRev: 0,
-  });
-  // @ts-expect-error a replace rewrites the stage too
-  await ctx.db.replace("projects", projectId, {
-    accountId,
-    name: "Sneaky",
-    nextNumber: 1,
-    stage: { status: "noApp" },
-    stageRev: 0,
-  });
+export async function senders() {
+  await project.send(publicCtx, projectId, { type: "CREATE" });
+  await version.send(serverCtx, versionId, { type: "SUCCEEDED" });
+  // @ts-expect-error SUCCEEDED is a server event: a public mutation can't send it
+  await version.send(publicCtx, versionId, { type: "SUCCEEDED" });
+  // @ts-expect-error nor can a raw one
+  await version.send(rawCtx, versionId, { type: "FAILED", error: "no" });
+  // @ts-expect-error CANCEL only comes from the project machine's links
+  await version.send(serverCtx, versionId, { type: "CANCEL" });
+  // @ts-expect-error a timer's event comes from its timer
+  await version.send(serverCtx, versionId, { type: "TIMED_OUT" });
+  // A stale click is refused at runtime; the state it saw is typed by the schema.
+  await project.send(publicCtx, projectId, { type: "DELETE" }, { expectedState: { kind: "ready", current: versionId } });
+  // @ts-expect-error not a state the schema has
+  await project.send(publicCtx, projectId, { type: "DELETE" }, { expectedState: { kind: "ready" } });
 }
 
-// --------------------------------------------- A row that is the union
+// A link is typed by what the receiver declares from this sender.
+type FinishArgs = Parameters<(typeof version)["implementation"]["effects"]["finish"]>[1];
+declare const link: FinishArgs["send"];
+link(project, projectId, { type: "BUILD_SUCCEEDED" });
+// @ts-expect-error the project doesn't receive CREATE from a version
+link(project, projectId, { type: "CREATE" });
+// @ts-expect-error a version's ID isn't a project's
+link(project, versionId, { type: "BUILD_FAILED" });
 
-declare const fixtureCtx: Parameters<typeof ticket.create>[0];
-declare const ticketId: GenericId<"tickets">;
-assert<Equal<(typeof ticket)["~types"]["status"], "open" | "closed">>();
-
-export async function tickets() {
-  // create takes the shared fields, then the initial state's own data.
-  await ticket.create(fixtureCtx, { title: "Too loud" }, { openedBy: "Mia" });
-  // @ts-expect-error open's own data (openedBy) is required
-  await ticket.create(fixtureCtx, { title: "Too loud" });
-  const db = guardFixtureWrites(fixtureCtx.db as never);
-  await db.patch("tickets", ticketId, { title: "Lasers are too loud" });
-  // @ts-expect-error the status is the machine's
-  await db.patch("tickets", ticketId, { status: "closed" });
-  // @ts-expect-error and so is each state's own data
-  await db.patch("tickets", ticketId, { openedBy: "Dad" });
+// create starts a row in one of the machine's start states, with its data.
+export async function creates() {
+  await project.create(publicCtx, { accountId, name: "Quiz", nextNumber: 1, state: { kind: "noApp" } });
+  // @ts-expect-error a project starts in noApp, not ready
+  await project.create(publicCtx, { accountId, name: "Quiz", nextNumber: 1, state: { kind: "ready", current: versionId } });
 }
 
-// An effect on a row union returns its state's own data, which doesn't
-// include the shared fields. TypeScript doesn't flag an extra key in an
-// async function's returned object, so the library refuses one at runtime
-// (BAD_EFFECT_DATA) rather than let an effect rewrite `title` by the back door.
-machinesFor(fixtureSchema)
-  .defineMachine({
-    id: "ticketProbe",
-    table: "tickets",
-    initial: "open",
-    events: { CLOSE: {} },
-    effects: { close: { returns: "closed", description: "Closes it." } },
-    states: { open: { on: { CLOSE: { to: "closed", effect: "close" } } }, closed: {} },
-  })
-  .implement({
+// -------------------------------- Transitions must produce the next data
+
+// A small machine on `versions.state`, to probe the rules.
+const base = {
+  name: "probe",
+  table: "versions",
+  initial: "building",
+  events: { server: { DONE: {}, OOPS: { error: v.string() } } },
+} as const;
+const ends = { ready: {}, failed: {}, timedOut: {}, cancelled: {} } as const;
+const code = {
+  effects: {
+    finish: async () => ({ model: "primary", builtAt: 1 }),
+    refund: async () => ({ model: "primary", error: "x", refunded: 9 }),
+  },
+};
+
+const probe = defineMachine(
+  {
+    ...base,
+    guards: { isGood: "It isn't good." },
+    states: {
+      building: {
+        timers: { LATE: { after: 1_000 } },
+        on: {
+          // A guarded list type-checks, and each item is checked.
+          DONE: [
+            { to: "ready", guard: "isGood", effect: "finish" },
+            { to: "failed", effect: "refund" },
+          ],
+          OOPS: { to: "failed", effect: "refund" },
+          LATE: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  {
+    guards: { isGood: () => true },
     effects: {
-      // @ts-expect-error closed's own data needs `resolution`
-      close: async (_ctx, { row }) => {
-        assert<Equal<typeof row.openedBy, string>>();
-        return { title: row.title };
+      finish: async (_ctx, { state, event, to }) => {
+        // Narrowed to where and why the effect runs, and where it goes.
+        assert<Equal<typeof state.kind, "building">>();
+        assert<Equal<typeof event, { type: "DONE" }>>();
+        assert<Equal<typeof to, "ready">>();
+        return { model: state.model, builtAt: Date.now() };
+      },
+      refund: async (_ctx, { state, event }) => {
+        assert<Equal<typeof event.type, "DONE" | "OOPS" | "LATE">>();
+        return { model: state.model, error: "error" in event ? event.error : event.type, refunded: 9 };
       },
     },
+  },
+);
+void probe;
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        on: {
+          DONE: [
+            { to: "ready", effect: "finish" },
+            // @ts-expect-error one item of a list: failed has data, so it needs an effect
+            { to: "failed" },
+          ],
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        on: {
+          // @ts-expect-error ready has data (model, builtAt), so entering it needs an effect
+          DONE: { to: "ready" },
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        on: {
+          // @ts-expect-error a typo in a target
+          DONE: { to: "redy", effect: "finish" },
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        on: {
+          // @ts-expect-error an event the machine doesn't declare
+          SLAM: { to: "ready", effect: "finish" },
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        on: {
+          // @ts-expect-error a guard that isn't declared
+          DONE: { to: "ready", effect: "finish", guard: "isGood" },
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        on: {
+          // @ts-expect-error a misspelled option
+          DONE: { to: "ready", effect: "finish", gaurd: "isGood" },
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: {
+        // @ts-expect-error a timer's `at` must be a number field of the state's data
+        timers: { LATE: { at: "model" } },
+        on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" }, LATE: { to: "failed", effect: "refund" } },
+      },
+      ...ends,
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    // @ts-expect-error every state in the union needs rules: cancelled is missing
+    states: {
+      building: { on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } } },
+      ready: {},
+      failed: {},
+      timedOut: {},
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    states: {
+      building: { on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } } },
+      ...ends,
+      // @ts-expect-error a state that isn't in the schema's union
+      queued: {},
+    },
+  },
+  code,
+);
+
+defineMachine(
+  {
+    ...base,
+    // @ts-expect-error the start states must be in the union
+    initial: "queued",
+    states: { building: { on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } } }, ...ends },
+  },
+  code,
+);
+
+// --------------------------------------------- The code behind each name
+
+const rules = {
+  ...base,
+  states: { building: { on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } } }, ...ends },
+} as const;
+
+defineMachine(rules, {
+  effects: {
+    finish: async () => ({ model: "primary", builtAt: 1 }),
+    // @ts-expect-error failed's data needs `error` and `refunded` too
+    refund: async () => ({ model: "primary" }),
+  },
+});
+
+defineMachine(rules, {
+  effects: {
+    // @ts-expect-error builtAt is a number
+    finish: async () => ({ model: "primary", builtAt: "now" }),
+    refund: async () => ({ model: "primary", error: "x", refunded: 9 }),
+  },
+});
+
+defineMachine(rules, {
+  // @ts-expect-error every effect a transition names needs code: refund is missing
+  effects: { finish: async () => ({ model: "primary", builtAt: 1 }) },
+});
+
+// Staying put takes a partial update, or nothing.
+type Fallback = ReturnType<(typeof version)["implementation"]["effects"]["tryNextModel"]>;
+assert<Equal<Fallback, Promise<{ model?: string } | void>>>();
+
+// ------------------------------------------------------ Write enforcement
+
+export async function appWrites() {
+  // The app's own fields and tables are the app's.
+  await publicCtx.db.patch("projects", projectId, { name: "Space dog game" });
+  await publicCtx.db.insert("accounts", { name: "Sam", credits: 10 });
+  await publicCtx.db.patch("accounts", accountId, { credits: 50 });
+
+  // @ts-expect-error the state belongs to the project machine
+  await publicCtx.db.patch("projects", projectId, { state: { kind: "noApp" } });
+  await publicCtx.db.patch("versions", versionId, {
+    // @ts-expect-error a version's state belongs to the version machine
+    state: { kind: "ready", model: "primary", builtAt: 1 },
   });
+  // @ts-expect-error projects are created by project.create(), which checks the start state
+  await publicCtx.db.insert("projects", { accountId, name: "Sneaky", nextNumber: 1, state: { kind: "noApp" } });
+  // @ts-expect-error a replace rewrites the state too
+  await publicCtx.db.replace("projects", projectId, { accountId, name: "Sneaky", nextNumber: 1, state: { kind: "noApp" } });
+}
