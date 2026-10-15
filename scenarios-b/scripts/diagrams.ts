@@ -1,10 +1,11 @@
 // Writes docs/diagrams.md: a Mermaid stateDiagram-v2 per machine, and for
 // the two scenarios with a parent and children, one view with the links
-// between them. Everything comes from the machines' manifests, read off
+// between them. Also fills README.md's `<!-- diagram id -->` blocks with that
+// machine's diagram. Everything comes from the machines' manifests, read off
 // their rules and the schema, with the root's lib/mermaid.ts.
 //
-//   npx tsx scripts/diagrams.ts           rewrite docs/diagrams.md
-//   npx tsx scripts/diagrams.ts --check   fail if it's out of date
+//   npx tsx scripts/diagrams.ts           rewrite both
+//   npx tsx scripts/diagrams.ts --check   fail if either is out of date
 import { readFileSync, writeFileSync } from "node:fs";
 import { checkLinks, type Manifest } from "../../convex/lib/machine";
 import { linkedDiagram, stateDiagram } from "../../convex/lib/mermaid";
@@ -62,14 +63,32 @@ const markdown = [
   ]),
 ].join("\n");
 
-const path = new URL("../docs/diagrams.md", import.meta.url);
+// README.md's blocks: `<!-- diagram booking -->`, a fence, `<!-- /diagram -->`.
+const byId = new Map(scenarios.flatMap((scenario) => scenario.machines).map((machine) => [machine.id, machine]));
+const fillReadme = (text: string) =>
+  text.replace(/<!-- diagram (\w+) -->\n[\s\S]*?<!-- \/diagram -->/g, (_, id: string) => {
+    const machine = byId.get(id);
+    if (!machine) throw new Error(`README.md has a diagram block for "${id}", which isn't a machine here.`);
+    return `<!-- diagram ${id} -->\n${fence(stateDiagram(machine))}\n<!-- /diagram -->`;
+  });
+
+const files = [
+  { path: new URL("../docs/diagrams.md", import.meta.url), name: "docs/diagrams.md", next: () => markdown },
+  {
+    path: new URL("../README.md", import.meta.url),
+    name: "README.md",
+    next: () => fillReadme(readFileSync(new URL("../README.md", import.meta.url), "utf8")),
+  },
+];
 if (process.argv.includes("--check")) {
-  if (readFileSync(path, "utf8") !== markdown) {
-    console.error("docs/diagrams.md is out of date. Run `npx tsx scripts/diagrams.ts`.");
+  const stale = files.filter((file) => readFileSync(file.path, "utf8") !== file.next());
+  if (stale.length) {
+    const names = stale.map((file) => file.name).join(" and ");
+    console.error(`${names} ${stale.length === 1 ? "is" : "are"} out of date. Run \`npx tsx scripts/diagrams.ts\`.`);
     process.exit(1);
   }
-  console.log("docs/diagrams.md is up to date.");
+  console.log("docs/diagrams.md and the README's diagrams are up to date.");
 } else {
-  writeFileSync(path, markdown);
-  console.log(`Wrote docs/diagrams.md (${scenarios.flatMap((scenario) => scenario.machines.map((machine) => machine.id)).join(", ")}).`);
+  for (const file of files) writeFileSync(file.path, file.next());
+  console.log(`Wrote docs/diagrams.md and the README's diagrams (${[...byId.keys()].join(", ")}).`);
 }
