@@ -562,7 +562,7 @@ Is it acceptable? For this scenario I'd ship the second machine: a suspension is
 - The webhook's events are caller events, so the public `send` endpoint takes them. The first version let a user send IDENTITY_APPROVED for their own inquiry; `fromProvider` (an actor guard) now refuses it (tested). Nothing flagged it.
 - `suspend` must drop the timer from the snapshot. `resume: state` type-checks (an extra `timer` is fine to TypeScript), and only the schema refuses it on write, and only when suspended from `email_unverified` (tested by swapping the effect for that one line).
 - The guard picks the LIFT branch, but the types can't carry that into the effect, so `resumeAs` checks again and casts.
-- RESEND re-enters `email_unverified`, which is the only way to restart a timer: the old job is cancelled and a new one armed (tested).
+- RESEND goes back into `email_unverified` (a `to`, not a stay), because that's how a timer restarts: the old job is cancelled and a new one armed (tested). A stay-put step keeps the old deadline.
 
 **Library changes wanted**: one effect that returns a union (the root's open question 5) would cut the 7 `resume_*` effects to one; a built-in history target (`LIFT: { to: "$history" }` with the remembered member kept by the library) would cut the branches and guards too. Internal events (gap 2) for the webhook. For the parallel version, a way to say "these transitions need the `access` machine in `active`" once, rather than per transition.
 
@@ -651,7 +651,7 @@ stateDiagram-v2
 ```
 <!-- /diagram -->
 
-**Verdict: fits with a pattern** (the timeout hands back to a waiting state, and a follow-up offers it on). The offer, its 30-second timer and the trip fit as is, and a late timer after ACCEPT finds nothing to fire (tested). "Then the next driver" doesn't: `after` takes one transition and no guard can choose between "the next driver" and "nobody's free", so the timer only hands it back and a follow-up sends OFFER, whose guard finds the next driver or leaves it waiting. A driver coming free taking the oldest waiting delivery is another row to find, so another follow-up. One driver is never offered two deliveries at once: `nextDriver` reads the "offered to this driver" range, so two choosing at once conflict.
+**Verdict: fits with a pattern** (the timeout hands back to a waiting state, and a follow-up offers it on). The offer, its 30-second timer and the trip fit as is, and a late timer after ACCEPT finds nothing to fire (tested). "Then the next driver" doesn't: `after` takes one transition and no guard can choose between "the next driver" and "nobody's free", so the timer only hands it back and a follow-up sends OFFER, whose guard finds the next driver or leaves it waiting. A driver coming free taking the oldest waiting delivery is another row to find, so another follow-up. One driver is never offered two deliveries at once (tested): `nextDriver` reads the "offered to this driver" range, so two deliveries choosing at the same moment conflict and one chooses again.
 
 **The position.** Three ways, all tested:
 

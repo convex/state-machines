@@ -14,7 +14,9 @@ import type { DataModel } from "./_generated/dataModel";
 // app that sends the same event by hand, can't break its rules.
 //
 // It only runs where it's wired in: `sendThen` in endpoints, and the timer
-// mutation (timers.ts). A plain `machine.send` skips it, which is the cost.
+// mutation (timers.ts). A plain `machine.send` skips it, which is the cost,
+// and the guards don't cover that: the tests show a freed place nobody's
+// offered, and a winner left playing in a finished match who can't leave.
 // The library change it stands in for is a `sends` whose target a named,
 // read-only finder returns (one ID, a list, or none), resolved after the step.
 

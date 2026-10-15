@@ -7,9 +7,12 @@ import type { TransitionRule } from "../../convex/lib/machine";
  * A guarded choice: the first transition whose guards pass. The library runs
  * a list (`EVENT: [a, b]`), but its type check maps the list to `never`: it
  * maps over `On[E]`, an indexed access, and that mapped type isn't
- * homomorphic, so a tuple doesn't stay a tuple. Typed as a union of its
- * members instead, every check distributes over them, so each one is still
- * checked (and its effect and guards still narrowed) as if it stood alone.
+ * homomorphic, so a tuple doesn't stay a tuple (its `length` is checked as a
+ * transition, and the list intersects to never). Typed as a union of its
+ * members instead, the checks distribute over them, so each one's target,
+ * effect, guards and sends are checked (and narrowed) as if it stood alone.
+ * Not its option names: keyof a union is only the keys every member shares,
+ * so a misspelled option in one member gets through (scenarios.check.ts).
  * The fix in the library: map through a helper whose parameter is the list,
  * `type ListCheck<L> = { [I in keyof L]: TransitionCheck<..., L[I], ...> }`.
  */
