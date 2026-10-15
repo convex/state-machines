@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { components } from "./_generated/api";
 import { asPublic, asServer, color, guest, HEARTBEAT_MS, job, MAX_RUN_MS, power, room } from "./fixtures/machines.fixture";
 import { checkLinks } from "./lib/machine";
-import { duration } from "./lib/mermaid";
+import { duration, stateDiagram } from "./lib/mermaid";
+import { project } from "./project";
 import { advance, initConvexTest } from "./test.setup";
 
 // The library's features, on the fixture machines (fixtures/machines.fixture.ts).
@@ -255,6 +256,14 @@ describe("links", () => {
     expect(await t.run(async (ctx) => (await ctx.db.get("rooms", roomId))!.state)).toEqual({ kind: "open", inside: 3 });
   });
 
+  test("a link to a row that's gone is refused, and the sender stands", async () => {
+    const { t, roomId, guests, guestKinds } = await setup();
+    await t.run((ctx) => ctx.db.delete("rooms", roomId));
+    const result = await t.run((ctx) => guest.send(ctx, guests[0], { type: "LEAVE" }));
+    expect(result).toMatchObject({ status: "done", sent: [{ machine: "room", status: "rejected", reasons: [`No rooms row ${roomId}.`] }] });
+    expect(await guestKinds()).toEqual(["left", "inside", "inside"]);
+  });
+
   test("checkLinks finds links that don't line up", () => {
     expect(checkLinks([room.manifest, guest.manifest])).toEqual([]);
     const wrong = structuredClone(guest.manifest);
@@ -268,6 +277,18 @@ describe("links", () => {
       'room receives GUEST_LEFT from "guest", which isn\'t defined.',
     ]);
   });
+});
+
+test("a state in two groups is drawn once: the second group's transitions come from each of its states", () => {
+  const manifest = structuredClone(project.manifest);
+  manifest.groups.push({ name: "busy", label: "Something is building", states: ["building", "editing"] });
+  manifest.transitions.push({ from: "busy", group: true, event: "DELETE", to: "deleted", guards: [], sends: [], creates: [] });
+  const diagram = stateDiagram(manifest);
+  expect(diagram.match(/as editing/g)).toHaveLength(1);
+  expect(diagram).toContain("  state hasApp {");
+  expect(diagram).not.toContain("state busy {");
+  expect(diagram).toContain("  building --> deleted : DELETE (Something is building)");
+  expect(diagram).toContain("  editing --> deleted : DELETE (Something is building)");
 });
 
 test("durations read as people say them", () => {

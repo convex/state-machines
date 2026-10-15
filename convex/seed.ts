@@ -35,14 +35,13 @@ async function finishBuild(ctx: Parameters<typeof version.send>[0] & MutationCtx
   await version.send(ctx, state.building, { type: "SUCCEEDED" });
 }
 
-// Removes everything, through the machines, so each row's pending timers are
-// cancelled and its history goes too. Local use only.
+// Removes every row. A building version's timer finds no row when it comes
+// due, and goes. History stays in the machineStore component. Local use only.
 export const reset = internalMutation({
   args: {},
   handler: async (ctx) => {
-    for (const row of await ctx.db.query("versions").take(500)) await version.remove(ctx, row._id);
-    for (const row of await ctx.db.query("projects").take(500)) await project.remove(ctx, row._id);
-    for (const row of await ctx.db.query("accounts").take(500)) await ctx.db.delete("accounts", row._id);
+    for (const table of ["versions", "projects", "accounts"] as const)
+      for (const row of await ctx.db.query(table).take(500)) await ctx.db.delete(table, row._id);
     return null;
   },
 });

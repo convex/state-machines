@@ -363,8 +363,6 @@ export type Machine<DM extends DM0, C> = {
     id: GenericId<TableOf<C>>,
     events?: CallerEvent<C>[],
   ): Promise<Inspection<CallerEvent<C> extends { type: infer T extends string } ? T : never, KindOf<DM, C>> | null>;
-  /** Deletes the row, with its pending timers and its history. */
-  remove(ctx: StepCtx<DM>, id: GenericId<TableOf<C>>): Promise<void>;
   /** The code behind each name. Tests can spy on one here. */
   readonly implementation: Implementation<DM, C>;
   readonly "~types": { rules: C; table: TableOf<C>; state: StateOf<DM, C>; kind: KindOf<DM, C> };
@@ -411,7 +409,6 @@ export type ErrorCode =
   | "UNDECLARED_SEND"
   | "UNDECLARED_CREATE"
   | "NOT_A_START"
-  | "UNKNOWN_STATE"
   | "UNKNOWN_MACHINE"
   | "LINK_DEPTH"
   | "NO_HISTORY"
@@ -471,18 +468,11 @@ export function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-/** cyrb53: a small stable hash, to tell events apart without storing them. */
+/** FNV-1a: a small stable hash, to tell a receipt's event from another without storing it. */
 export function hash(text: string): string {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    h1 = Math.imul(h1 ^ code, 2654435761);
-    h2 = Math.imul(h2 ^ code, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  let h = 2166136261;
+  for (let index = 0; index < text.length; index++) h = Math.imul(h ^ text.charCodeAt(index), 16777619);
+  return (h >>> 0).toString(36);
 }
 
 /** A union of objects each tagged `kind: v.literal(...)`, as kind -> member. */
@@ -656,7 +646,6 @@ export function machinesFor<Schema extends AnySchema>(
     /** No writes. Guards run in order and stop at the first that fails, so the reads are only what the path needed. */
     async function decide(ctx: { db: unknown; auth: unknown }, id: string, row: Loose, event: Event): Promise<Decision> {
       const state = row[field] as State;
-      if (!rules.states[state.kind]) fail("UNKNOWN_STATE", `${name} has no state "${state.kind}". Was it removed while rows were in it?`);
       const options = candidates(state.kind, event.type);
       if (!options.length) return { ok: false, code: "not_accepted", reasons: [notAccepted(state.kind, event.type)] };
       const reader = readOnly(ctx, raw(ctx));
@@ -720,8 +709,9 @@ export function machinesFor<Schema extends AnySchema>(
 
       const decision = await decide(ctx, id, row, event);
       if (!decision.ok) {
-        // A link this machine refused: the sender's step stands, and it's on record here.
-        if (options.by?.includes(":") && history)
+        // A link or a timer this machine refused: nothing changes, and the
+        // sender's step stands. No caller sees the refusal, so it's recorded.
+        if (options.by !== undefined && history)
           await ctx.runMutation(store!.history.record, {
             machine: name, subject: id, event: event.type, from: state.kind, to: state.kind,
             by: options.by, refused: decision.reasons.join(" "), keep: history.keep,
@@ -781,12 +771,9 @@ export function machinesFor<Schema extends AnySchema>(
       for (const { target, ids, event: linked } of step.queued)
         for (const targetId of ids) {
           const result = await target.receive(ctx, targetId, linked, `${name}:${id}`, options.depth + 1);
-          sent.push(
-            result.status === "done"
-              ? { machine: target.name, id: targetId, event: linked.type, status: "done", to: result.to }
-              : { machine: target.name, id: targetId, event: linked.type, status: "rejected", reasons: "reasons" in result ? result.reasons : [] },
-            ...(result.status === "done" ? result.sent : []),
-          );
+          const link = { machine: target.name, id: targetId, event: linked.type };
+          if (result.status === "done") sent.push({ ...link, status: "done", to: result.to }, ...result.sent);
+          if (result.status === "rejected") sent.push({ ...link, status: "rejected", reasons: result.reasons });
         }
       return { status: "done", from: state.kind, to, created: step.created, sent };
     }
@@ -799,6 +786,9 @@ export function machinesFor<Schema extends AnySchema>(
       manifest,
       async receive(ctx, id, event, by, depth) {
         if (depth > MAX_LINK_DEPTH) fail("LINK_DEPTH", `Links went ${MAX_LINK_DEPTH} deep at ${name} ${id}: is a pair of machines telling each other forever?`);
+        // A row that's gone can't take it: a refusal, like any other.
+        if (!(await raw(ctx).get(id as GenericId<string>)))
+          return { status: "rejected", code: "not_accepted", reasons: [`No ${table} row ${id}.`] };
         return await apply(ctx, id, event, { by, depth });
       },
       checkStart(state) {
@@ -817,6 +807,7 @@ export function machinesFor<Schema extends AnySchema>(
         if (!timer?.job || timer.dueAt !== args.dueAt) return { status: "stale_timer" };
         if (args.fire) {
           await ctx.runMutation(store!.timers.sync, { machine: name, subject: args.id, remove: [args.event], add: [] });
+          // A deleted row's timers clean themselves up like this, when they come due.
           if (!(await raw(ctx).get(args.id as GenericId<string>))) return { status: "stale_timer" };
           return await apply(ctx, args.id, { type: args.event }, { by: "timer", depth: 0 });
         }
@@ -892,7 +883,7 @@ export function machinesFor<Schema extends AnySchema>(
           if (from !== "public" && from !== "server") continue;
           const first = candidates(state.kind, type)[0];
           const candidate = given.find((item) => item.type === type);
-          const needsInput = !candidate && Object.keys(rules.events[from][type]).length > 0 && first;
+          const needsInput = !candidate && first !== undefined && Object.keys(rules.events[from][type]).length > 0;
           const decision = needsInput ? undefined : await decide(ctx, id, row, candidate ?? { type });
           events.push({
             event: type,
@@ -912,14 +903,6 @@ export function machinesFor<Schema extends AnySchema>(
         return { kind: state.kind, label: label(state.kind), events, timers };
       },
 
-      async remove(ctx: AnyCtx, id: string) {
-        if (store) {
-          const timers = await ctx.runMutation(store.timers.sync, { machine: name, subject: id, remove: "all", add: [] });
-          for (const timer of timers) if (timer.job) await cancelIfPending(ctx, timer.job);
-          await ctx.runMutation(store.history.forget, { machine: name, subject: id });
-        }
-        await raw(ctx).delete(id as GenericId<string>);
-      },
       "~types": undefined as never,
     };
     return machine as unknown as Machine<DM, C>;
@@ -1031,6 +1014,8 @@ function check(rules: Rules, field: string, members: Map<string, AnyValidator>, 
     for (const guard of item.guards) if (!rules.guards?.[guard]) problems.push(`${where} uses undeclared guard "${guard}".`);
     if (item.effect && !code.effects?.[item.effect]) problems.push(`Effect "${item.effect}" has no code.`);
     for (const send of item.sends) if (!/^[^.]+\.[^.]+$/.test(send)) problems.push(`${where} sends "${send}", which isn't "machine.EVENT".`);
+    if ((item.sends.length || item.creates.length) && !item.effect)
+      problems.push(`${where} declares links, but only an effect can send or create: it has none.`);
   }
   for (const guard of Object.keys(rules.guards ?? {})) if (!code.guards?.[guard]) problems.push(`Guard "${guard}" has no code.`);
   for (const type of events.keys())

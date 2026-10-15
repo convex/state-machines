@@ -60,17 +60,3 @@ export const list = query({
       .order("desc")
       .paginate(paginationOpts),
 });
-
-/** Deletes up to 1,000 of a subject's rows, for a row that's being removed. */
-export const forget = mutation({
-  args: subject,
-  returns: v.null(),
-  handler: async (ctx, { machine, subject }) => {
-    const rows = await ctx.db
-      .query("history")
-      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
-      .take(1_000);
-    for (const row of rows) await ctx.db.delete(row._id);
-    return null;
-  },
-});
