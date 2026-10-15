@@ -26,7 +26,7 @@ const config = [
 const lint = (code) =>
   linter.verify(code, config, "convex/file.ts").map(({ ruleId, line, message }) => ({ ruleId, line, message }));
 
-const write = `await ctx.db.patch("projects", id, { stageRev: 0 });`;
+const write = `await ctx.db.patch("projects", id, { state: { kind: "noApp" } });`;
 
 describe("require-disable-reason", () => {
   test("a disable with a reason turns the rule off for its line", () => {
@@ -34,7 +34,7 @@ describe("require-disable-reason", () => {
     expect(
       lint(`defineSchema({
         versions: defineTable({
-          build: versionBuild,
+          state: versionState,
           // eslint-disable-next-line machines/no-optional-on-machine-tables -- the kid's own label, in any state
           nickname: v.optional(v.string()),
         }),

@@ -1,13 +1,12 @@
-// Writes eslint-rules/ownership.json: the table, state field and rev of every
-// machine, and the fields it owns, for the machines lint rules. It loads the
-// machines themselves (their manifests, plus `rev`, which the manifest leaves
-// out), so it can't drift from them, and `npm run lint` checks it's current.
+// Writes eslint-rules/ownership.json: the table and state field of every
+// machine, for the machines lint rules. It loads the machines themselves, so
+// it can't drift from them, and `npm run lint` checks it's current.
 //
 //   npx tsx eslint-rules/ownership.ts           rewrite eslint-rules/ownership.json
 //   npx tsx eslint-rules/ownership.ts --check   fail if it's out of date
 //
 // A machine module is any module under convex/ that calls defineMachine,
-// except tests and the compile-time probe.
+// except tests, the compile-time probe and the test-only fixtures.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,10 +18,9 @@ export type OwnedMachine = {
   module: string;
   export: string;
   table: string;
-  /** The union field, or null when the row is the union. */
-  field: string | null;
-  rev: string | null;
-  /** What app code may not write: the field and rev, or (row unions) the status, timer and states' data. */
+  /** The union field: `state`, or `<name>State`. */
+  field: string;
+  /** What app code may not write: the state field. */
   owned: string[];
 };
 export type Ownership = { generatedBy: string; machines: OwnedMachine[] };
@@ -30,7 +28,7 @@ export type Ownership = { generatedBy: string; machines: OwnedMachine[] };
 const root = fileURLToPath(new URL("..", import.meta.url));
 const outPath = join(root, "eslint-rules/ownership.json");
 
-type MachineLike = { table: string; field?: string; rev?: string; manifest: Manifest; send: unknown };
+type MachineLike = { table: string; field: string; manifest: Manifest; send: unknown };
 const isMachine = (value: unknown): value is MachineLike =>
   typeof value === "object" &&
   value !== null &&
@@ -40,7 +38,7 @@ const isMachine = (value: unknown): value is MachineLike =>
 
 function machineModules(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: "utf8" })
-    .filter((file) => /\.ts$/.test(file) && !/(^|\/)_generated\/|\.test\.ts$|\.check\.ts$/.test(file))
+    .filter((file) => /\.ts$/.test(file) && !/(^|\/)_generated\/|^fixtures\/|\.test\.ts$|\.check\.ts$/.test(file))
     .map((file) => join(dir, file))
     .filter((file) => /\bdefineMachine\s*\(/.test(readFileSync(file, "utf8")))
     .sort();
@@ -52,24 +50,13 @@ export async function loadOwnership(dir = join(root, "convex")): Promise<Ownersh
     const exports = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
     for (const [name, value] of Object.entries(exports)) {
       if (!isMachine(value)) continue;
-      const { manifest } = value;
-      const field = value.field ?? null;
-      const rev = value.rev ?? null;
-      const owned = field
-        ? [field]
-        : [
-            "status",
-            ...(manifest.states.some((state) => state.timed) ? ["timer"] : []),
-            ...new Set(manifest.states.flatMap((state) => state.data)),
-          ];
       machines.push({
-        id: manifest.id,
+        id: value.manifest.name,
         module: relative(root, file),
         export: name,
         table: value.table,
-        field,
-        rev,
-        owned: rev ? [...owned, rev] : owned,
+        field: value.field,
+        owned: [value.field],
       });
     }
   }

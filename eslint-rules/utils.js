@@ -9,8 +9,7 @@
  *   module: string,
  *   export: string,
  *   table: string,
- *   field: string | null,
- *   rev: string | null,
+ *   field: string,
  *   owned: string[],
  * }} OwnedMachine
  * What each machine owns, from eslint-rules/ownership.json (`settings.machines`).

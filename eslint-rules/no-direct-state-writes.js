@@ -15,9 +15,8 @@ import {
 } from "./utils.js";
 
 // Only a machine changes its state. `ctx.db.insert`, `patch` and `replace`
-// that write a machine's state field or rev (or, on a row union, its status
-// and its states' data) are refused, wherever they are, except where the
-// config turns the rule off (the library). Machine modules aren't exempt:
+// that write a machine's state field are refused, wherever they are, except
+// where the config turns the rule off (the library). Machine modules aren't exempt:
 // an effect returns the next state's data and the library writes it, and
 // the runtime guard refuses an effect's own write. An insert or a replace on
 // a machine's table always writes its state, so either is refused outright.
@@ -44,13 +43,13 @@ const isObjectAssign = (node) =>
 export default {
   meta: {
     type: "problem",
-    docs: { description: "Only a machine writes its state: no db writes to a machine's state field or rev." },
+    docs: { description: "Only a machine writes its state: no db writes to a machine's state field." },
     schema: [],
     messages: {
       patch:
         "This patch {{verb}} `{{key}}`{{via}}, {{what}} on {{table}}. Only the machine changes it: send it an event with `{{send}}` ({{module}}). If no event does what you need, add a transition to the machine.",
       insert:
-        "{{table}} rows hold {{whose}} state ({{owned}}), so they're created by {{create}} ({{module}}), which sets the initial state. Don't insert them directly.",
+        "{{table}} rows hold {{whose}} state ({{owned}}), so they're created by {{create}} ({{module}}), which checks it starts in a start state and arms its timers. Don't insert them directly.",
       replace:
         "A replace on {{table}} rewrites {{whose}} state ({{owned}}). Patch the app's own fields instead, and change the state by sending an event with `{{send}}` ({{module}}).",
       unknownTable:
@@ -180,14 +179,7 @@ export default {
     }
 
     const sendOf = (machine) => `${machine.export}.send(ctx, id, event)`;
-    const what = (machine, key) =>
-      key === machine.field
-        ? `the ${machine.id} machine's state`
-        : key === machine.rev
-          ? `the ${machine.id} machine's rev`
-          : key === "status" || key === "timer"
-            ? `the ${machine.id} machine's ${key}`
-            : `part of the ${machine.id} machine's state`;
+    const what = (machine) => `the ${machine.id} machine's state`;
     const ownedText = (list) => [...new Set(list.flatMap((machine) => machine.owned))].join(", ");
     const whose = (list) =>
       list.length === 1
@@ -240,7 +232,7 @@ export default {
                 verb,
                 via,
                 key,
-                what: what(machine, key),
+                what: what(machine),
                 table: machine.table,
                 send: sendOf(machine),
                 module: machine.module,
@@ -256,7 +248,7 @@ export default {
         for (const { key, node, verb, via } of keysIn(value, new Set(machines.flatMap((machine) => machine.owned)))) {
           const owners = machines
             .filter((machine) => machine.owned.includes(key))
-            .map((machine) => `${what(machine, key)} on ${machine.table} (${machine.module})`);
+            .map((machine) => `${what(machine)} on ${machine.table} (${machine.module})`);
           context.report({
             node,
             messageId: "unknownTable",

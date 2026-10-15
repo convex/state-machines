@@ -27,7 +27,7 @@ const looseness = (validator: Validator): Loose | null =>
 const isStateUnion = (validator: Validator) =>
   validator.kind === "union" &&
   validator.members!.length > 0 &&
-  validator.members!.every((member) => member.kind === "object" && member.fields!.status?.kind === "literal");
+  validator.members!.every((member) => member.kind === "object" && member.fields!.kind?.kind === "literal");
 
 /** Optional or nullable fields that belong to no state, on every table that holds a state union. */
 export function looseFields(schema: AnySchema, machines: OwnedMachine[]): Finding[] {
@@ -37,7 +37,7 @@ export function looseFields(schema: AnySchema, machines: OwnedMachine[]): Findin
   const everywhere = (union: Validator, name: string) => {
     const members = union.members!.map((member) => member.fields!);
     for (const field of Object.keys(members[0])) {
-      if (field === "status") continue;
+      if (field === "kind") continue;
       const same = members.map((fields) => fields[field]);
       if (!same.every((validator) => validator && looseness(validator))) continue;
       const how = same.every((validator) => looseness(validator) === "nullable") ? "nullable" : "optional";

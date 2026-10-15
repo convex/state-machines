@@ -9,9 +9,7 @@ import ownership from "./eslint-rules/ownership.json" with { type: "json" };
 // current before it lints, and runs the rules' tests and the schema check
 // after.
 export default [
-  // scenarios-a/ and scenarios-b/ are apps of their own, with their own
-  // machines, so this app's ownership.json doesn't describe them.
-  { ignores: ["**/_generated/**", "**/node_modules/**", "scenarios-*/**"] },
+  { ignores: ["**/_generated/**", "**/node_modules/**"] },
   {
     files: ["**/*.ts"],
     languageOptions: { parser: tseslint.parser },
@@ -35,7 +33,7 @@ export default [
   // raw ones skip the write guard, compile-time and runtime.
   {
     files: ["convex/**/*.ts"],
-    ignores: ["convex/functions.ts", "convex/timers.ts", "convex/history/**"],
+    ignores: ["convex/functions.ts", "convex/timers.ts", "convex/machineStore/**"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -45,7 +43,7 @@ export default [
               group: ["**/_generated/server"],
               importNames: ["mutation", "internalMutation"],
               message:
-                "Import mutation and internalMutation from ./functions: their ctx.db can't write a machine's state. The raw builders skip that guard.",
+                "Import mutation and internalMutation from ./functions: their ctx.db can't write a machine's state, and only that internalMutation can send server events. The raw builders skip both.",
             },
           ],
         },
