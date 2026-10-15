@@ -193,7 +193,7 @@ stateDiagram-v2
 **Agent-proofing.**
 - *Optional fields.* The obvious schema is one `status` with `authorisationId?`, `chargeId?` and `trackingNumber?` next to it. The unions make that impossible for the machines' own data. Nothing stops an agent adding `refundReason?: string` beside them and writing it from any mutation.
 - *Direct writes.* Patching `fulfilment` or `paymentRev`, or inserting an order, is a compile error and throws STATE_WRITE_OUTSIDE_MACHINE at runtime (`order/types.check.ts`). Caught.
-- *Not caught.* Stock is app data: an endpoint that restocks and then sends CANCEL restocks twice, because the effect does it too. A raw `mutation` from `_generated/server` gets an unguarded db (the root's ESLint work may close that).
+- *Not caught.* Stock is app data: an endpoint that restocks and then sends CANCEL restocks twice, because the effect does it too. A raw `mutation` from `_generated/server` gets an unguarded db: the root's lint rules refuse that import, but they don't lint this folder.
 
 ---
 
