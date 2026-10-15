@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, components } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { BUILD_COST, BUILD_TIMEOUT_MS, EDIT_COST } from "./lib/letsBuildIt";
+import { checkLinks } from "./lib/machine";
 import { project } from "./project";
 import { advance, initConvexTest } from "./test.setup";
 import { version } from "./version";
@@ -432,6 +433,17 @@ describe("bugs from Let's Build It, refused by the machines", () => {
 });
 
 describe("transactions, links and guards", () => {
+  test("the declared links line up across the two machines", () => {
+    expect(checkLinks([project.manifest, version.manifest])).toEqual([]);
+    // A version that told its project about an event the project doesn't receive.
+    const wrong = structuredClone(version.manifest);
+    wrong.transitions[0].sends = [{ machine: "project", event: "BUILD_DONE", to: "projectId" }];
+    expect(checkLinks([project.manifest, wrong])).toEqual([
+      "version building on SUCCEEDED sends BUILD_DONE to project, which doesn't receive it from version.",
+      "project receives BUILD_SUCCEEDED from version, which never sends it.",
+    ]);
+  });
+
   test("#753: a crash halfway through a step rolls back everything, in both machines", async () => {
     const t = await setup();
     await t.sendAll(CREATE);

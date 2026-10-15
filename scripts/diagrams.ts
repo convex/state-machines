@@ -5,11 +5,17 @@
 //   npx tsx scripts/diagrams.ts           rewrite docs/diagrams.md
 //   npx tsx scripts/diagrams.ts --check   fail if it's out of date
 import { readFileSync, writeFileSync } from "node:fs";
+import { checkLinks } from "../convex/lib/machine";
 import { linkedDiagram, stateDiagram } from "../convex/lib/mermaid";
 import { project } from "../convex/project";
 import { version } from "../convex/version";
 
 const machines = [project.manifest, version.manifest];
+const problems = checkLinks(machines);
+if (problems.length) {
+  console.error(`The links between the machines don't line up:\n- ${problems.join("\n- ")}`);
+  process.exit(1);
+}
 const fence = (code: string) => ["```mermaid", code, "```"].join("\n");
 
 const markdown = [

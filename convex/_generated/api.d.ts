@@ -11,6 +11,7 @@
 import type * as functions from "../functions.js";
 import type * as lib_letsBuildIt from "../lib/letsBuildIt.js";
 import type * as lib_machine from "../lib/machine.js";
+import type * as lib_mermaid from "../lib/mermaid.js";
 import type * as machines from "../machines.js";
 import type * as project from "../project.js";
 import type * as projects from "../projects.js";
@@ -29,6 +30,7 @@ declare const fullApi: ApiFromModules<{
   functions: typeof functions;
   "lib/letsBuildIt": typeof lib_letsBuildIt;
   "lib/machine": typeof lib_machine;
+  "lib/mermaid": typeof lib_mermaid;
   machines: typeof machines;
   project: typeof project;
   projects: typeof projects;

@@ -1666,3 +1666,32 @@ function buildManifest(rules: Rules, shape: Shape): Manifest {
 }
 
 export type { FunctionReference };
+
+/**
+ * The declared links, checked across machines: each `sends` names a machine
+ * that's defined and an event it `receives` from the sender, and each
+ * `starts` names a defined machine. The types can't see across machines
+ * (each module would import the other's type), so the diagram script and a
+ * test run this instead.
+ */
+export function checkLinks(machines: Manifest[]): string[] {
+  const problems: string[] = [];
+  const byId = new Map(machines.map((machine) => [machine.id, machine]));
+  for (const machine of machines)
+    for (const item of machine.transitions) {
+      const where = `${machine.id} ${item.source} on ${item.event}`;
+      for (const started of item.starts)
+        if (!byId.has(started)) problems.push(`${where} starts "${started}", which isn't defined.`);
+      for (const send of item.sends) {
+        const target = byId.get(send.machine);
+        if (!target) problems.push(`${where} sends to "${send.machine}", which isn't defined.`);
+        else if (!target.receives.some((received) => received.event === send.event && received.from === machine.id))
+          problems.push(`${where} sends ${send.event} to ${send.machine}, which doesn't receive it from ${machine.id}.`);
+      }
+    }
+  for (const machine of machines)
+    for (const received of machine.receives)
+      if (!machines.some((other) => other.id === received.from && other.transitions.some((item) => item.sends.some((send) => send.machine === machine.id && send.event === received.event))))
+        problems.push(`${machine.id} receives ${received.event} from ${received.from}, which never sends it.`);
+  return problems;
+}
