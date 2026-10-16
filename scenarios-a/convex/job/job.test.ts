@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { publicCtx, serverCtx } from "../machines";
-import { advance, errorOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, created, errorOf, initConvexTest, timersOf } from "../test.setup";
 import { BACKOFF_MS, HEARTBEAT_TIMEOUT_MS, job } from "./job";
 
 // Scenario 5: an AI generation job queue. Workers are internal (Convex
@@ -21,7 +20,7 @@ function setup() {
   const t = initConvexTest();
   const ana = t.withIdentity({ subject: "ana" });
   const ben = t.withIdentity({ subject: "ben" });
-  const enqueue = (who: typeof ana, prompt = "a cat in a hat") => who.mutation(api.job.jobs.enqueue, { prompt });
+  const enqueue = (who: typeof ana, prompt = "a cat in a hat") => created(who.mutation(api.job.jobs.enqueue, { prompt }));
   const claim = (workerId = "w1") => t.mutation(internal.job.jobs.claim, { workerId });
   const heartbeat = (jobId: Id<"jobs">, attempt: number) => t.mutation(internal.job.jobs.heartbeat, { jobId, attempt });
   const report = (jobId: Id<"jobs">, event: Report) => t.mutation(internal.job.jobs.report, { jobId, event });
@@ -48,9 +47,9 @@ describe("one job", () => {
       workerId: "w1",
       deadline: Date.now() + HEARTBEAT_TIMEOUT_MS,
     });
-    expect(await t.timers(id)).toMatchObject([{ event: "STALLED", dueAt: Date.now() + HEARTBEAT_TIMEOUT_MS, attempt: 0 }]);
-    // The cost is v2's: a cancelled scheduled job per heartbeat, and now a
-    // component write too (timers.sync deletes the old timer and inserts the new).
+    expect(await t.timers(id)).toMatchObject([{ event: "STALLED", dueAt: Date.now() + HEARTBEAT_TIMEOUT_MS }]);
+    // Each beat cancels and reschedules a job, and replaces the timer row.
+    // v4 removes the component call, but still makes both timer writes.
     const jobs = await t.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
     expect(jobs.filter((item) => item.state.kind === "canceled")).toHaveLength(5);
 
@@ -143,8 +142,8 @@ describe("one job", () => {
     await t.claim();
     expect(await t.ben.mutation(api.job.jobs.cancel, { jobId: id })).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
-      reasons: ["Only the job's owner can cancel it."],
+      code: "not_allowed",
+      reasons: ["Only the job's owner can do that."],
     });
     expect(await t.ana.mutation(api.job.jobs.cancel, { jobId: id })).toMatchObject({
       status: "done",
@@ -167,11 +166,9 @@ describe("one job", () => {
     const id = await t.enqueue(t.ana);
     await t.claim();
     // v2's first draft had public worker endpoints: anyone could finish a job.
-    expect(
-      await errorOf(
-        t.ana.run((ctx) => job.send({ ...ctx, ...publicCtx(ctx) } as never, id, { type: "SUCCEEDED", attempt: 1, output: "x" })),
-      ),
-    ).toMatchObject({ code: "SERVER_EVENT" });
+    expect(await errorOf(t.ana.run((ctx) => job.send(ctx, id, { type: "SUCCEEDED", attempt: 1, output: "x" } as never)))).toMatchObject({
+      code: "INVALID_EVENT",
+    });
     expect((await t.state(id)).kind).toBe("running");
   });
 });
@@ -187,12 +184,12 @@ describe("many jobs", () => {
     // Ana's fourth is older than Ben's, but the guard counts her 3 running.
     expect(await t.claim("w3")).toMatchObject({ jobId: bens });
     expect(await t.claim("w4")).toBeNull();
-    // START has a payload, so inspect needs one to try before it runs the guard.
+    // v4's inspect only lists role events. Operators can't inspect START,
+    // even with a payload: the limit is only explained by trying a send.
     const steps = await t.ana.query(api.job.jobs.nextSteps, { jobId: anas[3] });
-    expect(steps!.events.find((step) => step.event === "START")).toMatchObject({ allowed: "needs_input" });
-    const tried = await t.t.run((ctx) => job.inspect(ctx, anas[3], [{ type: "START", workerId: "w4" }]));
-    expect(tried!.events.find((step) => step.event === "START")).toMatchObject({
-      allowed: false,
+    expect(steps!.events.map((step) => step.event)).toEqual(["ENQUEUE", "CANCEL"]);
+    expect(await t.t.run((ctx) => job.sendServer(ctx, anas[3], { type: "START", workerId: "w4" }))).toMatchObject({
+      status: "rejected",
       code: "guard_blocked",
       reasons: ["3 of this user's jobs are already running."],
     });
@@ -212,7 +209,7 @@ describe("many jobs", () => {
     await advance(t.t, BACKOFF_MS[0] + 500);
     await t.claim();
     const now = Date.now();
-    await t.t.run((ctx) => job.send({ ...ctx, ...serverCtx(ctx) }, id, { type: "FAILED", attempt: 2, error: "boom" }));
+    await t.t.run((ctx) => job.sendServer(ctx, id, { type: "FAILED", attempt: 2, error: "boom" }));
     expect(await t.state(id)).toMatchObject({ kind: "retrying", retryAt: now + BACKOFF_MS[1] });
     expect(await t.timers(id)).toMatchObject([{ event: "RETRY_DUE", dueAt: now + BACKOFF_MS[1] }]);
     await advance(t.t, BACKOFF_MS[0] + 500);

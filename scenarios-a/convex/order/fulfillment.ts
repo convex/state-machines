@@ -1,22 +1,32 @@
 import { v } from "convex/values";
-import { defineMachine } from "../machines";
-import { payment } from "./payment";
+import { defineMachine } from "../../../convex/lib/machine";
+import { hasRole, signedInAs } from "../lib/auth";
+import schema from "../schema";
 import { releaseStock } from "./stock";
 
 // An order's fulfillment, on `orders.fulfillmentState`, next to its payment
 // (payment.ts) on the same row. "Shipping requires payment to be captured"
 // is a guard that reads `row.paymentState`: same row, so no extra read, and
-// `inspect` gives the reason.
+// `inspect` gives the reason. The warehouse is a role, from a `roles` claim.
+//
+// A row is born by one event that every machine on it takes, so the
+// fulfillment declares the customer's PLACE, and the customer's role, to
+// start `unfulfilled`.
 
 export const fulfillment = defineMachine(
+  schema,
   {
     name: "fulfillment",
     table: "orders",
     field: "fulfillmentState",
-    initial: "unfulfilled",
+    callers: {
+      customer: "Only the customer who placed the order can do that.",
+      warehouse: "Only the warehouse can do that.",
+    },
     events: {
+      customer: { PLACE: {} },
       // From the warehouse and the carrier.
-      public: {
+      warehouse: {
         PACK: {},
         SHIP: { carrier: v.string(), trackingNumber: v.string() },
         DELIVERED: {},
@@ -29,22 +39,21 @@ export const fulfillment = defineMachine(
       paymentCaptured: "The payment hasn't been captured, so it can't ship yet.",
     },
 
-    groups: {
-      notShipped: {
-        label: "Not shipped",
-        states: ["unfulfilled", "packed"],
-        on: { ORDER_CANCELLED: { to: "cancelled", effect: "cancel", label: "Order cancelled" } },
-      },
-    },
-
     states: {
+      start: { on: { PLACE: { to: "unfulfilled", label: "Place" } } },
       unfulfilled: {
         label: "Unfulfilled",
-        on: { PACK: { to: "packed", guard: "windowClosed", effect: "pack", label: "Pack" } },
+        on: {
+          PACK: { to: "packed", guard: "windowClosed", effect: "pack", label: "Pack" },
+          ORDER_CANCELLED: { to: "cancelled", effect: "cancel", label: "Order cancelled" },
+        },
       },
       packed: {
         label: "Packed",
-        on: { SHIP: { to: "shipped", guard: "paymentCaptured", effect: "ship", label: "Ship" } },
+        on: {
+          SHIP: { to: "shipped", guard: "paymentCaptured", effect: "ship", label: "Ship" },
+          ORDER_CANCELLED: { to: "cancelled", effect: "cancel", label: "Order cancelled" },
+        },
       },
       shipped: {
         label: "Shipped",
@@ -53,7 +62,12 @@ export const fulfillment = defineMachine(
       delivered: {
         label: "Delivered",
         on: {
-          RETURN_RECEIVED: { to: "returned", effect: "receiveReturn", sends: "payment.RETURNED", label: "Return received" },
+          RETURN_RECEIVED: {
+            to: "returned",
+            effect: "receiveReturn",
+            sends: [{ machine: "payment", event: "RETURNED" }],
+            label: "Return received",
+          },
         },
       },
       returned: { label: "Returned" },
@@ -61,25 +75,28 @@ export const fulfillment = defineMachine(
     },
   },
   {
+    callers: { customer: signedInAs("customerId"), warehouse: hasRole("warehouse") },
     guards: {
       windowClosed: (_ctx, { row }) => row.paymentState.kind === "capturing" || row.paymentState.kind === "captured",
       paymentCaptured: (_ctx, { row }) => row.paymentState.kind === "captured",
     },
     effects: {
-      pack: async () => ({ packedAt: Date.now() }),
+      pack: async () => ({ kind: "packed", packedAt: Date.now() }),
       ship: async (_ctx, { event }) => ({
+        kind: "shipped",
         carrier: event.carrier,
         trackingNumber: event.trackingNumber,
         shippedAt: Date.now(),
       }),
-      deliver: async (_ctx, { state }) => ({ trackingNumber: state.trackingNumber, deliveredAt: Date.now() }),
-      // Restocks, and the payment refunds.
-      receiveReturn: async (ctx, { id, row, state, send }) => {
+      deliver: async (_ctx, { state }) => ({ kind: "delivered", trackingNumber: state.trackingNumber, deliveredAt: Date.now() }),
+      // Restocks. The library tells the payment, which refunds.
+      receiveReturn: async (ctx, { row, state }) => {
         await releaseStock(ctx, row.lines);
-        send(payment, id, { type: "RETURNED" });
-        return { trackingNumber: state.trackingNumber, returnedAt: Date.now() };
+        return { kind: "returned", trackingNumber: state.trackingNumber, returnedAt: Date.now() };
       },
-      cancel: async () => ({ cancelledAt: Date.now() }),
+      cancel: async () => ({ kind: "cancelled", cancelledAt: Date.now() }),
     },
+    // The payment is on the same row.
+    links: { "payment.RETURNED": { to: ({ id }) => id } },
   },
 );

@@ -1,56 +1,38 @@
 import { v } from "convex/values";
+import { defineMachine } from "../../../convex/lib/machine";
 import type { Id } from "../_generated/dataModel";
-import { defineMachine, type MutationCtx } from "../machines";
+import type { MutationCtx } from "../functions";
+import schema from "../schema";
 import { fulfillment } from "./fulfillment";
 import { payment } from "./payment";
 
-// Compile-time checks for scenario 1. `tsc --noEmit -p convex` checks this
-// file and nothing runs it. Each @ts-expect-error must really be an error.
-
+// Compile-time checks for scenario 1. Nothing runs this file. Each
+// expected error must really be an error when this app typechecks.
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>() => undefined as unknown as T;
-
-declare const ctx: MutationCtx; // the app's guarded mutation ctx, and an effect's
+declare const ctx: MutationCtx;
 declare const orderId: Id<"orders">;
 declare const documentId: Id<"documents">;
 declare const lines: { productId: Id<"products">; quantity: number; price: number }[];
-
-// The two machines' states come from the two fields.
-assert<
-  Equal<
-    (typeof payment)["~types"]["kind"],
-    "awaiting" | "authorised" | "capturing" | "captured" | "refunding" | "refunded" | "voided"
-  >
->();
+assert<Equal<(typeof payment)["~types"]["kind"], "awaiting" | "authorised" | "capturing" | "captured" | "refunding" | "refunded" | "voided">>();
 assert<Equal<(typeof fulfillment)["~types"]["kind"], "unfulfilled" | "packed" | "shipped" | "delivered" | "returned" | "cancelled">>();
 
 export async function creating() {
-  // Both machines' states, and no rev: v2's `fulfilmentRev: 0` is gone.
-  await payment.create(ctx, {
-    customerId: "ana",
-    lines,
-    total: 12,
-    paymentState: { kind: "awaiting" },
-    fulfillmentState: { kind: "unfulfilled" },
-  });
-  // @ts-expect-error the fulfillment's state is required too
-  await payment.create(ctx, { customerId: "ana", lines, total: 12, paymentState: { kind: "awaiting" } });
-  await payment.create(ctx, {
-    customerId: "ana",
-    lines,
-    total: 12,
-    // @ts-expect-error the calling machine's start state is checked
-    paymentState: { kind: "captured", chargeId: "ch_1", capturedAt: 1 },
-    fulfillmentState: { kind: "unfulfilled" },
-  });
-  // Not caught: a sibling's start state is only checked at runtime (NOT_A_START).
-  await payment.create(ctx, {
-    customerId: "ana",
-    lines,
-    total: 12,
-    paymentState: { kind: "awaiting" },
-    fulfillmentState: { kind: "shipped", carrier: "DPD", trackingNumber: "1", shippedAt: 1 },
-  });
+  // No state fields to supply, for either machine. Their starts choose both.
+  await payment.create(ctx, { customerId: "ana", lines, total: 12 }, { type: "PLACE" });
+  await payment.create(
+    ctx,
+    {
+      customerId: "ana",
+      lines,
+      total: 12,
+      // @ts-expect-error no caller-supplied sibling state, so v3's non-start hole is gone
+      fulfillmentState: { kind: "shipped", carrier: "DPD", trackingNumber: "1", shippedAt: 1 },
+    },
+    { type: "PLACE" },
+  );
+  // @ts-expect-error only a start event creates a row
+  await payment.create(ctx, { customerId: "ana", lines, total: 12 }, { type: "CANCEL" });
 }
 
 export async function writes() {
@@ -61,79 +43,54 @@ export async function writes() {
   await ctx.db.patch("orders", orderId, { paymentState: { kind: "awaiting" } });
   // @ts-expect-error orders are created by a machine's create()
   await ctx.db.insert("orders", {} as never);
+  // @ts-expect-error delete must go through remove()
+  await ctx.db.delete("orders", orderId);
+  // @ts-expect-error the library's own tables are protected too
+  await ctx.db.insert("machineHistory", {} as never);
+  // @ts-expect-error a document's ID isn't an order's
+  await payment.send(ctx, documentId, { type: "CANCEL" });
 }
 
-// A link is typed by what the target receives from the sender.
-type DeclineArgs = Parameters<typeof payment.implementation.effects.decline>[1];
-declare const send: DeclineArgs["send"];
-send(fulfillment, orderId, { type: "ORDER_CANCELLED" });
-// @ts-expect-error the fulfillment receives no SHIPPED from the payment
-send(fulfillment, orderId, { type: "SHIPPED" });
-// @ts-expect-error PACK is the warehouse's, not the payment's to send
-send(fulfillment, orderId, { type: "PACK" });
-// @ts-expect-error a document's ID isn't an order's
-send(fulfillment, documentId, { type: "ORDER_CANCELLED" });
-
-// The rules, probed on a copy of the fulfillment machine.
 const rules = {
   name: "fulfillmentProbe",
   table: "orders",
   field: "fulfillmentState",
-  initial: "unfulfilled",
-  events: { public: { SHIP: { carrier: v.string(), trackingNumber: v.string() } } },
+  events: { server: { PLACE: {}, SHIP: { carrier: v.string(), trackingNumber: v.string() } } },
 } as const;
-const ends = { delivered: {}, returned: {}, cancelled: {} } as const;
-const ship = { effects: { ship: async () => ({ carrier: "DPD", trackingNumber: "1", shippedAt: 1 }) } };
-
+const ends = { shipped: {}, delivered: {}, returned: {}, cancelled: {} } as const;
 defineMachine(
+  schema,
   {
     ...rules,
     states: {
+      start: { on: { PLACE: { to: "unfulfilled" } } },
       unfulfilled: {},
-      // @ts-expect-error shipped has data (carrier, trackingNumber, shippedAt), so entering it needs an effect
+      // @ts-expect-error shipped has data, so entering it needs an effect
       packed: { on: { SHIP: { to: "shipped" } } },
-      shipped: {},
       ...ends,
     },
   },
   {},
 );
 
+// Link names are still checked by the catalog rather than against target types.
+// This compiles. checkLinks rejects it when assembled with the payment machine.
 defineMachine(
+  schema,
   {
     ...rules,
     states: {
+      start: { on: { PLACE: { to: "unfulfilled" } } },
       unfulfilled: {},
-      // @ts-expect-error a `sends` must be "machine.EVENT"
-      packed: { on: { SHIP: { to: "shipped", effect: "ship", sends: "SHIPPED" } } },
-      shipped: {},
+      packed: { on: { SHIP: { sends: [{ machine: "payment", event: "SHIPPED" }] } } },
       ...ends,
     },
   },
-  ship,
+  { links: { "payment.SHIPPED": { to: () => orderId } } },
 );
 
-// Not caught: the declaration is a string, checked for its shape only.
-// "payment.SHIPPED" isn't an event the payment receives, and this compiles.
-// checkLinks (links.test.ts) finds it; the effect's typed `send` couldn't send it.
-defineMachine(
-  {
-    ...rules,
-    states: {
-      unfulfilled: {},
-      packed: { on: { SHIP: { to: "shipped", effect: "ship", sends: "payment.SHIPPED" } } },
-      shipped: {},
-      ...ends,
-    },
-  },
-  ship,
-);
-
-// Effects get the state narrowed to where they run from: cancelFree runs
-// from the `cancellable` group, so it sees awaiting or authorised.
 type CancelArgs = Parameters<typeof payment.implementation.effects.cancelFree>[1];
 assert<Equal<CancelArgs["state"]["kind"], "awaiting" | "authorised">>();
 assert<Equal<CancelArgs["event"], { type: "CANCEL" }>>();
-// A timer's event is just its name.
 type ExpireArgs = Parameters<typeof payment.implementation.effects.expireUnpaid>[1];
 assert<Equal<ExpireArgs["event"], { type: "NEVER_PAID" }>>();

@@ -17,6 +17,7 @@ import type * as job_job from "../job/job.js";
 import type * as job_jobs from "../job/jobs.js";
 import type * as job_states from "../job/states.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_webhooks from "../lib/webhooks.js";
 import type * as machines from "../machines.js";
 import type * as order_fulfillment from "../order/fulfillment.js";
 import type * as order_orders from "../order/orders.js";
@@ -31,7 +32,6 @@ import type * as subscription_subscriptions from "../subscription/subscriptions.
 import type * as ticket_states from "../ticket/states.js";
 import type * as ticket_ticket from "../ticket/ticket.js";
 import type * as ticket_tickets from "../ticket/tickets.js";
-import type * as timers from "../timers.js";
 
 import type {
   ApiFromModules,
@@ -49,6 +49,7 @@ declare const fullApi: ApiFromModules<{
   "job/jobs": typeof job_jobs;
   "job/states": typeof job_states;
   "lib/auth": typeof lib_auth;
+  "lib/webhooks": typeof lib_webhooks;
   machines: typeof machines;
   "order/fulfillment": typeof order_fulfillment;
   "order/orders": typeof order_orders;
@@ -63,7 +64,6 @@ declare const fullApi: ApiFromModules<{
   "ticket/states": typeof ticket_states;
   "ticket/ticket": typeof ticket_ticket;
   "ticket/tickets": typeof ticket_tickets;
-  timers: typeof timers;
 }>;
 
 /**
@@ -92,6 +92,4 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {
-  machineStore: import("../machineStore/_generated/component.js").ComponentApi<"machineStore">;
-};
+export declare const components: {};

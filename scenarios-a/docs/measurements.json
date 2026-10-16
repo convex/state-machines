@@ -1,0 +1,202 @@
+{
+  "baseline": "eb21b2059a7188e169649d53140c5ec72e6bb39b",
+  "prettier": "3.9.10",
+  "printWidth": 150,
+  "rows": [
+    {
+      "scenario": "Order",
+      "v2": [
+        235,
+        106
+      ],
+      "raw": [
+        {
+          "machine": 209,
+          "endpoints": 102
+        },
+        {
+          "machine": 222,
+          "endpoints": 94
+        }
+      ],
+      "normalized": [
+        {
+          "machine": 209,
+          "endpoints": 99
+        },
+        {
+          "machine": 222,
+          "endpoints": 94
+        }
+      ],
+      "workarounds": [
+        3,
+        1,
+        1
+      ],
+      "workaroundLines": [
+        1,
+        1
+      ]
+    },
+    {
+      "scenario": "Subscription",
+      "v2": [
+        236,
+        95
+      ],
+      "raw": [
+        {
+          "machine": 217,
+          "endpoints": 80
+        },
+        {
+          "machine": 199,
+          "endpoints": 49
+        }
+      ],
+      "normalized": [
+        {
+          "machine": 217,
+          "endpoints": 80
+        },
+        {
+          "machine": 199,
+          "endpoints": 49
+        }
+      ],
+      "workarounds": [
+        4,
+        1,
+        1
+      ],
+      "workaroundLines": [
+        7,
+        3
+      ]
+    },
+    {
+      "scenario": "Approval",
+      "v2": [
+        231,
+        70
+      ],
+      "raw": [
+        {
+          "machine": 195,
+          "endpoints": 56
+        },
+        {
+          "machine": 185,
+          "endpoints": 51
+        }
+      ],
+      "normalized": [
+        {
+          "machine": 188,
+          "endpoints": 54
+        },
+        {
+          "machine": 179,
+          "endpoints": 51
+        }
+      ],
+      "workarounds": [
+        2,
+        0,
+        0
+      ],
+      "workaroundLines": [
+        0,
+        0
+      ]
+    },
+    {
+      "scenario": "Ticket",
+      "v2": [
+        198,
+        59
+      ],
+      "raw": [
+        {
+          "machine": 180,
+          "endpoints": 52
+        },
+        {
+          "machine": 177,
+          "endpoints": 26
+        }
+      ],
+      "normalized": [
+        {
+          "machine": 180,
+          "endpoints": 52
+        },
+        {
+          "machine": 177,
+          "endpoints": 26
+        }
+      ],
+      "workarounds": [
+        3,
+        1,
+        0
+      ],
+      "workaroundLines": [
+        8,
+        0
+      ]
+    },
+    {
+      "scenario": "Jobs",
+      "v2": [
+        163,
+        73
+      ],
+      "raw": [
+        {
+          "machine": 137,
+          "endpoints": 60
+        },
+        {
+          "machine": 139,
+          "endpoints": 57
+        }
+      ],
+      "normalized": [
+        {
+          "machine": 137,
+          "endpoints": 60
+        },
+        {
+          "machine": 139,
+          "endpoints": 57
+        }
+      ],
+      "workarounds": [
+        4,
+        0,
+        0
+      ],
+      "workaroundLines": [
+        0,
+        0
+      ]
+    }
+  ],
+  "shared": [
+    {
+      "raw": 93,
+      "normalized": 93
+    },
+    {
+      "raw": 133,
+      "normalized": 131
+    }
+  ],
+  "boundaryWorkaround": {
+    "helper": 15,
+    "schemaDeclarations": 1,
+    "endpointUses": 2
+  }
+}

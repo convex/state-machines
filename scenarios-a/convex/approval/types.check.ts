@@ -1,46 +1,49 @@
 import type { Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../machines";
+import type { MutationCtx } from "../functions";
 import { approval } from "./approval";
 import { review } from "./review";
 
-// Compile-time checks for scenario 3. `tsc --noEmit -p convex` checks this
-// file and nothing runs it. Each @ts-expect-error must really be an error.
-
-declare const ctx: MutationCtx; // the app's guarded mutation ctx
+// Compile-time checks for scenario 3. Nothing runs this file. Each
+// expected error must really be an error when this app typechecks.
+declare const ctx: MutationCtx;
 declare const approvalId: Id<"approvals">;
-declare const otherApprovalId: Id<"approvals">;
 declare const documentId: Id<"documents">;
 
 export async function writes() {
   // @ts-expect-error approving by hand: the decision belongs to its machine
-  await ctx.db.patch("approvals", approvalId, { state: { kind: "approved", approverId: "ana", decidedAt: 1 } });
-  // @ts-expect-error approvals are created by approval.create()
-  await ctx.db.insert("approvals", { documentId, round: 1, state: { kind: "approved", approverId: "ana", decidedAt: 1 } });
-  // Not caught: `round` is app data, and the join counts approvals by it.
-  // Moving one to another round drops it from this round's join.
-  await ctx.db.patch("approvals", approvalId, { round: 2 });
-  // Not caught either: outside a step, create() isn't checked against any
-  // `creates`, so any mutation can add an approver to a round in review.
-  await approval.create(ctx, { documentId, round: 1, state: { kind: "pending", approverId: "mallory" } });
+  await ctx.db.patch("approvals", approvalId, { state: { kind: "approved", decidedAt: 1 } });
+  // @ts-expect-error approvals are created by the review's step
+  await ctx.db.insert("approvals", { documentId, round: 1, approverId: "ana", state: { kind: "pending", overdueAt: 1 } });
+  // Still allowed: both fields drive the join or permissions but aren't protected.
+  await ctx.db.patch("approvals", approvalId, { round: 2, approverId: "mallory" });
+  // @ts-expect-error REQUEST belongs to the review, even createServer can't send it
+  await approval.createServer(ctx, { documentId, round: 1, approverId: "mallory" }, { type: "REQUEST" });
 }
 
 export async function callers() {
   // @ts-expect-error a round is closed by the review's link, not by a caller
   await approval.send(ctx, approvalId, { type: "ROUND_CLOSED" });
-  // @ts-expect-error and an approval's decision reaches the review only by a link
+  // @ts-expect-error an approval's decision reaches the review only by a link
   await review.send(ctx, documentId, { type: "APPROVED" });
 }
 
-// Links carry a typed payload, and fan out to a list of IDs.
-type RejectArgs = Parameters<typeof approval.implementation.effects.reject>[1];
-declare const toReview: RejectArgs["send"];
-toReview(review, documentId, { type: "REJECTED", approverId: "ben", reason: "Missing the appendix." });
-// @ts-expect-error REJECTED says who and why
-toReview(review, documentId, { type: "REJECTED" });
-type CloseArgs = Parameters<typeof review.implementation.effects.reject>[1];
-declare const fanOut: CloseArgs["send"];
-fanOut(approval, [approvalId, otherApprovalId], { type: "ROUND_CLOSED" });
-// @ts-expect-error a document's ID isn't an approval's
-fanOut(approval, [documentId], { type: "ROUND_CLOSED" });
-// The review's effect gets the reason as typed data: no sender row to read.
-export const reason = (args: CloseArgs): string => args.event.reason;
+type SubmitArgs = Parameters<typeof review.implementation.effects.submit>[1];
+declare const create: SubmitArgs["create"];
+create(approval, { documentId, round: 1, approverId: "ana" }, { type: "REQUEST" });
+// @ts-expect-error only the child's start event is allowed
+create(approval, { documentId, round: 1, approverId: "ana" }, { type: "APPROVE" });
+// @ts-expect-error the review didn't declare creates: "review"
+create(review, { ownerId: "ana", title: "Budget" }, { type: "CREATE" });
+
+// Regressions from v3: neither a link's target ID nor its payload is typed
+// against its receiver. These compile; approval.test.ts pins the runtime check.
+type RejectionLink = (typeof approval.implementation.links)["review.REJECTED"];
+export const wrongTarget: RejectionLink["to"] = () => approvalId;
+export const missingReason: NonNullable<RejectionLink["payload"]> = () => ({ approverId: "ben" });
+type CloseLink = (typeof review.implementation.links)["approval.ROUND_CLOSED"];
+export const wrongFanOut: CloseLink["to"] = () => [documentId];
+
+// The receiver still gets typed event data and the sender's machine name.
+type RejectArgs = Parameters<typeof review.implementation.effects.reject>[1];
+export const reason = (args: RejectArgs): string => args.event.reason;
+export const sender = (args: RejectArgs): "approval" => args.from.machine;

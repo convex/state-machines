@@ -1,50 +1,37 @@
 import type { Doc } from "../_generated/dataModel";
-import type { MutationCtx } from "../machines";
+import type { MutationCtx } from "../functions";
 import { subscription } from "./subscription";
 
-// Compile-time checks for scenario 2. `tsc --noEmit -p convex` checks this
-// file and nothing runs it. Each @ts-expect-error must really be an error.
-
-declare const ctx: MutationCtx; // the app's guarded mutation ctx
+// Compile-time checks for scenario 2. Nothing runs this file. Each
+// expected error must really be an error when this app typechecks.
+declare const ctx: MutationCtx;
 declare const row: Doc<"subscriptions">;
 type Kind = (typeof subscription)["~types"]["kind"];
 type Effects = typeof subscription.implementation.effects;
 
 export async function writes() {
-  if (row.state.kind !== "active") return;
-  // @ts-expect-error a plan change that skips the machine, and its proration
-  await ctx.db.patch("subscriptions", row._id, { state: { ...row.state, plan: "pro" } });
-  // Not caught: `providerEventAt` is app data, and a time in the future here
-  // makes the `newer` guard refuse every webhook until then.
+  // @ts-expect-error a state belongs to its machine
+  await ctx.db.patch("subscriptions", row._id, { state: { kind: "trialing" } });
+  // v4's answer to shared data loses protection: this skips proration.
+  await ctx.db.patch("subscriptions", row._id, { plan: "pro" });
+  // A future timestamp can still make newer refuse every webhook until then.
   await ctx.db.patch("subscriptions", row._id, { providerEventAt: Date.now() + 86_400_000 });
 }
 
-// `plan` is in every member, so an effect that enters a state has to carry
-// it, and one that forgets is an error. The cost: each effect repeats it.
-// @ts-expect-error plan is missing from active's data
-export const forgetsPlan: Effects["startPeriod"] = async () => ({ periodStart: 1, periodEnd: 2 });
-
-// Staying put takes a partial update.
-export const switchesPlan: Effects["switchTrialPlan"] = async (_ctx, { event }) => ({ plan: event.plan });
-
-// Not caught: `renew` both stays in active and enters it from `owing`, and
-// its return type is the union of the two, so a partial (or nothing at all)
-// passes for the entry too. It fails at runtime, on the schema's validator
-// (subscription.test.ts).
-export const partialRenew: Effects["renew"] = async (_ctx, { event }) => ({
-  periodStart: event.periodStart,
-  periodEnd: event.periodEnd,
-});
+// v3's shared-effect hole is closed: renew stays active and also enters it.
+// @ts-expect-error every effect returns kind and all the target's data
+export const partialRenew: Effects["renew"] = async () => ({ periodStart: 1, periodEnd: 2 });
+// @ts-expect-error no return isn't a whole state
 export const emptyRenew: Effects["renew"] = async () => {};
+// @ts-expect-error a whole state still needs periodEnd
+export const missingPeriodEnd: Effects["renew"] = async () => ({ kind: "active", periodStart: 1 });
+export const switchesPlan: Effects["switchPlan"] = async (_ctx, { state }) => state;
 
-// Not caught: a spread of the old state into another state. The library
-// strips `kind`, so this is fine when staying put, but entering `charging`
-// from `past_due` it also carries `nextRetryAt`, which charging doesn't
-// have. Spreads skip excess-property checks; the schema refuses it at runtime.
-export const spreadRetry: Effects["retryCharge"] = async (_ctx, { state }) => ({ ...state });
+// Still not caught: extra fields from a spread bypass excess-property checks.
+// The kind must change now, but nextRetryAt leaks into charging and fails at runtime.
+export const spreadRetry: Effects["retryCharge"] = async (_ctx, { state }) => ({ ...state, kind: "charging" });
 
-// The migration: a record over every state is where adding `grace`
-// stops the build, in app code the machine can't see.
+// A record over all states catches app code that hasn't handled a migration.
 export const accessBeforeGrace = {
   trialing: true,
   active: true,

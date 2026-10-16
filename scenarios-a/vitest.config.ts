@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 // The five scenarios' Convex functions, in the edge runtime convex-test
-// needs. The library and the history component are the root's, one level up.
+// needs. The library is the root's; timers and history live in this app's schema.
 export default defineConfig({
   test: {
     include: ["convex/**/*.test.ts"],

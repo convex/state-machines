@@ -1,58 +1,47 @@
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import { query } from "../_generated/server";
 import { internalMutation, mutation } from "../functions";
 import { actorOf } from "../lib/auth";
+import { firstDelivery } from "../lib/webhooks";
 import { fulfillment } from "./fulfillment";
 import { payment } from "./payment";
-import { reserveStock } from "./stock";
+import { priceLines } from "./stock";
 
 // The order's endpoints: the customer's, the warehouse's and the provider's.
+// Who may do what is the machines' roles, checked before any guard.
 
-// Takes the stock and creates the order, both machines in their start
-// states. `create` has no effect, so the stock is taken here, before the
-// machines exist, and every way out of the order puts it back.
+// Prices the lines and places the order. PLACE starts both machines, and the
+// payment's start takes the stock.
 export const placeOrder = mutation({
   args: { lines: v.array(v.object({ productId: v.id("products"), quantity: v.number() })) },
   handler: async (ctx, { lines }) => {
-    const actor = await actorOf(ctx);
-    const priced = await reserveStock(ctx, lines);
+    const priced = await priceLines(ctx.db, lines);
     const total = priced.reduce((sum, line) => sum + line.price * line.quantity, 0);
-    return await payment.create(ctx, {
-      customerId: actor.id,
-      lines: priced,
-      total,
-      paymentState: { kind: "awaiting" },
-      fulfillmentState: { kind: "unfulfilled" },
-    });
+    return await payment.create(ctx, { customerId: (await actorOf(ctx)).id, lines: priced, total }, { type: "PLACE" });
   },
 });
 
 export const cancel = mutation({
   args: { orderId: v.id("orders") },
-  handler: async (ctx, { orderId }) => {
-    const actor = await actorOf(ctx);
-    const order = await ctx.db.get("orders", orderId);
-    if (order?.customerId !== actor.id) throw new ConvexError({ code: "NOT_FOUND", message: "No such order." });
-    return await payment.send(ctx, orderId, { type: "CANCEL" });
-  },
+  handler: async (ctx, { orderId }) => await payment.send(ctx, orderId, { type: "CANCEL" }),
 });
 
 // The warehouse and the carrier.
 export const fulfill = mutation({
-  args: { orderId: v.id("orders"), event: fulfillment.publicEvents },
+  args: { orderId: v.id("orders"), event: fulfillment.events.warehouse },
   handler: async (ctx, { orderId, event }) => await fulfillment.send(ctx, orderId, event),
 });
 
 // The provider's events: from its webhook (an httpAction that checks the
 // signature, then runs this) or from provider.ts. A redelivery runs once.
 export const providerEvent = internalMutation({
-  args: { orderId: v.id("orders"), eventId: v.string(), event: payment.serverEvents },
+  args: { orderId: v.id("orders"), eventId: v.string(), event: payment.events.server },
   handler: async (ctx, { orderId, eventId, event }) =>
-    await payment.send(ctx, orderId, event, { requestId: eventId }),
+    (await firstDelivery(ctx, `payment:${eventId}`, { orderId, event })) ? await payment.sendServer(ctx, orderId, event) : { status: "duplicate" as const },
 });
 
-// What each machine can do next, and why not. Reactive: both machines are on
-// the row, so a payment step re-runs the fulfillment's answer too.
+// What each machine lets this caller do next, and why not. Reactive: both
+// machines are on the row, so a payment step re-runs the fulfillment's answer too.
 export const nextSteps = query({
   args: { orderId: v.id("orders") },
   handler: async (ctx, { orderId }) => ({

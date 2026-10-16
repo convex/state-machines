@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
-import { publicCtx } from "../machines";
-import { advance, errorOf, historyOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, created, errorOf, historyOf, initConvexTest, timersOf } from "../test.setup";
 import { DAY, GRACE_MS, PERIOD_MS, TRIAL_MS, subscription } from "./subscription";
 
 // Scenario 2: a SaaS subscription. The trial, the dunning retries and pauses
@@ -20,11 +19,11 @@ afterEach(() => {
 async function setup(account = "acme") {
   const t = initConvexTest();
   const customer = t.withIdentity({ subject: account });
-  const id = await customer.mutation(api.subscription.subscriptions.subscribe, { plan: "basic" });
-  const state = async () => (await t.run(async (ctx) => (await ctx.db.get("subscriptions", id))!)).state;
+  const id = await created(customer.mutation(api.subscription.subscriptions.subscribe, { plan: "basic" }));
+  const row = () => t.run(async (ctx) => (await ctx.db.get("subscriptions", id))!);
+  const state = async () => (await row()).state;
   const timers = () => timersOf(t, "subscription", id);
-  const change = (event: CustomerEvent) =>
-    customer.mutation(api.subscription.subscriptions.change, { subscriptionId: id, event });
+  const change = (event: CustomerEvent) => customer.mutation(api.subscription.subscriptions.change, { subscriptionId: id, event });
   const webhook = (eventId: string, event: ProviderEvent) =>
     t.mutation(internal.subscription.subscriptions.providerEvent, { subscriptionId: id, eventId, event });
   const adjustments = () =>
@@ -34,7 +33,7 @@ async function setup(account = "acme") {
         .withIndex("by_subscription", (q) => q.eq("subscriptionId", id))
         .collect(),
     );
-  return { t, customer, id, state, timers, change, webhook, adjustments };
+  return { t, customer, id, row, state, timers, change, webhook, adjustments };
 }
 
 // Past the trial, so the subscription is active.
@@ -48,23 +47,22 @@ async function activeSetup(account?: string) {
 describe("the subscription's own timers", () => {
   test("a 14-day trial, a plan change in it, then active", async () => {
     const s = await setup();
-    expect(await s.state()).toEqual({ kind: "trialing", plan: "basic" });
+    expect(await s.row()).toMatchObject({ plan: "basic", state: { kind: "trialing" } });
     const trial = await s.timers();
     expect(trial).toMatchObject([{ event: "TRIAL_OVER", dueAt: Date.now() + TRIAL_MS }]);
 
-    // Staying put keeps the trial's timer: same job, same due time.
+    // Staying put keeps the trial's timer: same job, same due time. The
+    // plan is the row's, so the state doesn't change at all.
     await advance(s.t, 3 * DAY, 60 * 60 * 1000);
     expect(await s.change({ type: "CHANGE_PLAN", plan: "pro" })).toMatchObject({ from: "trialing", to: "trialing" });
-    expect(await s.state()).toEqual({ kind: "trialing", plan: "pro" });
+    expect(await s.row()).toMatchObject({ plan: "pro", state: { kind: "trialing" } });
     expect(await s.timers()).toEqual(trial);
     expect(await s.adjustments()).toEqual([]);
 
     await advance(s.t, 11 * DAY + 1_000, 60 * 60 * 1000);
-    expect(await s.state()).toEqual({
-      kind: "active",
+    expect(await s.row()).toMatchObject({
       plan: "pro",
-      periodStart: expect.any(Number),
-      periodEnd: expect.any(Number),
+      state: { kind: "active", periodStart: expect.any(Number), periodEnd: expect.any(Number) },
     });
   });
 
@@ -73,7 +71,7 @@ describe("the subscription's own timers", () => {
     await s.change({ type: "CHANGE_PLAN", plan: "pro" });
     await advance(s.t, PERIOD_MS / 2, 60 * 60 * 1000);
     expect(await s.change({ type: "CHANGE_PLAN", plan: "basic" })).toMatchObject({ from: "active", to: "active" });
-    expect(await s.state()).toMatchObject({ kind: "active", plan: "basic" });
+    expect(await s.row()).toMatchObject({ plan: "basic", state: { kind: "active" } });
     expect((await s.adjustments()).map((item) => [item.from, item.to, item.amount])).toEqual([
       ["basic", "pro", 20],
       ["pro", "basic", -10],
@@ -110,13 +108,18 @@ describe("the subscription's own timers", () => {
     expect((await s.state()).kind).toBe("active");
   });
 
-  test("a send from any code, not just the endpoint, puts the timer at the state's date", async () => {
-    // v2's dated timers ran on a helper each endpoint had to call. Here the
-    // due time is the machine's, so a bare send gets it right.
+  test("a send from any code, not just the endpoint, puts the timer at the state's date; another account is refused", async () => {
     const s = await activeSetup();
     const resumeAt = Date.now() + 5 * DAY;
-    await s.customer.run((ctx) => subscription.send({ ...ctx, ...publicCtx(ctx) }, s.id, { type: "PAUSE", resumeAt }));
+    await s.customer.run((ctx) => subscription.send(ctx, s.id, { type: "PAUSE", resumeAt }));
     expect(await s.timers()).toMatchObject([{ event: "RESUME_DUE", dueAt: resumeAt }]);
+    // The `customer` role, where v3's endpoint had a hand-written check.
+    expect(
+      await s.t.withIdentity({ subject: "intruder" }).mutation(api.subscription.subscriptions.change, {
+        subscriptionId: s.id,
+        event: { type: "CANCEL" },
+      }),
+    ).toEqual({ status: "rejected", code: "not_allowed", reasons: ["Only the subscribed account can do that."] });
   });
 });
 
@@ -125,9 +128,9 @@ describe("the provider's webhooks", () => {
     const s = await activeSetup();
     const failed = { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" } as const;
     expect(await s.webhook("evt_1", failed)).toMatchObject({ status: "done", to: "past_due" });
-    expect(await s.webhook("evt_1", failed)).toMatchObject({ status: "duplicate", to: "past_due" });
+    expect(await s.webhook("evt_1", failed)).toEqual({ status: "duplicate" });
     const renewed = { type: "RENEWED", occurredAt: Date.now(), periodStart: 0, periodEnd: 1 } as const;
-    expect(await errorOf(s.webhook("evt_1", renewed))).toMatchObject({ code: "REQUEST_ID_REUSED" });
+    expect(await errorOf(s.webhook("evt_1", renewed))).toMatchObject({ code: "EVENT_ID_REUSED" });
   });
 
   test("out of order: a failure older than a renewal already applied is refused", async () => {
@@ -136,9 +139,8 @@ describe("the provider's webhooks", () => {
     // The renewal happened after the failure (the card was updated), but
     // its webhook arrived first.
     await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS });
-    expect(
-      await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: now - 60_000, invoiceId: "in_1" }),
-    ).toMatchObject({
+    expect((await s.row()).providerEventAt).toBe(now);
+    expect(await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: now - 60_000, invoiceId: "in_1" })).toMatchObject({
       status: "rejected",
       code: "guard_blocked",
       reasons: ["The provider sent a newer event, already applied, so this older one is ignored."],
@@ -177,17 +179,19 @@ describe("the provider's webhooks", () => {
     expect(await s.state()).toMatchObject({ kind: "canceled", reason: "unpaid" });
   });
 
-  test("paying in the grace period makes it active again (the migration's group membership)", async () => {
+  test("paying in the grace period makes it active again (the migration's RENEWED on grace)", async () => {
     const s = await activeSetup("broke_inc");
     const failedAt = Date.now();
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: failedAt, invoiceId: "in_1" });
     await advance(s.t, 7 * DAY + 1_000, 60_000);
     expect((await s.state()).kind).toBe("grace");
-    // Without `grace` in the `owing` group, this compiles and is refused.
+    // Without `RENEWED: paid` on grace, this compiles and is refused.
     const now = Date.now();
-    expect(
-      await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }),
-    ).toMatchObject({ status: "done", from: "grace", to: "active" });
+    expect(await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS })).toMatchObject({
+      status: "done",
+      from: "grace",
+      to: "active",
+    });
     await advance(s.t, GRACE_MS, 60 * 60 * 1000);
     expect((await s.state()).kind).toBe("active");
   });
@@ -197,9 +201,10 @@ describe("the provider's webhooks", () => {
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" });
     expect(await s.change({ type: "CANCEL" })).toMatchObject({ from: "past_due", to: "canceled" });
     const now = Date.now();
-    expect(
-      await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }),
-    ).toMatchObject({ status: "rejected", code: "not_accepted" });
+    expect(await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS })).toMatchObject({
+      status: "rejected",
+      code: "not_accepted",
+    });
     // Leaving past_due dropped the retry's timer.
     expect(await s.timers()).toEqual([]);
     await advance(s.t, 8 * DAY, 60 * 60 * 1000);
@@ -207,47 +212,51 @@ describe("the provider's webhooks", () => {
   });
 });
 
-describe("what v3 doesn't check", () => {
-  test("renew both stays in active and enters it, so its type takes a partial: one compiles, then fails at runtime", async () => {
+describe("what v4 checks, and what it doesn't", () => {
+  test("renew both stays in active and enters it: a partial is refused, by the types and at runtime, naming the effect", async () => {
     const s = await activeSetup("broke_inc");
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" });
-    // Right for active's own RENEWED (stays put), wrong for owing's (enters
-    // active without `plan`). No cast: the effect's type allows it.
-    vi.spyOn(subscription.implementation.effects, "renew").mockImplementation(async (_ctx, { event }) => ({
-      periodStart: event.periodStart,
-      periodEnd: event.periodEnd,
-    }));
-    const now = Date.now();
-    const error = await errorOf(
-      s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }),
+    // v3's hole: this compiled, and failed on a validator message that named
+    // nothing. v4's types refuse it (types.check.ts), so it needs a cast.
+    vi.spyOn(subscription.implementation.effects, "renew").mockImplementation(
+      async (_ctx, { event }) => ({ periodStart: event.periodStart, periodEnd: event.periodEnd }) as never,
     );
-    // The schema refuses the write, in words that name neither the effect nor `plan`.
-    expect(error).toEqual(expect.stringMatching(/^Validator error: Expected one of object, .*"kind":"active"/));
+    const now = Date.now();
+    expect(await errorOf(s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }))).toMatchObject({
+      code: "WRONG_STATE",
+      message: expect.stringContaining("subscription's renew effect returned undefined"),
+    });
     expect((await s.state()).kind).toBe("past_due");
   });
 
-  test("an effect that spreads the old state into another one: its timer retries 5 times, then is stuck", async () => {
+  test("an effect that spreads the old state into another one: its timer's one delivery fails, and stays failed until rearmed", async () => {
     const s = await activeSetup();
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" });
-    // Fine when staying put; entering charging it carries past_due's nextRetryAt.
-    vi.spyOn(subscription.implementation.effects, "retryCharge").mockImplementation(async (_ctx, { state }) => ({ ...state }));
+    // This compiles (a spread skips excess-property checks), and carries
+    // past_due's nextRetryAt into charging. The runtime check names the effect.
+    const spread = vi
+      .spyOn(subscription.implementation.effects, "retryCharge")
+      .mockImplementation(async (_ctx, { state }) => ({ ...state, kind: "charging" }));
     await advance(s.t, DAY + 60_000, 1_000);
     expect((await s.state()).kind).toBe("past_due");
-    const inspection = await s.t.run((ctx) => subscription.inspect(ctx, s.id));
-    expect(inspection!.timers).toMatchObject([
-      { event: "RETRY_DUE", attempt: 5, stuck: true, error: expect.stringMatching(/^Validator error/) },
-    ]);
+    expect(spread).toHaveBeenCalledTimes(1); // v3 retried it 5 times, then marked it stuck
+    expect(await s.t.run((ctx) => subscription.inspect(ctx, s.id))).toMatchObject({ timers: [{ event: "RETRY_DUE", job: "failed" }] });
+    // The fix ships; an operator rearms the timer, and it delivers.
+    spread.mockRestore();
+    await s.t.mutation(internal.machines.rearmTimer, { machine: "subscription", id: s.id, event: "RETRY_DUE" });
+    await advance(s.t, 1_000, 100);
+    expect((await s.state()).kind).not.toBe("past_due");
   });
 
   test("a row from before a deploy: its steps are recorded, and nothing says which rules made them", async () => {
-    // v2 stamped each step with a version, whose manifest only create()
-    // stored. v3 has neither, so the history can't be read against the
-    // rules of the time.
+    // As on v3: no version or manifest on a step, so the history can't be
+    // read against the rules of its time.
     const t = initConvexTest();
     const id = await t.run((ctx) =>
       ctx.db.insert("subscriptions", {
         accountId: "old",
-        state: { kind: "active", plan: "basic", periodStart: Date.now(), periodEnd: Date.now() + PERIOD_MS },
+        plan: "basic",
+        state: { kind: "active", periodStart: Date.now(), periodEnd: Date.now() + PERIOD_MS },
         providerEventAt: 0,
       }),
     );
@@ -257,7 +266,39 @@ describe("what v3 doesn't check", () => {
       event: { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" },
     });
     const [step] = await historyOf(t, "subscription", id);
-    expect(step).toMatchObject({ seq: 1, event: "PAYMENT_FAILED", from: "active", to: "past_due", requestId: "evt_1" });
+    expect(step).toMatchObject({ event: "PAYMENT_FAILED", from: "active", to: "past_due", by: "server" });
     expect(Object.keys(step).filter((key) => /version|rev/i.test(key))).toEqual([]);
   });
+});
+
+test("a direct server send updates the watermark too, so an older endpoint webhook can't undo it", async () => {
+  const s = await activeSetup();
+  const now = Date.now();
+  await s.t.run((ctx) =>
+    subscription.sendServer(ctx, s.id, {
+      type: "RENEWED",
+      occurredAt: now,
+      periodStart: now,
+      periodEnd: now + PERIOD_MS,
+    }),
+  );
+  expect((await s.row()).providerEventAt).toBe(now);
+  expect(await s.webhook("late", { type: "PAYMENT_FAILED", occurredAt: now - 1, invoiceId: "old" })).toMatchObject({
+    status: "rejected",
+    code: "guard_blocked",
+  });
+});
+
+test("expectedState doesn't notice a plan change now that plan lives outside the state", async () => {
+  const s = await activeSetup();
+  const seen = await s.state();
+  expect(await s.customer.run((ctx) => subscription.send(ctx, s.id, { type: "CHANGE_PLAN", plan: "pro" }, { expectedState: seen }))).toMatchObject({
+    status: "done",
+  });
+  // The state didn't change, so the same old snapshot passes again. On v3
+  // it included plan and this second change would have been stale.
+  expect(await s.customer.run((ctx) => subscription.send(ctx, s.id, { type: "CHANGE_PLAN", plan: "basic" }, { expectedState: seen }))).toMatchObject({
+    status: "done",
+  });
+  expect(await s.adjustments()).toHaveLength(2);
 });

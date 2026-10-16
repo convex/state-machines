@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, errorOf, historyOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, created, historyOf, initConvexTest, timersOf } from "../test.setup";
 import { AUTO_CLOSE_MS, DAY, HOUR, lifecycle } from "./ticket";
 
 // Scenario 4: a support ticket, with three machines on one row: the
@@ -19,7 +19,7 @@ async function setup(priority: "normal" | "urgent" = "urgent") {
   const t = initConvexTest();
   const cara = t.withIdentity({ subject: "cara" });
   const sam = t.withIdentity({ subject: "sam", roles: ["agent"] });
-  const id = await cara.mutation(api.ticket.tickets.open, { subject: "Can't log in", priority });
+  const id = await created(cara.mutation(api.ticket.tickets.open, { subject: "Can't log in", priority }));
   const row = () => t.run(async (ctx) => (await ctx.db.get("tickets", id))!);
   const agent = (event: AgentEvent, ticketId: Id<"tickets"> = id) => sam.mutation(api.ticket.tickets.agent, { ticketId, event });
   const reply = () => cara.mutation(api.ticket.tickets.customerReply, { ticketId: id });
@@ -65,7 +65,7 @@ describe("the clocks", () => {
     expect(await s.agent({ type: "SOLVE" })).toMatchObject({
       to: "solved",
       sent: [
-        { machine: "firstResponse", event: "RESPONDED", status: "rejected", reasons: ["Met is final. Nothing more can happen."] },
+        { machine: "firstResponse", event: "RESPONDED", status: "ignored", reasons: ["Met is final. Nothing more can happen."] },
         { machine: "resolution", event: "SOLVED", status: "done", to: "met" },
       ],
     });
@@ -74,7 +74,7 @@ describe("the clocks", () => {
     expect((await s.row()).lifecycleState).toEqual({ kind: "closed", closedAt: expect.any(Number) });
   });
 
-  test("no reply in time breaches the first response; later replies are refused, and only the reply's result says so", async () => {
+  test("no reply in time breaches the first response; a later refusal is recorded in the sender's history", async () => {
     const s = await setup("normal");
     await advance(s.t, 8 * HOUR + 60_000, 60_000);
     expect((await s.row()).firstResponseState).toEqual({ kind: "breached", breachedAt: expect.any(Number) });
@@ -82,12 +82,14 @@ describe("the clocks", () => {
       status: "done",
       from: "open",
       to: "open",
-      sent: [
-        { machine: "firstResponse", event: "RESPONDED", status: "rejected", reasons: ["Breached is final. Nothing more can happen."] },
-      ],
+      sent: [{ machine: "firstResponse", event: "RESPONDED", status: "ignored", reasons: ["Breached is final. Nothing more can happen."] }],
     });
-    // The clocks keep no history, so the refusal is recorded nowhere.
-    expect(await historyOf(s.t, "firstResponse", s.id)).toEqual([]);
+    // The clock records its birth and breach; the sender records the ignored refusal.
+    expect((await historyOf(s.t, "firstResponse", s.id)).map((step) => step.event)).toEqual(["OPEN", "MISSED"]);
+    expect((await historyOf(s.t, "lifecycle", s.id)).at(-1)).toMatchObject({
+      event: "AGENT_REPLY",
+      ignored: [`firstResponse ${s.id} refused RESPONDED: Breached is final. Nothing more can happen.`],
+    });
   });
 
   test("a breached resolution clock stays breached through a pause, a reply and the solve", async () => {
@@ -124,26 +126,21 @@ describe("the clocks", () => {
 });
 
 describe("the edges", () => {
-  test("a ticket's create needs both clocks, in a start state: one that isn't is refused, and nothing is written", async () => {
+  test("any creator starts all three machines with the priority's clocks, without supplying states", async () => {
     const s = await setup();
-    const base = { customerId: "cara", subject: "Billing", priority: "normal", lifecycleState: { kind: "open" } } as const;
-    // A sibling's start state is checked at runtime only (types.check.ts).
-    expect(
-      await errorOf(
-        s.t.run((ctx) =>
-          lifecycle.create(ctx, {
-            ...base,
-            firstResponseState: { kind: "due", dueAt: Date.now() + HOUR },
-            resolutionState: { kind: "met", remainingMs: HOUR },
-          }),
-        ),
-      ),
-    ).toMatchObject({ code: "NOT_A_START", message: `A resolution can't start in "met". It starts in running.` });
-    expect(await errorOf(s.t.run((ctx) => lifecycle.create(ctx, base as never)))).toMatchObject({ code: "NOT_A_START" });
-    expect(await s.t.run((ctx) => ctx.db.query("tickets").collect())).toHaveLength(1);
+    const id = await created(
+      s.cara.run((ctx) => lifecycle.create(ctx, { customerId: "cara", subject: "Billing", priority: "normal" }, { type: "OPEN" })),
+    );
+    expect(await s.t.run((ctx) => ctx.db.get("tickets", id))).toMatchObject({
+      lifecycleState: { kind: "open" },
+      firstResponseState: { kind: "due", dueAt: Date.now() + 8 * HOUR },
+      resolutionState: { kind: "running", dueAt: Date.now() + 3 * DAY },
+    });
+    expect(await timersOf(s.t, "firstResponse", id)).toHaveLength(1);
+    expect(await timersOf(s.t, "resolution", id)).toHaveLength(1);
   });
 
-  test("a customer's reply while open or on hold stays put: one group transition, overridden while waiting on them", async () => {
+  test("a customer's reply while open or on hold stays put: shared rules on each applicable state", async () => {
     const s = await setup();
     expect(await s.reply()).toMatchObject({ status: "done", from: "open", to: "open", sent: [] });
     await s.agent({ type: "HOLD", reason: "Waiting on the vendor" });
@@ -153,12 +150,28 @@ describe("the edges", () => {
 
   test("only agents work a ticket, and only its customer replies", async () => {
     const s = await setup();
-    expect(await errorOf(s.cara.mutation(api.ticket.tickets.agent, { ticketId: s.id, event: { type: "SOLVE" } }))).toMatchObject({
-      code: "FORBIDDEN",
+    expect(await s.cara.mutation(api.ticket.tickets.agent, { ticketId: s.id, event: { type: "SOLVE" } })).toMatchObject({
+      status: "rejected",
+      code: "not_allowed",
+      reasons: ["Only support agents can do that."],
     });
     const dave = s.t.withIdentity({ subject: "dave" });
-    expect(await errorOf(dave.mutation(api.ticket.tickets.customerReply, { ticketId: s.id }))).toMatchObject({
-      code: "NOT_FOUND",
+    expect(await dave.mutation(api.ticket.tickets.customerReply, { ticketId: s.id })).toMatchObject({
+      status: "rejected",
+      code: "not_allowed",
+      reasons: ["Only the ticket's customer can do that."],
     });
   });
+});
+
+test("remove cancels every sibling's timers and records each machine's removal", async () => {
+  const s = await setup();
+  await s.t.run((ctx) => lifecycle.remove(ctx, s.id));
+  expect(await s.t.run((ctx) => ctx.db.get("tickets", s.id))).toBeNull();
+  for (const machine of ["lifecycle", "firstResponse", "resolution"]) {
+    expect(await timersOf(s.t, machine, s.id)).toEqual([]);
+    expect((await historyOf(s.t, machine, s.id)).at(-1)).toMatchObject({ event: "remove", to: "removed", by: "app" });
+  }
+  await advance(s.t, 5 * HOUR);
+  expect(await s.t.run((ctx) => ctx.db.query("machineTimers").collect())).toEqual([]);
 });

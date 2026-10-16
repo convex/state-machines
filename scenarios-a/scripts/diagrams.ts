@@ -7,29 +7,27 @@
 //   npx tsx scripts/diagrams.ts           rewrite both
 //   npx tsx scripts/diagrams.ts --check   fail if either is out of date, or the links don't line up
 import { readFileSync, writeFileSync } from "node:fs";
-import { checkLinks, type Manifest } from "../../convex/lib/machine";
+import type { Manifest } from "../../convex/lib/machine";
 import { linkedDiagram, stateDiagram } from "../../convex/lib/mermaid";
-import { approval } from "../convex/approval/approval";
-import { review } from "../convex/approval/review";
-import { job } from "../convex/job/job";
-import { fulfillment } from "../convex/order/fulfillment";
-import { payment } from "../convex/order/payment";
-import { subscription } from "../convex/subscription/subscription";
-import { firstResponse, lifecycle, resolution } from "../convex/ticket/ticket";
+import { machines as catalog } from "../convex/machines";
 
-const scenarios: { title: string; machines: Manifest[] }[] = [
-  { title: "1. E-commerce order", machines: [payment.manifest, fulfillment.manifest] },
-  { title: "2. SaaS subscription", machines: [subscription.manifest] },
-  { title: "3. Document approval", machines: [review.manifest, approval.manifest] },
-  { title: "4. Support ticket", machines: [lifecycle.manifest, firstResponse.manifest, resolution.manifest] },
-  { title: "5. AI generation jobs", machines: [job.manifest] },
+const sets = [
+  { title: "1. E-commerce order", names: ["payment", "fulfillment"] },
+  { title: "2. SaaS subscription", names: ["subscription"] },
+  { title: "3. Document approval", names: ["review", "approval"] },
+  { title: "4. Support ticket", names: ["lifecycle", "firstResponse", "resolution"] },
+  { title: "5. AI generation jobs", names: ["job"] },
 ];
+const scenarios = sets.map(({ title, names }) => ({
+  title,
+  machines: names.map((name) => {
+    const machine = catalog.manifests.find((item) => item.name === name);
+    if (!machine) throw new Error(`No machine "${name}" in the catalog.`);
+    return machine;
+  }) satisfies Manifest[],
+}));
 const all = scenarios.flatMap((scenario) => scenario.machines);
-const problems = checkLinks(all);
-if (problems.length) {
-  console.error(`The links between the machines don't line up:\n- ${problems.join("\n- ")}`);
-  process.exit(1);
-}
+if (all.length !== catalog.manifests.length) throw new Error("A catalog machine is missing from the diagram sets.");
 
 const fence = (code: string) => ["```mermaid", code, "```"].join("\n");
 // What the README's blocks hold, by name: `links:<first machine>` and each machine's name.
@@ -52,7 +50,7 @@ const markdown = [
       lines.push(
         `### \`${machine.name}\`, on \`${machine.table}.${machine.field}\``,
         "",
-        "Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.",
+        "Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.",
         "",
         diagram,
         "",
@@ -64,21 +62,23 @@ const markdown = [
 
 // <!-- diagram:name --> ... <!-- /diagram --> in the README.
 function fillReadme(readme: string) {
-  return readme.replace(/<!-- diagram:([\w:]+) -->[\s\S]*?<!-- \/diagram -->/g, (_match, name: string) => {
+  const seen = new Set<string>();
+  const filled = readme.replace(/<!-- diagram:([\w:]+) -->[\s\S]*?<!-- \/diagram -->/g, (_match, name: string) => {
     const block = blocks.get(name);
     if (!block) throw new Error(`README.md asks for diagram "${name}", which doesn't exist.`);
+    if (seen.has(name)) throw new Error(`README.md repeats diagram "${name}".`);
+    seen.add(name);
     return `<!-- diagram:${name} -->\n${block}\n<!-- /diagram -->`;
   });
+  for (const name of blocks.keys()) if (!seen.has(name)) throw new Error(`README.md is missing diagram "${name}".`);
+  return filled;
 }
 
 const diagramsPath = new URL("../docs/diagrams.md", import.meta.url);
 const readmePath = new URL("../README.md", import.meta.url);
 const readme = readFileSync(readmePath, "utf8");
 if (process.argv.includes("--check")) {
-  const stale = [
-    readFileSync(diagramsPath, "utf8") !== markdown && "docs/diagrams.md",
-    fillReadme(readme) !== readme && "README.md",
-  ].filter(Boolean);
+  const stale = [readFileSync(diagramsPath, "utf8") !== markdown && "docs/diagrams.md", fillReadme(readme) !== readme && "README.md"].filter(Boolean);
   if (stale.length) {
     console.error(`${stale.join(" and ")} out of date. Run \`npx tsx scripts/diagrams.ts\`.`);
     process.exit(1);

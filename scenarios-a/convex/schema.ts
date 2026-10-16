@@ -1,16 +1,20 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { machineTables } from "../../convex/lib/machine";
 import { approvalState, reviewState } from "./approval/states";
 import { jobState } from "./job/states";
 import { fulfillmentState, orderLine, paymentState } from "./order/states";
 import { plan, subscriptionState } from "./subscription/states";
 import { firstResponseState, lifecycleState, resolutionState } from "./ticket/states";
 
-// Five scenarios on the v3 library, in one app. Each machine's states are a
+// Five scenarios on the v4 library, in one app. Each machine's states are a
 // union from its scenario's states.ts, on `state`, or on `<name>State` when a
-// row holds several machines. Nothing else about a machine is on the row: no
-// rev, no timer. Everything else here is app data.
+// row holds several machines. Nothing else about a machine is on the row: its
+// timers and history are the library's two tables, spread in first.
+// Everything else here is app data.
 export default defineSchema({
+  ...machineTables,
+
   // ------------------------------------------------ 1. E-commerce order
   products: defineTable({
     name: v.string(),
@@ -32,6 +36,9 @@ export default defineSchema({
   // ------------------------------------------------ 2. SaaS subscription
   subscriptions: defineTable({
     accountId: v.string(),
+    // Every state has a plan, so it's a plain field: CHANGE_PLAN's effects
+    // move it. The write guard doesn't cover it (README, new problems).
+    plan,
     state: subscriptionState,
     // When the newest provider event applied so far happened. Webhooks can
     // arrive out of order; an older one is refused by a guard.
@@ -48,6 +55,11 @@ export default defineSchema({
     to: plan,
   }).index("by_subscription", ["subscriptionId"]),
 
+  // The providers' webhooks, by their own event IDs, so a redelivery runs
+  // once (lib/webhooks.ts). v4 has no request receipts: duplicates stop at
+  // the boundary.
+  providerEvents: defineTable({ eventId: v.string(), event: v.any() }).index("by_eventId", ["eventId"]),
+
   // ------------------------------------------------ 3. Document approval
   documents: defineTable({
     ownerId: v.string(),
@@ -57,11 +69,14 @@ export default defineSchema({
   approvals: defineTable({
     documentId: v.id("documents"),
     round: v.number(),
+    // Who must decide, in every state: a plain field, moved by REASSIGN's
+    // effect, and what the `approver` role checks.
+    approverId: v.string(),
     state: approvalState,
   })
     .index("by_document_round", ["documentId", "round"])
-    // "What's waiting for me" is an index into the state's own data.
-    .index("by_approver", ["state.approverId", "state.kind"]),
+    // "What's waiting for me".
+    .index("by_approver", ["approverId", "state.kind"]),
   notifications: defineTable({ to: v.string(), text: v.string() }).index("by_to", ["to"]),
 
   // ------------------------------------------------ 4. Support ticket

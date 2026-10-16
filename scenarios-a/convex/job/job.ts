@@ -1,13 +1,15 @@
 import { v } from "convex/values";
-import { identityOf } from "../lib/auth";
-import { defineMachine } from "../machines";
+import { defineMachine } from "../../../convex/lib/machine";
+import { signedInAs } from "../lib/auth";
+import schema from "../schema";
 
-// An AI generation job, on `jobs.state`. Workers outside Convex claim queued
-// jobs (START), send heartbeats while they run, and report how it went: all
-// server events, so only the internal endpoints can send them. A user has
-// many jobs, and at most 3 running at once: a guard that counts the user's
-// other running rows, in the same transaction as the step, so two claims at
-// once can't both take the third slot.
+// An AI generation job, on `jobs.state`. Its user enqueues and cancels it
+// (the `owner` role). Workers outside Convex claim queued jobs (START), send
+// heartbeats while they run, and report how it went: all server events, sent
+// with sendServer from the internal endpoints. A user has many jobs, and at
+// most 3 running at once: a guard that counts the user's other running rows,
+// in the same transaction as the step, so two claims at once can't both take
+// the third slot.
 //
 // A heartbeat stays put and moves `deadline` on; the STALLED timer is at that
 // field, so it moves too. When it fires, it chooses like any event: retry
@@ -21,14 +23,17 @@ export const BACKOFF_MS = [1_000, 4_000, 16_000];
 const MAX_RUNS = BACKOFF_MS.length + 1;
 const STALLED = "The worker stopped sending heartbeats.";
 
+// What v3's `live` group did: queued, running and retrying can be cancelled.
+const cancel = { to: "cancelled", effect: "cancel", label: "Cancel" } as const;
+
 export const job = defineMachine(
+  schema,
   {
     name: "job",
     table: "jobs",
-    initial: "queued",
+    callers: { owner: "Only the job's owner can do that." },
     events: {
-      // From the user.
-      public: { CANCEL: {} },
+      owner: { ENQUEUE: {}, CANCEL: {} },
       // From workers. Every report names its run, so a worker that lost the
       // job can't move the next run.
       server: {
@@ -42,21 +47,13 @@ export const job = defineMachine(
       underLimit: `${MAX_RUNNING} of this user's jobs are already running.`,
       currentRun: "That report is from an earlier run of this job.",
       retriesLeft: "No retries left.",
-      isOwner: "Only the job's owner can cancel it.",
-    },
-
-    groups: {
-      live: {
-        label: "Not finished",
-        states: ["queued", "running", "retrying"],
-        on: { CANCEL: { to: "cancelled", guard: "isOwner", effect: "cancel", label: "Cancel" } },
-      },
     },
 
     states: {
+      start: { on: { ENQUEUE: { to: "queued", effect: "enqueue", label: "Enqueue" } } },
       queued: {
         label: "Queued",
-        on: { START: { to: "running", guard: "underLimit", effect: "start", label: "Claimed" } },
+        on: { START: { to: "running", guard: "underLimit", effect: "claim", label: "Claimed" }, CANCEL: cancel },
       },
       running: {
         label: "Running",
@@ -74,12 +71,13 @@ export const job = defineMachine(
             { to: "retrying", guard: "retriesLeft", effect: "backOff", label: "Stalled" },
             { to: "failed", effect: "giveUp", label: "Stalled, none left" },
           ],
+          CANCEL: cancel,
         },
       },
       retrying: {
         label: "Backing off",
         timers: { RETRY_DUE: { at: "retryAt" } },
-        on: { RETRY_DUE: { to: "queued", effect: "requeue", label: "Backoff over" } },
+        on: { RETRY_DUE: { to: "queued", effect: "requeue", label: "Backoff over" }, CANCEL: cancel },
       },
       succeeded: { label: "Succeeded" },
       failed: { label: "Failed" },
@@ -87,6 +85,7 @@ export const job = defineMachine(
     },
   },
   {
+    callers: { owner: signedInAs("userId") },
     guards: {
       underLimit: async (ctx, { row }) => {
         const running = await ctx.db
@@ -97,34 +96,38 @@ export const job = defineMachine(
       },
       currentRun: (_ctx, { state, event }) => event.attempt === state.attempt,
       retriesLeft: (_ctx, { state }) => state.attempt < MAX_RUNS,
-      isOwner: async (ctx, { row }) => (await identityOf(ctx))?.id === row.userId,
     },
     effects: {
-      start: async (_ctx, { state, event }) => ({
+      enqueue: async () => ({ kind: "queued", attempt: 1 }),
+      claim: async (_ctx, { state, event }) => ({
+        kind: "running",
         attempt: state.attempt,
         workerId: event.workerId,
         startedAt: Date.now(),
         deadline: Date.now() + HEARTBEAT_TIMEOUT_MS,
       }),
-      // Staying put: only what changes.
-      beat: async () => ({ deadline: Date.now() + HEARTBEAT_TIMEOUT_MS }),
+      // Staying put: the whole state, with the new deadline.
+      beat: async (_ctx, { state }) => ({ ...state, deadline: Date.now() + HEARTBEAT_TIMEOUT_MS }),
       succeed: async (_ctx, { state, event }) => ({
+        kind: "succeeded",
         attempt: state.attempt,
         output: event.output,
         finishedAt: Date.now(),
       }),
       backOff: async (_ctx, { state, event }) => ({
+        kind: "retrying",
         attempt: state.attempt + 1,
         lastError: event.type === "FAILED" ? event.error : STALLED,
         retryAt: Date.now() + BACKOFF_MS[state.attempt - 1],
       }),
       giveUp: async (_ctx, { state, event }) => ({
+        kind: "failed",
         attempts: state.attempt,
         error: event.type === "FAILED" ? event.error : STALLED,
         failedAt: Date.now(),
       }),
-      requeue: async (_ctx, { state }) => ({ attempt: state.attempt }),
-      cancel: async () => ({ cancelledAt: Date.now() }),
+      requeue: async (_ctx, { state }) => ({ kind: "queued", attempt: state.attempt }),
+      cancel: async () => ({ kind: "cancelled", cancelledAt: Date.now() }),
     },
   },
 );

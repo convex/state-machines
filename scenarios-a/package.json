@@ -1,5 +1,5 @@
 {
-  "name": "convex-native-v3-scenarios-a",
+  "name": "convex-native-v4-scenarios-a",
   "private": true,
   "type": "module",
   "//": "No node_modules of its own: everything resolves from the root's. Listed for the Convex CLI, which wants it.",
@@ -11,6 +11,11 @@
     "typecheck": "tsc --noEmit -p convex && tsc --noEmit -p .",
     "test": "vitest run",
     "diagrams": "tsx scripts/diagrams.ts",
-    "check": "npm run typecheck && npm test && tsx scripts/diagrams.ts --check"
+    "check": "npm run typecheck && npm test && npm run lint && tsx scripts/diagrams.ts --check && tsx scripts/measure.ts --check",
+    "lint": "eslint convex",
+    "measure": "tsx scripts/measure.ts"
+  },
+  "devDependencies": {
+    "prettier": "3.9.10"
   }
 }

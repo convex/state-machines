@@ -10,20 +10,18 @@ The machines and the declared links between them (dotted).
 flowchart TB
   subgraph payment["payment machine, on orders.paymentState"]
     direction LR
-    payment_start(( )) --> payment_awaiting
+    payment_awaiting["Awaiting payment"]
+    payment_authorised["Authorised"]
     payment_capturing["Capturing"]
     payment_captured["Captured"]
     payment_refunding["Refunding"]
     payment_refunded(["Refunded"])
     payment_voided(["Voided"])
-    subgraph payment_cancellable["Free to cancel"]
-      payment_awaiting["Awaiting payment"]
-      payment_authorised["Authorised"]
-    end
-    payment_cancellable --> payment_voided
+    payment_start(( )) --> payment_awaiting
     payment_awaiting --> payment_authorised
     payment_awaiting --> payment_voided
     payment_authorised --> payment_capturing
+    payment_authorised --> payment_voided
     payment_capturing --> payment_captured
     payment_capturing --> payment_voided
     payment_captured --> payment_refunding
@@ -31,18 +29,17 @@ flowchart TB
   end
   subgraph fulfillment["fulfillment machine, on orders.fulfillmentState"]
     direction LR
-    fulfillment_start(( )) --> fulfillment_unfulfilled
+    fulfillment_unfulfilled["Unfulfilled"]
+    fulfillment_packed["Packed"]
     fulfillment_shipped["Shipped"]
     fulfillment_delivered["Delivered"]
     fulfillment_returned(["Returned"])
     fulfillment_cancelled(["Cancelled"])
-    subgraph fulfillment_notShipped["Not shipped"]
-      fulfillment_unfulfilled["Unfulfilled"]
-      fulfillment_packed["Packed"]
-    end
-    fulfillment_notShipped --> fulfillment_cancelled
+    fulfillment_start(( )) --> fulfillment_unfulfilled
     fulfillment_unfulfilled --> fulfillment_packed
+    fulfillment_unfulfilled --> fulfillment_cancelled
     fulfillment_packed --> fulfillment_shipped
+    fulfillment_packed --> fulfillment_cancelled
     fulfillment_shipped --> fulfillment_delivered
     fulfillment_delivered --> fulfillment_returned
   end
@@ -52,11 +49,14 @@ flowchart TB
 
 ### `payment`, on `orders.paymentState`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Awaiting payment" as awaiting
+  state "Authorised" as authorised
+  authorised : authorisationId
   state "Capturing" as capturing
   capturing : authorisationId
   state "Captured" as captured
@@ -67,17 +67,12 @@ stateDiagram-v2
   refunded : chargeId, refundedAt
   state "Voided" as voided
   voided : reason, voidedAt
-  state cancellable {
-    state "Awaiting payment" as awaiting
-    state "Authorised" as authorised
-    authorised : authorisationId
-  }
-  note right of cancellable : Free to cancel
-  [*] --> awaiting
-  cancellable --> voided : CANCEL / cancelFree, sends ORDER_CANCELLED to fulfillment
+  [*] --> awaiting : PLACE (customer) / reserve
   awaiting --> authorised : AUTHORISED (server) / hold
   awaiting --> voided : NEVER_PAID after 30 minutes / expireUnpaid, sends ORDER_CANCELLED to fulfillment
+  awaiting --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment
   authorised --> capturing : WINDOW_CLOSED after 30 minutes / requestCapture
+  authorised --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment
   capturing --> captured : CAPTURED (server) / recordCapture
   capturing --> voided : CAPTURE_FAILED (server) / decline, sends ORDER_CANCELLED to fulfillment
   captured --> refunding : RETURNED from fulfillment / requestRefund
@@ -88,11 +83,14 @@ stateDiagram-v2
 
 ### `fulfillment`, on `orders.fulfillmentState`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Unfulfilled" as unfulfilled
+  state "Packed" as packed
+  packed : packedAt
   state "Shipped" as shipped
   shipped : carrier, trackingNumber, shippedAt
   state "Delivered" as delivered
@@ -101,18 +99,13 @@ stateDiagram-v2
   returned : trackingNumber, returnedAt
   state "Cancelled" as cancelled
   cancelled : cancelledAt
-  state notShipped {
-    state "Unfulfilled" as unfulfilled
-    state "Packed" as packed
-    packed : packedAt
-  }
-  note right of notShipped : Not shipped
-  [*] --> unfulfilled
-  notShipped --> cancelled : ORDER_CANCELLED from payment / cancel
-  unfulfilled --> packed : PACK [windowClosed] / pack
-  packed --> shipped : SHIP [paymentCaptured] / ship
-  shipped --> delivered : DELIVERED / deliver
-  delivered --> returned : RETURN_RECEIVED / receiveReturn, sends RETURNED to payment
+  [*] --> unfulfilled : PLACE (customer)
+  unfulfilled --> packed : PACK (warehouse) [windowClosed] / pack
+  unfulfilled --> cancelled : ORDER_CANCELLED from payment / cancel
+  packed --> shipped : SHIP (warehouse) [paymentCaptured] / ship
+  packed --> cancelled : ORDER_CANCELLED from payment / cancel
+  shipped --> delivered : DELIVERED (warehouse) / deliver
+  delivered --> returned : RETURN_RECEIVED (warehouse) / receiveReturn, sends RETURNED to payment
   returned --> [*]
   cancelled --> [*]
 ```
@@ -121,45 +114,46 @@ stateDiagram-v2
 
 ### `subscription`, on `subscriptions.state`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Trialing" as trialing
+  state "Active" as active
+  active : periodStart, periodEnd
+  state "Past due" as past_due
+  past_due : invoiceId, failedAt, retries, nextRetryAt
+  state "Retrying the charge" as charging
+  charging : invoiceId, failedAt, retries
+  state "Grace period" as grace
+  grace : invoiceId, endsAt
+  state "Paused" as paused
+  paused : resumeAt
   state "Canceled" as canceled
-  canceled : plan, canceledAt, reason
-  state live {
-    state "Trialing" as trialing
-    trialing : plan
-    state "Active" as active
-    active : plan, periodStart, periodEnd
-    state "Past due" as past_due
-    past_due : plan, invoiceId, failedAt, retries, nextRetryAt
-    state "Retrying the charge" as charging
-    charging : plan, invoiceId, failedAt, retries
-    state "Grace period" as grace
-    grace : plan, invoiceId, endsAt
-    state "Paused" as paused
-    paused : plan, resumeAt
-  }
-  note right of live : Live
-  [*] --> trialing
-  live --> canceled : CANCEL / cancelRequested
-  past_due --> active : RENEWED (server) [newer] / renew (Owing)
-  charging --> active : RENEWED (server) [newer] / renew (Owing)
-  grace --> active : RENEWED (server) [newer] / renew (Owing)
+  canceled : canceledAt, reason
+  [*] --> trialing : SUBSCRIBE (customer)
   trialing --> active : TRIAL_OVER after 14 days / startPeriod
-  trialing --> trialing : CHANGE_PLAN [otherPlan] / switchTrialPlan
+  trialing --> trialing : CHANGE_PLAN (customer) [otherPlan] / switchPlan
+  trialing --> canceled : CANCEL (customer) / cancelRequested
   active --> active : RENEWED (server) [newer] / renew
   active --> past_due : PAYMENT_FAILED (server) [newer] / startDunning
-  active --> active : CHANGE_PLAN [otherPlan] / prorate
-  active --> paused : PAUSE [futureDate] / pause
+  active --> active : CHANGE_PLAN (customer) [otherPlan] / prorate
+  active --> paused : PAUSE (customer) [futureDate] / pause
+  active --> canceled : CANCEL (customer) / cancelRequested
   past_due --> charging : RETRY_DUE at nextRetryAt / retryCharge
+  past_due --> active : RENEWED (server) [newer] / renew
+  past_due --> canceled : CANCEL (customer) / cancelRequested
   charging --> past_due : PAYMENT_FAILED (server) [newer, retriesLeft] / nextRetry
   charging --> grace : PAYMENT_FAILED (server) [newer] / startGrace
+  charging --> active : RENEWED (server) [newer] / renew
+  charging --> canceled : CANCEL (customer) / cancelRequested
   grace --> canceled : GRACE_OVER at endsAt / cancelUnpaid
+  grace --> active : RENEWED (server) [newer] / renew
+  grace --> canceled : CANCEL (customer) / cancelRequested
   paused --> active : RESUME_DUE at resumeAt / resume
-  paused --> active : RESUME / resume
+  paused --> active : RESUME (customer) / resume
+  paused --> canceled : CANCEL (customer) / cancelRequested
   canceled --> [*]
 ```
 
@@ -171,32 +165,33 @@ The machines and the declared links between them (dotted).
 flowchart TB
   subgraph review["review machine, on documents.state"]
     direction LR
-    review_start(( )) --> review_draft
+    review_draft["Draft"]
     review_in_review["In review"]
     review_approved(["Approved"])
-    subgraph review_editable["Can be submitted"]
-      review_draft["Draft"]
-      review_rejected["Rejected"]
-    end
-    review_editable --> review_in_review
+    review_rejected["Rejected"]
+    review_start(( )) --> review_draft
+    review_draft --> review_in_review
     review_in_review --> review_approved
     review_in_review --> review_rejected
+    review_rejected --> review_in_review
   end
   subgraph approval["approval machine, on approvals.state"]
     direction LR
-    approval_start(( )) --> approval_pending
+    approval_pending["Pending"]
+    approval_escalated["Escalated"]
     approval_approved(["Approved"])
     approval_rejected(["Rejected"])
     approval_cancelled(["Not needed"])
-    subgraph approval_undecided["Waiting for a decision"]
-      approval_pending["Pending"]
-      approval_escalated["Escalated"]
-    end
-    approval_undecided --> approval_approved
-    approval_undecided --> approval_rejected
-    approval_undecided --> approval_pending
-    approval_undecided --> approval_cancelled
+    approval_start(( )) --> approval_pending
+    approval_pending --> approval_approved
+    approval_pending --> approval_rejected
+    approval_pending --> approval_pending
+    approval_pending --> approval_cancelled
     approval_pending --> approval_escalated
+    approval_escalated --> approval_approved
+    approval_escalated --> approval_rejected
+    approval_escalated --> approval_pending
+    approval_escalated --> approval_cancelled
   end
   review_in_review -.->|creates a approval| approval_pending
   review_rejected -.->|sends ROUND_CLOSED| approval
@@ -206,55 +201,54 @@ flowchart TB
 
 ### `review`, on `documents.state`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Draft" as draft
   state "In review" as in_review
   in_review : round, submittedAt
   state "Approved" as approved
   approved : round, approvedAt
-  state editable {
-    state "Draft" as draft
-    state "Rejected" as rejected
-    rejected : round, rejectedBy, reason, rejectedAt
-  }
-  note right of editable : Can be submitted
-  [*] --> draft
-  editable --> in_review : SUBMIT [isOwner, hasApprovers] / submit, creates a approval
+  state "Rejected" as rejected
+  rejected : round, rejectedBy, reason, rejectedAt
+  [*] --> draft : CREATE (owner)
+  draft --> in_review : SUBMIT (owner) [hasApprovers] / submit, creates a approval
   in_review --> approved : APPROVED from approval [allApproved] / approve
   in_review --> in_review : APPROVED from approval
-  in_review --> rejected : REJECTED from approval / reject, sends ROUND_CLOSED to approval
+  in_review --> rejected : REJECTED from approval / reject, sends ROUND_CLOSED to approval (a refusal is ignored)
+  rejected --> in_review : SUBMIT (owner) [hasApprovers] / submit, creates a approval
   approved --> [*]
 ```
 
 ### `approval`, on `approvals.state`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Pending" as pending
+  pending : overdueAt
+  state "Escalated" as escalated
+  escalated : escalatedAt
   state "Approved" as approved
-  approved : approverId, decidedAt
+  approved : decidedAt
   state "Rejected" as rejected
-  rejected : approverId, reason, decidedAt
+  rejected : reason, decidedAt
   state "Not needed" as cancelled
-  cancelled : approverId, cancelledAt
-  state undecided {
-    state "Pending" as pending
-    pending : approverId
-    state "Escalated" as escalated
-    escalated : approverId, escalatedAt
-  }
-  note right of undecided : Waiting for a decision
-  [*] --> pending
-  undecided --> approved : APPROVE [isApprover] / approve, sends APPROVED to review
-  undecided --> rejected : REJECT [isApprover] / reject, sends REJECTED to review
-  undecided --> pending : REASSIGN [canReassign, notOnRound] / reassign
-  undecided --> cancelled : ROUND_CLOSED from review / close
-  pending --> escalated : OVERDUE after 2 days / escalate
+  cancelled : cancelledAt
+  [*] --> pending : REQUEST from review / request
+  pending --> approved : APPROVE (approver) / approve, sends APPROVED to review
+  pending --> rejected : REJECT (approver) / reject, sends REJECTED to review
+  pending --> pending : REASSIGN (manager) [notOnRound] / reassign
+  pending --> cancelled : ROUND_CLOSED from review / close
+  pending --> escalated : OVERDUE at overdueAt / escalate
+  escalated --> approved : APPROVE (approver) / approve, sends APPROVED to review
+  escalated --> rejected : REJECT (approver) / reject, sends REJECTED to review
+  escalated --> pending : REASSIGN (manager) [notOnRound] / reassign
+  escalated --> cancelled : ROUND_CLOSED from review / close
   approved --> [*]
   rejected --> [*]
   cancelled --> [*]
@@ -268,38 +262,38 @@ The machines and the declared links between them (dotted).
 flowchart TB
   subgraph lifecycle["lifecycle machine, on tickets.lifecycleState"]
     direction LR
-    lifecycle_start(( )) --> lifecycle_open
+    lifecycle_open["Open"]
+    lifecycle_pending_customer["Waiting on the customer"]
+    lifecycle_on_hold["On hold"]
     lifecycle_solved["Solved"]
     lifecycle_closed(["Closed"])
-    subgraph lifecycle_unsolved["Unsolved"]
-      lifecycle_open["Open"]
-      lifecycle_pending_customer["Waiting on the customer"]
-      lifecycle_on_hold["On hold"]
-    end
-    lifecycle_unsolved --> lifecycle_solved
+    lifecycle_start(( )) --> lifecycle_open
     lifecycle_open --> lifecycle_pending_customer
     lifecycle_open --> lifecycle_on_hold
+    lifecycle_open --> lifecycle_solved
     lifecycle_pending_customer --> lifecycle_open
+    lifecycle_pending_customer --> lifecycle_solved
     lifecycle_on_hold --> lifecycle_open
+    lifecycle_on_hold --> lifecycle_solved
     lifecycle_solved --> lifecycle_closed
     lifecycle_solved --> lifecycle_open
   end
   subgraph firstResponse["firstResponse machine, on tickets.firstResponseState"]
     direction LR
-    firstResponse_start(( )) --> firstResponse_due
     firstResponse_due["Due"]
     firstResponse_met(["Met"])
     firstResponse_breached(["Breached"])
+    firstResponse_start(( )) --> firstResponse_due
     firstResponse_due --> firstResponse_met
     firstResponse_due --> firstResponse_breached
   end
   subgraph resolution["resolution machine, on tickets.resolutionState"]
     direction LR
-    resolution_start(( )) --> resolution_running
     resolution_running["Running"]
     resolution_paused["Paused"]
     resolution_breached(["Breached"])
     resolution_met["Met"]
+    resolution_start(( )) --> resolution_running
     resolution_running --> resolution_paused
     resolution_running --> resolution_met
     resolution_running --> resolution_breached
@@ -307,50 +301,50 @@ flowchart TB
     resolution_paused --> resolution_met
     resolution_met --> resolution_running
   end
-  lifecycle_solved -.->|sends RESPONDED| firstResponse
-  lifecycle_solved -.->|sends SOLVED| resolution
   lifecycle_open -.->|sends RESPONDED| firstResponse
   lifecycle_pending_customer -.->|sends RESPONDED| firstResponse
   lifecycle_pending_customer -.->|sends PAUSE| resolution
+  lifecycle_solved -.->|sends RESPONDED| firstResponse
+  lifecycle_solved -.->|sends SOLVED| resolution
   lifecycle_open -.->|sends RESUME| resolution
   lifecycle_open -.->|sends REOPENED| resolution
 ```
 
 ### `lifecycle`, on `tickets.lifecycleState`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Open" as open
+  state "Waiting on the customer" as pending_customer
+  pending_customer : askedAt
+  state "On hold" as on_hold
+  on_hold : reason
   state "Solved" as solved
   solved : solvedAt
   state "Closed" as closed
   closed : closedAt
-  state unsolved {
-    state "Open" as open
-    state "Waiting on the customer" as pending_customer
-    pending_customer : askedAt
-    state "On hold" as on_hold
-    on_hold : reason
-  }
-  note right of unsolved : Unsolved
-  [*] --> open
-  unsolved --> solved : SOLVE / solve, sends RESPONDED to firstResponse, sends SOLVED to resolution
-  unsolved --> unsolved : CUSTOMER_REPLY
-  open --> open : AGENT_REPLY / reply, sends RESPONDED to firstResponse
-  open --> pending_customer : ASK_CUSTOMER / ask, sends RESPONDED to firstResponse, sends PAUSE to resolution
-  open --> on_hold : HOLD / hold
-  pending_customer --> open : CUSTOMER_REPLY / answered, sends RESUME to resolution
-  on_hold --> open : RELEASE
+  [*] --> open : OPEN (customer)
+  open --> open : AGENT_REPLY (agent), sends RESPONDED to firstResponse (a refusal is ignored)
+  open --> pending_customer : ASK_CUSTOMER (agent) / ask, sends RESPONDED to firstResponse (a refusal is ignored), sends PAUSE to resolution (a refusal is ignored)
+  open --> on_hold : HOLD (agent) / hold
+  open --> solved : SOLVE (agent) / solve, sends RESPONDED to firstResponse (a refusal is ignored), sends SOLVED to resolution (a refusal is ignored)
+  open --> open : CUSTOMER_REPLY (customer)
+  pending_customer --> open : CUSTOMER_REPLY (customer), sends RESUME to resolution (a refusal is ignored)
+  pending_customer --> solved : SOLVE (agent) / solve, sends RESPONDED to firstResponse (a refusal is ignored), sends SOLVED to resolution (a refusal is ignored)
+  on_hold --> open : RELEASE (agent)
+  on_hold --> solved : SOLVE (agent) / solve, sends RESPONDED to firstResponse (a refusal is ignored), sends SOLVED to resolution (a refusal is ignored)
+  on_hold --> on_hold : CUSTOMER_REPLY (customer)
   solved --> closed : AUTO_CLOSE after 7 days / close
-  solved --> open : CUSTOMER_REPLY / reopen, sends REOPENED to resolution
+  solved --> open : CUSTOMER_REPLY (customer), sends REOPENED to resolution (a refusal is ignored)
   closed --> [*]
 ```
 
 ### `firstResponse`, on `tickets.firstResponseState`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
@@ -361,7 +355,7 @@ stateDiagram-v2
   met : respondedAt
   state "Breached" as breached
   breached : breachedAt
-  [*] --> due
+  [*] --> due : OPEN (customer) / startClock
   due --> met : RESPONDED from lifecycle / meet
   due --> breached : MISSED at dueAt / breach
   met --> [*]
@@ -370,7 +364,7 @@ stateDiagram-v2
 
 ### `resolution`, on `tickets.resolutionState`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
@@ -383,7 +377,7 @@ stateDiagram-v2
   breached : breachedAt
   state "Met" as met
   met : remainingMs
-  [*] --> running
+  [*] --> running : OPEN (customer) / startClock
   running --> paused : PAUSE from lifecycle / pause
   running --> met : SOLVED from lifecycle / meet
   running --> breached : MISSED at dueAt / breach
@@ -397,36 +391,35 @@ stateDiagram-v2
 
 ### `job`, on `jobs.state`
 
-Under each state are its own data fields. Timers' events say when they fire; `(server)` marks events only an internal mutation can send.
+Under each state are its own data fields. Each event names its caller role, server, sender machine, or timer deadline. A link with an ignored refusal says so.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "Queued" as queued
+  queued : attempt
+  state "Running" as running
+  running : attempt, workerId, startedAt, deadline
+  state "Backing off" as retrying
+  retrying : attempt, lastError, retryAt
   state "Succeeded" as succeeded
   succeeded : attempt, output, finishedAt
   state "Failed" as failed
   failed : attempts, error, failedAt
   state "Cancelled" as cancelled
   cancelled : cancelledAt
-  state live {
-    state "Queued" as queued
-    queued : attempt
-    state "Running" as running
-    running : attempt, workerId, startedAt, deadline
-    state "Backing off" as retrying
-    retrying : attempt, lastError, retryAt
-  }
-  note right of live : Not finished
-  [*] --> queued
-  live --> cancelled : CANCEL [isOwner] / cancel
-  queued --> running : START (server) [underLimit] / start
+  [*] --> queued : ENQUEUE (owner) / enqueue
+  queued --> running : START (server) [underLimit] / claim
+  queued --> cancelled : CANCEL (owner) / cancel
   running --> running : HEARTBEAT (server) [currentRun] / beat
   running --> succeeded : SUCCEEDED (server) [currentRun] / succeed
   running --> retrying : FAILED (server) [currentRun, retriesLeft] / backOff
   running --> failed : FAILED (server) [currentRun] / giveUp
   running --> retrying : STALLED at deadline [retriesLeft] / backOff
   running --> failed : STALLED at deadline / giveUp
+  running --> cancelled : CANCEL (owner) / cancel
   retrying --> queued : RETRY_DUE at retryAt / requeue
+  retrying --> cancelled : CANCEL (owner) / cancel
   succeeded --> [*]
   failed --> [*]
   cancelled --> [*]

@@ -8,12 +8,13 @@ import { mutation } from "./functions";
 
 type Writer = {
   insert: (table: string, value: Record<string, unknown>) => Promise<string>;
+  delete: (table: string, id: string) => Promise<void>;
   patch: (table: string, id: string, value: Record<string, unknown>) => Promise<void>;
 };
 
 export const write = mutation({
   args: {
-    op: v.union(v.literal("insert"), v.literal("patch")),
+    op: v.union(v.literal("insert"), v.literal("patch"), v.literal("delete")),
     table: v.string(),
     id: v.optional(v.string()),
     value: v.any(),
@@ -21,6 +22,7 @@ export const write = mutation({
   handler: async (ctx, { op, table, id, value }) => {
     const db = ctx.db as unknown as Writer;
     if (op === "insert") await db.insert(table, value);
+    else if (op === "delete") await db.delete(table, id!);
     else await db.patch(table, id!, value);
   },
 });

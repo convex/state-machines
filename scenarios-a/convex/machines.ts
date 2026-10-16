@@ -1,16 +1,32 @@
-import { components } from "./_generated/api";
-import type { DataModel } from "./_generated/dataModel";
-import { machinesFor, type AppCtx } from "../../convex/lib/machine";
+import { v } from "convex/values";
+import { defineMachines, timerArgs } from "../../convex/lib/machine";
+import { internalMutation } from "./_generated/server";
+import { approval } from "./approval/approval";
+import { review } from "./approval/review";
+import { job } from "./job/job";
+import { fulfillment } from "./order/fulfillment";
+import { payment } from "./order/payment";
 import schema from "./schema";
+import { subscription } from "./subscription/subscription";
+import { firstResponse, lifecycle, resolution } from "./ticket/ticket";
 
-// The root's v3 library bound to this app's schema, once. History, receipts
-// and timers' bookkeeping go to the machineStore component (the root's,
-// re-exported in ./machineStore), and every machine's timers are delivered
-// by one internal mutation (convex/timers.ts), named by path.
-export const { defineMachine, publicCtx, serverCtx, timer } = machinesFor(schema, {
-  store: components.machineStore,
-  timers: "timers:fire",
+// The five scenarios' nine machines, in one list. The write guard
+// (functions.ts), the timer mutation below and the diagrams take them from
+// here, and it throws at load if a state field in the schema has no machine,
+// if machines on one row don't take the same start events, or if a link or
+// a create doesn't line up.
+export const machines = defineMachines(
+  schema,
+  [payment, fulfillment, subscription, review, approval, lifecycle, firstResponse, resolution, job],
+  { timers: "machines:fire" },
+);
+
+// Every machine's timers. One delivery each: if its step throws, the job
+// shows as failed (inspect says so), and the timer stays pending until an
+// operator rearms it.
+export const fire = internalMutation({ args: timerArgs, handler: machines.fire });
+
+export const rearmTimer = internalMutation({
+  args: { machine: v.string(), id: v.string(), event: v.string() },
+  handler: machines.rearmTimer,
 });
-
-/** The ctx of the app's mutations and of effects: its db can't write a machine's state. */
-export type MutationCtx = AppCtx<DataModel>;

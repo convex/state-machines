@@ -4,17 +4,14 @@ import { internalMutation, mutation } from "../functions";
 import { actorOf } from "../lib/auth";
 import { job } from "./job";
 
-// The job queue's endpoints. Users enqueue and cancel. Workers are Convex
-// actions (they call the model), so their endpoints are internal, and the
-// machine agrees: a worker's events are server events, which a public
-// mutation can't send.
+// The job queue's endpoints. Users enqueue and cancel, as the job's `owner`
+// role. Workers are Convex actions (they call the model), so their
+// endpoints are internal, and their events are server events, which only
+// sendServer sends.
 
 export const enqueue = mutation({
   args: { prompt: v.string() },
-  handler: async (ctx, { prompt }) => {
-    const actor = await actorOf(ctx);
-    return await job.create(ctx, { userId: actor.id, prompt, state: { kind: "queued", attempt: 1 } });
-  },
+  handler: async (ctx, { prompt }) => await job.create(ctx, { userId: (await actorOf(ctx)).id, prompt }, { type: "ENQUEUE" }),
 });
 
 export const cancel = mutation({
@@ -33,7 +30,7 @@ export const claim = internalMutation({
       .take(50);
     for (const row of queued) {
       if (row.state.kind !== "queued") continue;
-      const result = await job.send(ctx, row._id, { type: "START", workerId });
+      const result = await job.sendServer(ctx, row._id, { type: "START", workerId });
       if (result.status === "done") return { jobId: row._id, prompt: row.prompt, attempt: row.state.attempt };
     }
     return null;
@@ -42,7 +39,7 @@ export const claim = internalMutation({
 
 export const heartbeat = internalMutation({
   args: { jobId: v.id("jobs"), attempt: v.number() },
-  handler: async (ctx, { jobId, attempt }) => await job.send(ctx, jobId, { type: "HEARTBEAT", attempt }),
+  handler: async (ctx, { jobId, attempt }) => await job.sendServer(ctx, jobId, { type: "HEARTBEAT", attempt }),
 });
 
 export const report = internalMutation({
@@ -53,7 +50,7 @@ export const report = internalMutation({
       v.object({ type: v.literal("FAILED"), attempt: v.number(), error: v.string() }),
     ),
   },
-  handler: async (ctx, { jobId, event }) => await job.send(ctx, jobId, event),
+  handler: async (ctx, { jobId, event }) => await job.sendServer(ctx, jobId, event),
 });
 
 // A user's jobs, newest first.

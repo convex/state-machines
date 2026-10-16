@@ -3,8 +3,9 @@ import { v } from "convex/values";
 // A support ticket: three machines on one row. The lifecycle is what agents
 // and customers move; the two SLA clocks have states of their own (met,
 // breached, paused) that don't follow the lifecycle's, so each is a machine
-// next to it, and the lifecycle tells them what happened with typed links.
-// A ticket's create starts all three, the clocks already running.
+// next to it, and the lifecycle tells them what happened with declared
+// links. A ticket is born by the customer's OPEN, which all three take: the
+// clocks' starts work out their due times from the priority.
 
 export const lifecycleState = v.union(
   v.object({ kind: v.literal("open") }),

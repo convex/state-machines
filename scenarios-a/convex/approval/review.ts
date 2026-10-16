@@ -1,53 +1,40 @@
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
-import type { QueryCtx } from "../_generated/server";
-import { identityOf } from "../lib/auth";
-import { defineMachine } from "../machines";
-import { approval } from "./approval";
-import { MAX_APPROVERS } from "./states";
+import { defineMachine } from "../../../convex/lib/machine";
+import { signedInAs } from "../lib/auth";
+import schema from "../schema";
+import { approval, MAX_APPROVERS, roundOf } from "./approval";
 
 // A document's review, on `documents.state`. Submitting creates one approval
-// row per approver (`creates: "approval"`), and each decision comes back as a
-// link from it. The join: APPROVED moves the document only when every
-// approval of the round is approved (a guard that reads them); REJECTED
-// moves it at once, with the reason in its payload, and closes the round's
-// other approvals with one fan-out link. Those that have decided already
-// refuse it, and the rejection stands.
+// row per approver (`creates: "approval"`, with the effect's `create`), and
+// each decision comes back as a link from it. The join: APPROVED moves the
+// document only when every approval of the round is approved (a guard that
+// reads them); REJECTED moves it at once, with the reason in its payload,
+// and closes the round's other approvals with one fan-out link. Those that
+// have decided already refuse it, the rejection stands, and their refusals
+// are recorded in the review's history.
+
+// From draft, or from rejected as the next round.
+const submit = { to: "in_review", guard: "hasApprovers", effect: "submit", creates: "approval", label: "Submit" } as const;
 
 export const review = defineMachine(
+  schema,
   {
     name: "review",
     table: "documents",
-    initial: "draft",
+    callers: { owner: "Only the document's owner can do that." },
     events: {
-      public: { SUBMIT: { approvers: v.array(v.string()) } },
+      owner: { CREATE: {}, SUBMIT: { approvers: v.array(v.string()) } },
       // Only an approval's links can deliver these.
       approval: { APPROVED: {}, REJECTED: { approverId: v.string(), reason: v.string() } },
     },
     guards: {
-      isOwner: "Only the document's owner can submit it.",
       hasApprovers: `Name between 1 and ${MAX_APPROVERS} approvers, each once.`,
       allApproved: "Other approvers still have to decide.",
     },
 
-    groups: {
-      editable: {
-        label: "Can be submitted",
-        states: ["draft", "rejected"],
-        on: {
-          SUBMIT: {
-            to: "in_review",
-            guard: ["isOwner", "hasApprovers"],
-            effect: "submit",
-            creates: "approval",
-            label: "Submit",
-          },
-        },
-      },
-    },
-
     states: {
-      draft: { label: "Draft" },
+      start: { on: { CREATE: { to: "draft", label: "Create" } } },
+      draft: { label: "Draft", on: { SUBMIT: submit } },
       in_review: {
         label: "In review",
         on: {
@@ -56,49 +43,49 @@ export const review = defineMachine(
             // Stays: nothing changes but the history.
             { label: "Others still to decide" },
           ],
-          REJECTED: { to: "rejected", effect: "reject", sends: "approval.ROUND_CLOSED", label: "Rejected" },
+          REJECTED: {
+            to: "rejected",
+            effect: "reject",
+            sends: [{ machine: "approval", event: "ROUND_CLOSED", onRefused: "ignore" }],
+            label: "Rejected",
+          },
         },
       },
       approved: { label: "Approved" },
-      rejected: { label: "Rejected" },
+      rejected: { label: "Rejected", on: { SUBMIT: submit } },
     },
   },
   {
+    callers: { owner: signedInAs("ownerId") },
     guards: {
-      isOwner: async (ctx, { row }) => (await identityOf(ctx))?.id === row.ownerId,
       hasApprovers: (_ctx, { event }) =>
         event.approvers.length > 0 &&
         event.approvers.length <= MAX_APPROVERS &&
         new Set(event.approvers).size === event.approvers.length,
       allApproved: async (ctx, { id, state }) =>
-        (await roundOf(ctx, id, state.round)).every((item) => item.state.kind === "approved"),
+        (await roundOf(ctx.db, id, state.round)).every((item) => item.state.kind === "approved"),
     },
     effects: {
-      submit: async (ctx, { id, state, event }) => {
+      submit: async (_ctx, { id, state, event, create }) => {
         const round = state.kind === "rejected" ? state.round + 1 : 1;
-        for (const approverId of event.approvers)
-          await approval.create(ctx, { documentId: id, round, state: { kind: "pending", approverId } });
-        return { round, submittedAt: Date.now() };
+        for (const approverId of event.approvers) await create(approval, { documentId: id, round, approverId }, { type: "REQUEST" });
+        return { kind: "in_review", round, submittedAt: Date.now() };
       },
-      approve: async (_ctx, { state }) => ({ round: state.round, approvedAt: Date.now() }),
-      reject: async (ctx, { id, state, event, send }) => {
-        const others = (await roundOf(ctx, id, state.round)).filter((item) => item.state.approverId !== event.approverId);
-        send(
-          approval,
-          others.map((item) => item._id),
-          { type: "ROUND_CLOSED" },
-        );
-        return { round: state.round, rejectedBy: event.approverId, reason: event.reason, rejectedAt: Date.now() };
+      approve: async (_ctx, { state }) => ({ kind: "approved", round: state.round, approvedAt: Date.now() }),
+      reject: async (_ctx, { state, event }) => ({
+        kind: "rejected",
+        round: state.round,
+        rejectedBy: event.approverId,
+        reason: event.reason,
+        rejectedAt: Date.now(),
+      }),
+    },
+    links: {
+      // The round's other approvals: a fan-out, found by a query.
+      "approval.ROUND_CLOSED": {
+        to: async ({ db, id, state, event }) =>
+          (await roundOf(db, id, state.round)).filter((item) => item.approverId !== event.approverId).map((item) => item._id),
       },
     },
-    history: { keep: 200 },
   },
 );
-
-/** One round's approvals. */
-export async function roundOf(ctx: QueryCtx, documentId: Id<"documents">, round: number) {
-  return await ctx.db
-    .query("approvals")
-    .withIndex("by_document_round", (q) => q.eq("documentId", documentId).eq("round", round))
-    .take(MAX_APPROVERS);
-}
