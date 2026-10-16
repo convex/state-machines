@@ -1,210 +1,209 @@
-# Convex-native state machines, v3
+# Convex-native state machines, v4
 
-Each machine's states are a Convex union in the app's schema, one member per state, tagged with `kind`, on a field named `state` (or `<name>State` when a row holds more than one machine). Nothing else about the machine is on the app's row: no rev, no timer, no history. The machine definition holds only the rules: which events each state takes and from whom, its timers, guards and effects, and its links to other machines.
+Each machine's states are a Convex union in the app's schema, one member per state, tagged with `kind`, on a field named `state` (or `<name>State` when a row holds more than one machine). Nothing else about the machine is on the app's row. Its timers and history are two library tables the app spreads into its schema. The machine's rules are data, so the diagrams are drawn from the same definition the code runs.
+
+v4 is v3 with the decisions from round 1 applied: three reviews (Fable, Astra/Codex and Muse, in `docs/reviews/round-1/`) and the ports of ten real scenarios, five in each of `scenarios-a/` and `scenarios-b/` (which are still on v3).
 
 ```bash
 npm install
-npm run check        # tsc on convex/, scripts/ and eslint-rules/; 50 tests; the lint rules and their 98 tests; diagrams up to date
-npm run diagrams     # rewrite docs/diagrams.md from the machines
+npm run check        # tsc on convex/, scripts/ and eslint-rules/; 63 tests; the lint rules and their 114 tests; the diagrams up to date
+npm run diagrams     # rewrite docs/diagrams.md from the catalog
 npx -p @mermaid-js/mermaid-cli@11 mmdc -i docs/diagrams.md -o docs/diagrams/diagram.md -e png   # the same, as PNGs
-CONVEX_AGENT_MODE=anonymous npx convex dev --local-cloud-port 3270 --local-site-port 3271       # a local backend
+CONVEX_AGENT_MODE=anonymous npx convex dev --local-cloud-port 3280 --local-site-port 3281      # a local backend
 npx convex run seed:seed     # Mia, 40 credits: "Space cat game" built and edited once, "Maths quiz" not built yet
-npx convex dashboard         # the tables, on the local deployment
+npx convex run --identity '{"subject":"<Mia's account ID>"}' projects:send '{"projectId":"<Maths quiz>","event":{"type":"BUILD"}}'
 ```
 
 ## The design on one page
 
-Let's Build It is the example, as in v1 and v2. A **version** is one build: it owns the 20-second watchdog, tries fallback models and refunds when it fails. A **project**'s state follows its versions. The version's states are in `convex/states.ts`, on `versions.state` in the schema:
+Let's Build It is the example, as before. A **version** is one build: it owns the 20-second watchdog, tries fallback models and refunds when it fails. A **project**'s state follows its versions. The states are in `convex/states.ts`, unchanged from v3, and the schema spreads the library's tables in beside the app's:
 
 ```ts
-export const versionState = v.union(
-  v.object({ kind: v.literal("building"), model: v.string() }),
-  v.object({ kind: v.literal("ready"), model: v.string(), builtAt: v.number() }),
-  v.object({ kind: v.literal("failed"), model: v.string(), error: v.string(), refunded: v.number() }),
-  v.object({ kind: v.literal("timedOut"), model: v.string(), refunded: v.number() }),
-  v.object({ kind: v.literal("cancelled"), refunded: v.number() }),
-);
+export default defineSchema({
+  ...machineTables, // machineTimers and machineHistory: only the library writes them
+  accounts: defineTable({ name: v.string(), credits: v.number() }),
+  projects: defineTable({ accountId: v.id("accounts"), name: v.string(), nextNumber: v.number(), state: projectState }),
+  versions: defineTable({ projectId: v.id("projects"), /* ... */ state: versionState })
+    .index("by_project_state", ["projectId", "state.kind", "number"]),
+});
 ```
 
-Its rules and code are in `convex/version.ts` (labels and two effects left out):
+The version's rules, then the code behind the names in them (`convex/version.ts`, labels and two refunds left out):
 
 ```ts
-export const version = defineMachine(
-  {
-    name: "version",
-    table: "versions", // on `state`, the default
-    initial: "building",
-    events: {
-      server: { SUCCEEDED: {}, FAILED: { error: v.string() }, TRY_FALLBACK: {} }, // the build pipeline
-      project: { CANCEL: {} }, // only the project machine's links
-    },
-    guards: { hasFallbackModel: "There's no other model left to try." },
-    states: {
-      building: {
-        timers: { TIMED_OUT: { after: BUILD_TIMEOUT_MS } },
-        on: {
-          SUCCEEDED: { to: "ready", effect: "finish", sends: "project.BUILD_SUCCEEDED" },
-          FAILED: { to: "failed", effect: "refundFailure", sends: "project.BUILD_FAILED" },
-          TIMED_OUT: { to: "timedOut", effect: "refundTimeout", sends: "project.BUILD_FAILED" },
-          TRY_FALLBACK: { guard: "hasFallbackModel", effect: "tryNextModel" }, // no `to`: stays building
-          CANCEL: { to: "cancelled", effect: "refundCancel" },
-        },
-      },
-      ready: {}, failed: {}, timedOut: {}, cancelled: {}, // no rules: final
-    },
+export const version = defineMachine(schema, {
+  name: "version",
+  table: "versions",
+  events: {
+    server: { SUCCEEDED: {}, FAILED: { error: v.string() }, TRY_FALLBACK: {} }, // the build pipeline, via sendServer
+    project: { BUILD: {}, CANCEL: {} },                                          // only its project sends these
   },
-  {
-    guards: { hasFallbackModel: (_ctx, { state }) => nextModel(state.model) !== undefined },
-    effects: {
-      tryNextModel: async (_ctx, { state }) => ({ model: nextModel(state.model)! }),
-      finish: async (_ctx, { row, state, send }) => {
-        send(project, row.projectId, { type: "BUILD_SUCCEEDED" });
-        return { model: state.model, builtAt: Date.now() };
-      },
-      refundTimeout: async (ctx, { row, state, send }) => {
-        send(project, row.projectId, { type: "BUILD_FAILED" });
-        return { model: state.model, refunded: await refund(ctx, row) };
+  guards: { hasFallbackModel: "There's no other model left to try." },
+  states: {
+    start: { on: { BUILD: { to: "building", effect: "firstModel" } } }, // how a row is born
+    building: {
+      timers: { TIMED_OUT: { after: BUILD_TIMEOUT_MS } },
+      on: {
+        SUCCEEDED: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED" }] },
+        TIMED_OUT: { to: "timedOut", effect: "refundTimeout", sends: [{ machine: "project", event: "BUILD_FAILED" }] },
+        TRY_FALLBACK: { guard: "hasFallbackModel", effect: "tryNextModel" }, // no `to`: stays building
+        CANCEL: { to: "cancelled", effect: "refundCancel" },
+        // FAILED, like TIMED_OUT
       },
     },
+    ready: {}, failed: {}, timedOut: {}, cancelled: {},
   },
-);
+}, {
+  guards: { hasFallbackModel: (_ctx, { state }) => nextModel(state.model) !== undefined },
+  effects: {
+    firstModel: async () => ({ kind: "building", model: MODELS[0] }),
+    tryNextModel: async (_ctx, { state }) => ({ ...state, model: nextModel(state.model)! }),
+    finish: async (_ctx, { state }) => ({ kind: "ready", model: state.model, builtAt: Date.now() }),
+  },
+  links: {
+    "project.BUILD_SUCCEEDED": { to: ({ row }) => row.projectId, payload: ({ id }) => ({ version: id }) },
+  },
+});
 ```
 
-- **The union.** Each member has only its own state's data, so a `timedOut` version always has `refunded`, and only `ready` has `builtAt`. `defineMachine` reads the states off the schema (the types from the data model, the runtime from the validators), and every state in the union must have rules. Adding a state is adding a member, and `tsc` lists what it still needs. `state.kind` takes an ordinary index.
-- **Events, by who may send them.** `public` events are what endpoints take (`project.publicEvents` is their validator). `server` events need the ctx of the app's `internalMutation` in `convex/functions.ts`: from any other ctx it's a compile error, and `SERVER_EVENT` at runtime, so the pipeline's SUCCEEDED can't come from a browser. Events under a machine's name (`project: { CANCEL: {} }`) only arrive by that machine's links. Callers sending them get `INVALID_EVENT`.
-- **Timers are events the clock sends.** `TIMED_OUT: { after: BUILD_TIMEOUT_MS }` fires 20 seconds after `building` is entered. `{ at: "retryAt" }` fires at a time in the state's own data, and moves when an effect changes that field. `on` handles a timer like any other event, guards and lists included, and a state can have several (the fixture `job` has a heartbeat deadline and a 60-second limit). Leaving a state cancels its timers and staying put keeps them, so TRY_FALLBACK keeps the first deadline. A delivery runs its step in a sub-transaction: if the refund throws, the step rolls back and the timer tries again after 1, 2, 4 and 8 seconds, then it's marked stuck. Tested on convex-test, and once on a local backend: a build left alone timed out at 20 seconds, refunded 9 credits and moved its project to `failed`.
-- **Guards, with their "why not".** A guard is declared with the sentence a refused caller gets, and its code goes in the second argument. Guards are async and read-only: their db has no write methods. A list of transitions is tried in order, and the first whose guards all pass runs. Otherwise the send returns `{ status: "rejected", code: "guard_blocked", reasons }`, or `not_accepted` with a reason like `"Edit it" isn't possible while Building. It's possible from Ready.`
-- **Effects return the next state's data.** `finish` returns `{ model, builtAt }`, typed as `ready`'s member because that's where its transition goes, and the library writes `{ kind: "ready", model, builtAt }`. An effect gets `state` and `event` narrowed to where it runs, and `to`. A transition with no `to` stays put, and its effect returns only what changes (`tryNextModel` returns `{ model }`). The library owns `kind`, so returning `...state` works too. Effects get the app's guarded db: they write app data (the refund), never a machine's state, their own included.
-- **Links.** `finish` tells the project with `send(project, row.projectId, ...)`, which its transition declares as `sends: "project.BUILD_SUCCEEDED"`. The project's CREATE declares `creates: "version"`, and its effect calls `version.create`. Links run after the sender's row is saved, in the same transaction. If the receiver refuses one (it's in the wrong state, or a guard says no), the refusal comes back in the result's `sent` and goes in the receiver's history if it keeps one, and the sender's step stands. A link to a deleted row is refused the same way, without the history. Anything that throws still rolls back every machine. `send` also takes a list of IDs, so a fan-out is a query in the effect. A chain deeper than 8 links throws `LINK_DEPTH`.
-- **`create` in a declared start state.** `initial` lists the states a row may start in (one, or several, like the fixture `job`'s `["queued", "waiting"]`), with their data. `create` checks every machine's state on the row and arms their timers. Inside an effect, the transition must declare `creates` (`UNDECLARED_CREATE`).
-- **`expectedState` for stale clicks.** The page sends back the state it showed. If the row's state differs in any field, the send returns `{ status: "stale" }` and nothing runs. With history on, a `requestId` makes a retry return `{ status: "duplicate", from, to }` instead of running twice, and reusing one for another event throws `REQUEST_ID_REUSED`.
-- **The `machineStore` component** keeps what the library needs that isn't the state: each row's pending `timers` (due time, scheduled job, attempt, last error) and its `history`, one row per step (event, from, to, who sent it, a refusal's reason, any payload fields the machine picks, and a request ID with a hash of its event, which is the receipt). On the row, every timer retry would rewrite the document pages read, and v2's `timer.job` had to be optional because a row has no ID until it's inserted. `history.keep` caps how many steps each row keeps, and old receipts go with them.
-- **`inspect`.** `version.inspect(ctx, id)` runs the same `decide` as `send`, without writing, for every public and server event. It returns whether each is allowed (or `"needs_input"` when it has a payload and none was given), where it goes and why not, and the pending timers. In a query it's reactive, so the buttons change when anything a guard read changes, and a button the page offers is the step the server takes (LBI #635).
-- **Groups.** The union is flat. A group names states that share transitions: the project's `hasApp` (`ready`, `editing`) takes DELETE for both, and `editing`'s own DELETE wins, because an edit in flight has to be cancelled.
-- **The write guard and the lint rules.** The app's `mutation` and `internalMutation` get a db that can't write `projects.state` or `versions.state`, or insert or replace those rows: a compile error that says why, and `STATE_WRITE_OUTSIDE_MACHINE` at runtime, through casts too. The lint config refuses the raw builders from `_generated/server`. The rules in `eslint-rules/` refuse a write to a state field (through `ctx.db as any` too) and an optional field next to a union, and `schema-check.ts` checks the real validators for the second. Their README lists what each one misses. A dashboard edit or an import can still write anything.
+- **The union.** Each member has only its own state's data. `defineMachine` reads the states off the schema (the types from the data model, the runtime from the validators), and every state needs rules. `state.kind` takes an ordinary index.
+- **A row is born by an event.** `create(ctx, fields, event)` runs the `start` entry's transition: its guards, and an effect that returns the first state with its data. A project is born by its owner's CREATE; a version by its project's BUILD, inside the project's step. A guarded list can pick the start state (the fixture `job` starts `waiting` if it has a retry time, else `queued`).
+- **Events by who sends them.** A role (`owner: { EDIT: {...} }`), `server`, or another machine. A role is declared with the sentence a refused caller gets, and its check is in the second argument: the project's `owner` is the kid whose account the project is in. `send` runs the event's role check before any guard and refuses with that sentence. `sendServer` is for internal code: it skips role checks, and it's the only way to send `server` events, so a lint rule keeps it inside internalMutations. That's a check against mistakes; what stops a client is that internal functions can't be called from one. A machine's events arrive only by its links, and a timer's only from its timer.
+- **Guards, with their "why not".** Named in the rules with the sentence a refused caller gets, async, and given `{ db, auth }`: a reader and who's asking, nothing else. A list of transitions is tried in order, and the first whose guards all pass runs.
+- **Effects return the whole next state.** `{ kind: "ready", model, builtAt }`, typed as the member its transition enters, and checked at runtime: the wrong `kind` or anything the schema refuses is `WRONG_STATE`, naming the effect. Staying put returns the whole state too (`{ ...state, model }`), and a step that changes nothing writes nothing. Effects get the guarded db, so they write app data (the refund), never a machine's state.
+- **Links are declared, and the library sends them.** `sends` names the machine and event; `links` has the code that finds the row (`to`, one ID or a list) and the payload. They run after the step is saved, so the receiver sees the sender's new state, and they're checked against the receiver's validator. The receiver's guards and effects get `from: { machine, id }`. If the receiver refuses, the whole mutation rolls back (`LINK_REFUSED`), unless the link says `onRefused: "ignore"`, which records the refusal in the sender's history. The project checks the version ID in BUILD_SUCCEEDED against `state.building`, so a stray version can't make itself current. Links stop at 8 deep and 100 per step.
+- **Creating a row from a step.** A transition declares `creates: "version"`, and its effect calls the `create` it's given, which runs the child's start and returns its ID for the effect's state. An undeclared create, or a declared one that doesn't happen, is `UNDECLARED_CREATE`.
+- **Timers** are events the clock sends, `after` a delay or `at` a required number field in the state's data. Their bookkeeping is a row in `machineTimers` (due time and scheduled job). One delivery: if its step throws, everything rolls back, the timer stays pending and its job shows as failed, in `inspect` and the dashboard, until an operator runs `machines:rearmTimer`. Leaving a state cancels its timers, and an `at` timer moves when its field does. Tested on convex-test, and once on a local backend: a build left alone timed out at 20 seconds, refunded its 9 credits and moved its project to `failed`.
+- **History** is a row in `machineHistory` per step: event, from, to, and who sent it (`owner`, `server`, `timer`, or `version:<id>`), plus a timer's refusal or a link's ignored one.
+- **The catalog.** `defineMachines(schema, [project, version])` in `convex/machines.ts` checks the machines together when it loads: every state field in the schema has exactly one machine, every link and create lines up, and no name is reserved. The write guard, the timer mutation and the diagrams take the machines from it.
+- **The write guard.** The app's `mutation` and `internalMutation` get a db that can't write a machine's state, insert, replace or delete its rows, or touch the library's tables: a compile error that says why, `STATE_WRITE_OUTSIDE_MACHINE` at runtime, and the lint rules for casts. A row goes away by a transition to a `deleted` state (the project's DELETE), or by `remove(ctx, id)`, which cancels its timers and records it.
+- **Duplicates stop at the boundary.** A client's mutation runs once, and `expectedState` refuses a click on a state that's gone. A provider that retries (a webhook, or the pipeline's action) sends its own event ID, and the endpoint keeps the ones it's seen in an app table. LBI's pipeline does that:
+
+  ```ts
+  export const report = internalMutation({
+    args: { versionId: v.id("versions"), event: version.events.server, reportId: v.string() },
+    handler: async (ctx, { versionId, event, reportId }) => {
+      if (await ctx.db.query("reports").withIndex("by_reportId", (q) => q.eq("reportId", reportId)).unique()) return { status: "duplicate" as const };
+      await ctx.db.insert("reports", { reportId });
+      return await version.sendServer(ctx, versionId, event);
+    },
+  });
+  ```
+- **Data every state has** is a plain required field on the row, kept up to date by effects through the guarded db. Scenarios A's subscription repeated `plan` in seven of its states' members. On v4 it's `subscriptions: defineTable({ ..., plan, state: subscriptionState })`, the `otherPlan` guard reads `row.plan`, and CHANGE_PLAN's effect does `await ctx.db.patch("subscriptions", id, { plan: event.plan })` and returns the state it's in. The write guard only stops writes to `state`.
+- **`inspect`** runs the same `decide` as `send`, without writing, for each event the caller's roles may send. It's reactive in a query, so the buttons change when anything a guard read changes.
 
 ## The API
 
 ```ts
-// convex/machines.ts, once: the library bound to the schema
-export const { defineMachine, publicCtx, serverCtx, timer } =
-  machinesFor(schema, { store: components.machineStore, timers: "timers:fire" });
-// convex/functions.ts: the app's builders. Only internalMutation's ctx can send server events.
-export const mutation = customMutation(rawMutation, customCtx(publicCtx));
-export const internalMutation = customMutation(rawInternalMutation, customCtx(serverCtx));
-// convex/timers.ts, on the raw internalMutation. It must import every machine that has timers.
-export const fire = internalMutation({ args: timerArgs, handler: timer });
+// convex/schema.ts: the library's two tables, beside the app's
+export default defineSchema({ ...machineTables, projects: defineTable({ ...fields, state: projectState }) });
+// convex/project.ts: a machine on a table of that schema. The rules are data; the second argument is the code.
+export const project = defineMachine(schema, rules, { callers, guards, effects, links });
+// convex/machines.ts: every machine, checked together, and the timer mutation
+export const machines = defineMachines(schema, [project, version], { timers: "machines:fire" });
+export const fire = internalMutation({ args: timerArgs, handler: machines.fire });
+// convex/functions.ts: the app's builders, whose db can't write a machine's state or delete its rows
+export const mutation = customMutation(rawMutation, customCtx(machines.guard));
 
-const machine = defineMachine(rules, implementation);
-// rules:          { name, table, field?, initial, events: { public?, server?, [machine]? }, guards?: { [name]: whyNot }, groups?, states }
-// a state:        { label?, timers?: { [EVENT]: { after: ms } | { at: field } }, on?: { [EVENT]: transition | transition[] } }
-// a transition:   { to?, guard?, effect?, sends?: "machine.EVENT", creates?: "machine", label? }
-// a group:        { label?, states, on? }
-// implementation: { guards: { [name]: (ctx, { id, row, state, event }) => boolean },
-//                   effects: { [name]: async (ctx, { id, row, state, event, to, send }) => nextData },
-//                   history?: { keep?, payload?: (event) => fieldsToKeep } }
+// rules:      { name, table, field?, callers?: { [role]: whyNot }, events: { [role | "server" | machine]: { [EVENT]: payload } },
+//               guards?: { [name]: whyNot }, states: { start: { on }, [kind]: { label?, timers?, on? } } }
+// a timer:    { [EVENT]: { after: ms } | { at: "requiredNumberField" } }
+// on:         { [EVENT]: transition | transition[] }, a list tried in order
+// transition: { to?, guard?, effect?, sends?: [{ machine, event, onRefused?: "rollback" | "ignore" }], creates?, label? }
+// code:       callers: { [role]: (ctx, row) => boolean },  guards: { [name]: (ctx, { id, row, state, event, from }) => boolean },
+//             effects: { [name]: async (ctx, { id, row, state, event, from, to, create }) => nextState },
+//             links: { "machine.EVENT": { to: ({ db, id, row, state, next, event }) => id | id[], payload?: (same) => fields } }
 
-await machine.create(ctx, doc);                                      // the new row's ID
-await machine.send(ctx, id, event, { requestId?, expectedState? });  // done { from, to, created, sent }, duplicate, rejected { code, reasons } or stale
-await machine.inspect(ctx, id, eventsToTry?);                        // { kind, label, events, timers }, or null
-machine.publicEvents, machine.serverEvents                           // validators for an endpoint's args
-machine.manifest                                                     // the rules and the schema's states, as data
-checkLinks(manifests)                                                // the links across machines that don't line up
-stateDiagram(manifest), linkedDiagram(manifests)                     // Mermaid, from lib/mermaid.ts
-// Errors are ConvexError({ code, message }): NOT_FOUND, INVALID_EVENT, SERVER_EVENT, SEND_IN_EFFECT, UNDECLARED_SEND,
-// UNDECLARED_CREATE, NOT_A_START, UNKNOWN_MACHINE, LINK_DEPTH, NO_HISTORY, REQUEST_ID_REUSED, STATE_WRITE_OUTSIDE_MACHINE
+await project.create(ctx, fields, event)               // a role's start event: done { id, to, created, sent } or rejected
+await project.send(ctx, id, event, { expectedState? }) // a role's event: done { from, to, created, sent }, rejected { code, reasons } or stale
+await version.sendServer(ctx, id, event)               // internal code: server events too, no role check (createServer, likewise)
+await project.inspect(ctx, id, eventsToTry?)           // { kind, label, events this caller may send, timers }, or null
+await project.remove(ctx, id)                          // delete the row, cancel its timers, record it
+project.events.owner, version.events.server            // validators for an endpoint's args
+await machines.rearmTimer(ctx, { machine, id, event }) // an operator retrying a timer whose delivery failed
+// Errors are ConvexError({ code, message }): NOT_FOUND, INVALID_EVENT, UNKNOWN_STATE, WRONG_STATE, CONCURRENT_SEND,
+// UNDECLARED_CREATE, LINK_REFUSED, LINK_DEPTH, LINK_BUDGET, UNKNOWN_MACHINE, STATE_WRITE_OUTSIDE_MACHINE
 ```
 
-## Decisions, and what was rejected
+## The decisions, and what was rejected
 
-A1, B2 and so on are gaps from the v2 stress tests' lists (next section), and "A's ticket" is one of their scenarios.
+Numbered as in the brief for v4. Reviewers' issue numbers are from their top-10 lists.
 
-1. **States on `state` or `<name>State`, tagged `kind`.** Rejected: v1's states declared in the machine, because the schema didn't show them and its field mixed app data with bookkeeping; v2's free names (`stage`, `build`, `status`), because fixed names let the types, the lint rules and the schema check find a machine's field with no config; v2's whole-row unions, so an effect's data can only land in the state (v2 needed `BAD_EFFECT_DATA` at runtime to keep it off the app's fields) and the library and lint rules have one shape to handle. Cost: the names are fixed, and the state is one level down (`row.state.kind`).
-2. **No rev and no timer on the row, and `expectedState` instead of `expectedRev`.** Rejected: v2's opt-in `rev` and a `timer` in each timed state's data. A rev moves on every step (in B's dispatch, three location pings made the driver's DELIVER a conflict), and a timer's retries rewrote the row. Cost: comparing values can't see a round trip. A click from a page that showed `ready` on v1 is still accepted after an edit fails and the project is back on `ready` with v1. That's usually what you'd want, but it isn't a version check.
-3. **Timers' bookkeeping, history and receipts in a component.** Rejected: fields on the row, and app tables. Cost: a step makes up to three component calls (the receipt, timers when it enters or leaves a timed state, and history), the row doesn't say when it will time out (`inspect` does), and a deleted row's history stays.
-4. **Events grouped by sender.** Rejected: v2's `events` and `receives`, where anything not from a machine was public. Every outside sender in B (webhooks, scheduled jobs, follow-ups) was a public caller, and KYC's first draft let a user approve their own identity check (B2). Cost: `server` is a `Symbol.for(...)` mark on the ctx. It catches mistakes, not code that sets it on purpose.
-5. **Timers are events, `after` a delay or `at` a field, several per state.** Rejected: v2's one `after: { ms, to, effect }` per state, and a due-time function. 5 of A's 12 timed states needed their due time from their data, timeouts had to choose (A7), and a field name is data, so the diagrams can say "at retryAt". Cost: the due time must be a number field in the state's data. A timer fires once: if its guards refuse it, it's spent (and recorded, with history), and the state waits for another event.
-6. **Effects return the next state's data, and a partial when staying put.** Rejected: effects writing the row (v1), and v2's whole member when staying put, where `...state` failed at runtime (B3). Returned data lets the types check each target and lets the write guard refuse every other write, effects' included. Cost: an effect used by transitions to two states returns either member and must look at `to`. Only the schema catches the wrong one, when it's written, with Convex's own validator message.
-7. **Links are declared on the transition and sent by the effect.** `finish` declares `sends: "project.BUILD_SUCCEEDED"` and calls `send(project, row.projectId, { type: "BUILD_SUCCEEDED" })`. The declaration is data, so the manifest, the diagrams and `checkLinks` see the links without running anything. The call is where the target and the payload are known: any rows the effect found, after it decided. Four checks hold the two together:
-   - Types: `send`'s event must be one the target declares from this sender, with its payload, and the ID must be from the target's table.
-   - `defineMachine`: `sends` must read `"machine.EVENT"`, and a transition with `sends` or `creates` must have an effect.
-   - At the call: `send` throws `UNDECLARED_SEND` if the transition doesn't declare it or the target doesn't receive it from this machine, `create` throws `UNDECLARED_CREATE`, and `machine.send` inside an effect throws `SEND_IN_EFFECT`.
-   - `checkLinks`, in a test and in `npm run diagrams`: every `sends` names an event its target receives from the sender, every received event is sent by someone, and every `creates` names a machine.
+**Correctness**
 
-   Rejected: v2's `sends: { machine, event, to: "stage.building" }`, sent by the library, which only reached an ID on the sender's row before the step and carried no payload (A4, B1: 4 of B's 5 scenarios needed a side channel); and links in code alone, which nothing could draw or check. Cost: two places to keep in step. A declared link the code never sends passes every check, and an undeclared send fails only when its path runs, so the tests have to reach it.
-8. **A refused link is returned, not thrown.** Rejected: v2's `LINK_REJECTED`, which rolled the sender back, so receivers had to accept every event in every state (A's ticket clocks, B's lobby), and in B's lobby one refused link left a player unable to leave a finished match (B5). Cost: a refusal is nobody's error. It's in the sender's `sent` and in the receiver's history if it keeps one (the version doesn't), so two machines can disagree quietly.
-9. **`create` starts a row in any declared start state, with its data.** Rejected: v2's one data-less initial state, which made A's ticket send its clocks START after `create`. Not built: an effect or a first event on `create` (B9). Cost: what creating needs (spending credits, checking capacity) happens in the endpoint or in the effect that creates, outside the machine's guards. And any mutation may call `create`: only effects are checked against `creates`.
-10. **Guards are named, and their "why not" is data.** Rejected: guard functions inline in the rules, which nothing could list or draw. Cost: the reason is fixed text, so it can't say how many credits the kid has.
-11. **A flat union, with groups for shared transitions.** Rejected: v1's nested names (`"ready.idle"`). Entering a state means choosing one member, so a group can't be a target. Cost: no compound states, history states or parallel regions (below).
-12. **One timer mutation, named by path, and machines found by import.** Rejected: a typed `internal.timers.fire`, because each machine's type would depend on `internal`, which depends on every machine. Cost: `convex/timers.ts` must import every machine with timers. If it misses one, that machine's deliveries throw `UNKNOWN_MACHINE` and nothing retries them. `create` on a row with several machines needs each one loaded too.
-13. **The write guard in three places: types, runtime and lint.** Rejected: convention, as in v1, where nothing stopped app code writing the state. The agent-proofing notes in each of A's five scenarios name the same two temptations: an optional field next to the union, and a direct write to the state. Cost: it only covers code built with `./functions`. The dashboard, imports and the raw builders (which lint flags) still write anything.
+1. **Deleting a machine's row** is refused by the types, the runtime guard and the lint rule, and the library's own tables are guarded the same way. Rows go through a `deleted` state or `remove()`, which cancels the timers of every machine on the row and records `remove` in their history. Rejected: v3's pass-through `delete`, which let an agent delete a building version and leave its project `building` forever with the credits gone (Fable 1, Muse 1).
+2. **An `at` timer names a required number field.** The types (`{} extends Pick<M, F>` spots an optional field) and `defineMachine` both refuse an optional one. Rejected: v3's check, which took `v.optional(v.number())` and then crashed in `scheduler.runAt(undefined)` (Fable 2).
+3. **`GuardCtx` is `{ db, auth }`**, and that's what guards and callers get. Rejected: v3's cast to a full query ctx, where `ctx.runQuery` type-checked and then crashed inside `inspect` (Fable 3, Astra 10, Muse, weak spots).
+4. **Two sends on one ctx at once throw `CONCURRENT_SEND`.** The lock is taken before the first await and held through the step's links. An effect calling `send` hits it too, with the same advice. Rejected: letting both run, which Astra reproduced as a lost update: both read the row, both wrote (Astra 1).
+5. **One machine per state field**, checked by the catalog. Rejected: v3's first-match search in `create`, where two machines could claim `rooms.state` with different rules (Astra 4).
+6. **`send` checks what it's given at runtime:** `normalizeId(table, id)` (a malformed or other table's ID is `NOT_FOUND`), the payload against its event's validator (`INVALID_EVENT`, links included), and the stored state against the union (`UNKNOWN_STATE`). Effects' results are checked against their member too. Rejected: trusting the endpoint's validator, which an internal caller or a link doesn't have (Muse 3).
+7. **`expectedState` compares with Convex's `compareValues`**, which handles bytes, bigints, NaN and key order. Deleted: `canonical()` and the FNV hash (Astra 2: different `ArrayBuffer`s compared equal, and a bigint threw).
+8. **Reserved names:** `start`, `server`, `timer`, `app`, `remove` and `removed` can't name a role, machine, state, event or timer, and a role can't share a machine's name. Rejected: v3, where a machine named `server` silently changed meaning (Fable 10).
+9. **Link limits:** 8 deep and 100 deliveries per top-level step, both rolling back. Tested with a cycle that ends at 5, one that runs away (`LINK_DEPTH`, every hop rolled back) and a fan-out to 50 and 101 rows. Rejected: v3's untested depth limit alone, which doesn't bound a fan-out (Astra and Muse, weak spots).
 
-## The v2 stress tests' gaps
+**Deleted**
 
-v2 was stress-tested on ten scenarios, in `scenarios-a/README.md` (A, five scenarios, gaps A1 to A11) and `scenarios-b/README.md` (B, five more, gaps B1 to B11) in `../convex-native-v2`. They were removed from this repo in 93a65cf. In the table, "A, jobs" means a scenario's own write-up rather than the gap list.
+10. **Request receipts.** No `requestId`, `payloadHash`, `duplicate` or hash. A client's mutation runs once, `expectedState` covers a stale double click, and a provider's retries are deduplicated at the boundary with its own ID (the `report` endpoint above, and its test). Rejected: receipts in history, which pruning silently expired and a 32-bit hash could confuse (Fable 6, Astra 5, Muse 5).
+11. **Timer retries.** One delivery, no `attempt`, `error`, `stuck` or sub-transaction. A throwing step is a failed job; `inspect` shows the job's state, and `rearmTimer` schedules it again. Rejected: retrying a deterministic failure four times and then marking it stuck with no way back (Fable 5, Muse 4, Astra 7).
+12. **Groups.** Gone, with no helper: the project's DELETE is written on each of its five states, which reads fine. Rejected: groups, whose diagram drew edges execution could never take (Astra 6, Fable 7, Muse 7).
+13. **`ownership.json`**, its generator and its script. The lint rules find machine tables by the union's shape, and with types (convex/ is linted with them) by reading the app's `DataModel` (Fable's deletions, Muse 9).
+14. **The `machineStore` component.** Replaced by two tables the app spreads into its schema, `machineTables`, written with `ctx.db` in the caller's transaction: no component calls, and the dashboard shows due times next to the rows. The app's rows stay clean. Rejected: the component (Muse 10: a component call per step, and a second schema world) and Fable's timers on the row, which breaks the rule that nothing but the state lives there. Astra would have kept the component.
 
-| Gap | Where | v3 |
-| --- | --- | --- |
-| A timer's due time can't come from the state | A1, B6 | Fixed: `{ at: "field" }` |
-| A timer has one target and no guard, and a state has one timer | A7, B6 | Fixed: timers are events, with guarded lists, several per state |
-| A heartbeat re-enters its state to restart the timer | A, jobs | Fixed: an `at` timer, and a stay-put effect that moves its field |
-| Lists of transitions don't type-check | A2, B4 | Fixed: each item is checked, a misspelled option included |
-| `sends` reaches only an ID on the sender's row, before the step | A4, B1 | Fixed: the effect's `send` takes any IDs, so a fan-out is a query |
-| Links carry no payload, and the sender is a plain string | A4, B11 | Fixed for payloads, typed like any event. The receiver isn't told who sent it: put that in the payload |
-| A refused link throws, so receivers accept everything | A4, A10, B5 | Fixed: returned (and recorded, with history), and the sender stands |
-| No events only the system may send | B2 | Fixed: `server` events |
-| A stay-put effect returns the whole member, and `...state` fails | B3 | Fixed: a partial, and the library owns `kind` |
-| `create` only inserts, in one data-less initial state | A5, B9 | Partly: any declared start state, with its data and timers, for every machine on the row. Still no effect or first event on `create`: send one after it, in the same mutation |
-| A step can't return what its effect made | B8 | Partly: `created` and `sent` are on the result, and nothing else |
-| Groups can't stay put | A10 | Fixed: a group's transition with no `to` takes a partial. Checked with a probe; no test in the repo covers it |
-| The diagrams misdraw | A3 | Fixed: "after 20 seconds", "at retryAt", and a state in two groups drawn once |
-| Effects and endpoints have different ctx types | A, order | Fixed: both get `MutationCtx`, the guarded db |
-| Manifests are stored per version, only by `create` | A9 | Gone: v3 stores no manifests |
-| Type errors are long | A11 | Better: a transition's mistake is reported on that property and ends in a sentence (`ready has data, so entering it needs an effect that returns it`). A missing state is still about 1,000 characters, with `Property 'cancelled' is missing` on its second line |
-| Data every state has (`plan`, `approverId`) | A6 | Open. Repeat it in each member with a shared spread. Staying put no longer copies it, but moving still does |
-| One guard for a whole event | A8 | Open. Name it on each transition |
-| Entry and exit effects, and history states | B7, B10 | Open. See below |
-| What the rules read is app data (`round`, `providerEventAt`, stock) | A, doubts | Open. The write guard only protects the state |
-| Any mutation can `create` a child | A, approval | Open. `creates` is only checked inside an effect |
-| Data that changes every few seconds | B, dispatch | A pattern: its own table, keyed by the row's ID. The lint rule's message says so now |
+**API**
 
-## What's not supported
+15. **Links are declared once and the library sends them,** after the step is saved, to one row or many, with `onRefused` defaulting to `"rollback"`, an explicit `"ignore"` recorded in the sender's history, and `from` for the receiver. The diagram draws exactly these, and a declared link that's never sent can't happen. Rejected: v3's `sends: "project.X"` plus `send()` in the effect, where the two could disagree (Astra 8, Fable 4, scenarios A's change 2).
+    *Changed:* `to` and `payload` are in the second argument's `links`, keyed `"project.BUILD_SUCCEEDED"`, rather than inline on the transition. TypeScript can't infer the rules' literal type when the object holds callbacks with untyped parameters: it falls back to the plain `Rules` type, the targets and effect names are lost, and the effects lose their types. I tried it in a prototype before building this. It's the same split guards and effects already have. Cost: one `to` per link name per machine, which branches on `event` or `state` when two transitions differ (the fixture `ping` does).
+16. **Callers by role.** `callers: { owner: "why not" }` in the rules, the checks in the second argument (the same reason as links), `send` runs the role's check before any guard, and `inspect` lists only the events the caller's roles pass. `server` events go through `sendServer`, kept inside internalMutations by a lint rule.
+    *Changed:* `sendServer` also takes a role's events, without the check, so internal code with no identity can act for the system: the seed builds and edits with it. `createServer` is its twin for `create`.
+17. **A row is born by an event,** through the `start` entry: guards, and an effect that picks the state and its data. A row with two machines is born by one event that both take (the fixture lamp's INSTALL). All starts are decided before any effect runs, so a refusal leaves nothing half done.
+    *Changed:* inside an effect, a row is created with the `create` the effect is given, not `version.create`: the effect needs the new ID for its own state, and the step's lock refuses a nested top-level call.
+18. **Effects return the whole next state**, `{ kind, ...data }`, checked against the transition's target at runtime and in the types. Rejected: partial updates and a library-owned `kind`, whose type holes the scenarios found twice (Muse 6, scenarios A's change 1 and B's problem 6).
+19. **Data every state has is a plain required field**, as above. Rejected: a library feature for it (scenarios A's change 5): the write guard already leaves app fields to effects.
+20. **An explicit catalog** replaces registration by import, and fails if anything is missing (Astra 7, Fable 8, Muse's deletions).
+
+And one kept as it was: **the optional-field lint rule.** Astra (9) and Muse (9) called it data-modelling policy rather than machine correctness, and that's right. It stays an error, with a required reason on any disable, because "a state needs more data, so add an optional field next to the union" is the first mistake agents make, and the disable's reason puts the decision in the diff.
+
+## Not supported
 
 | | What to do instead |
 | --- | --- |
-| Parallel regions | Two machines on one row, each on its own `<name>State` field (`lamps.powerState` and `lamps.colorState` in the fixtures). A guard can read the other one off `row`. Regions that react to each other aren't modelled |
-| History states | A second machine on the row for the interruption (B's KYC suspension took 2 transitions that way, against 10), or the state to go back to in the data, with a guarded transition per target |
-| Entry and exit effects | Do the work in the effect of each transition in or out. Timers are already armed on entry and cancelled on exit. A count of rows in a state is a guard that counts them, not a counter |
-| `always` (eventless) transitions | A guarded list on the event that leads there, so it picks the final target itself |
-| Compound states | Groups share transitions, but a group can't be a target and has no initial state and no timers |
-| Invoking a service or an actor | A step is one mutation. Its effect schedules an action and the state says the call is out, and the action reports back with a `server` event through an `internalMutation` (`projects.report` is that endpoint). A child is a row of another machine (`creates`) |
-| A row that is itself the union | Gone in v3: put the union on `state` |
+| Parallel regions | Two machines on one row, each on its own `<name>State` field (the fixture lamp's `powerState` and `colorState`), born by the same event |
+| History states | A second machine on the row for the interruption, or the state to go back to in the data, with a guarded transition per target |
+| Entry and exit effects | Do the work in the effect of each transition in or out. Timers are already armed on entry and cancelled on exit |
+| `always` (eventless) transitions | A guarded list on the event that leads there |
+| Compound states, and shared transitions | Write the transition on each state |
+| An event from several kinds of sender | Two event names, one per sender |
+| A typed sender's ID | `from.id` is a string: put a typed ID in the payload (LBI's `version: v.id("versions")`) |
+| Different `to` per transition for one link | One `to` per link name: branch on `event` or `state` |
+| Creating rows in a start transition | Its row doesn't exist yet: create them from the first step after |
+| Pruning history, or turning it off | It's an ordinary table indexed by `(machine, subject)`: prune it from an internal mutation |
+| Invoking a service | A step is one mutation. Its effect schedules an action, the state says the call is out, and the action reports back through an internalMutation with `sendServer` (`projects.report`) |
+
+## The library's size
+
+`convex/lib/machine.ts` is 1,027 lines (v2 1,697, v3 1,057), and `lib/mermaid.ts` is 95 (v3 140). Its lines are longer than v3's, though: formatted the same way (prettier, 150 columns) it's 1,136 against v3's 1,030. What went is around it: v3 also needed the `machineStore` component (157 lines and its generated code), `timers.ts`, and `ownership.ts` with `ownership.json`. The app's machine files are 229 lines (project 145, version 84), against v3's 242.
 
 ## Layout
 
 ```
 convex/
   states.ts             the two unions: projectState, versionState
-  schema.ts             accounts, projects and versions, each machine on `state`, indexed by state.kind
-  lib/machine.ts        the library: machinesFor, defineMachine, create, send, inspect, timers, links, the write
-                        guard, checkLinks and manifests (1,057 lines; v2's was 1,697)
+  schema.ts             the library's tables, then accounts, projects, versions and reports
+  lib/machine.ts        the library: machineTables, defineMachine, defineMachines, the write guard, checkLinks
   lib/mermaid.ts        stateDiagram and linkedDiagram, from manifests
-  lib/letsBuildIt.ts    the example's numbers: costs, the 20-second timeout, the models
-  machines.ts           the library bound to this schema and the machineStore component
+  machines.ts           the catalog, the timer mutation and rearmTimer
   functions.ts          the app's guarded mutation and internalMutation
-  timers.ts             the one timer mutation, timers:fire
-  project.ts            the project machine: its rules, then the code behind its guards and effects
-  version.ts            the version machine
+  project.ts, version.ts  the two machines: their rules, then the code behind them
   projects.ts           endpoints: createProject, send, report, nextSteps, versionSteps, addCredits, get, history
   seed.ts               seed and reset
-  machineStore/         the component: history (with the receipts) and timers
-  fixtures/             test-only tables and machines (lamps, jobs, rooms, guests) and raw writes, not deployed
-  letsBuildIt.test.ts   29 tests: the lifecycle, the watchdog, LBI's bugs, transactions, links, receipts
-  machine.test.ts       17 tests: start states, timers, staying put, who may send what, links, diagrams
-  writeGuard.test.ts    4 tests: the runtime write guard
-  types.check.ts        26 compile-time probes: each @ts-expect-error must be an error
-eslint-rules/           the lint rules, ownership.json and the schema check (see its README)
-scripts/diagrams.ts     writes docs/diagrams.md (--check to verify)
+  fixtures/             test-only tables and machines (lamps, jobs, rooms, guests, pings, vaults), not deployed
+  letsBuildIt.test.ts   34 tests: the lifecycle, the watchdog, LBI's bugs, roles, validation, links, the reviewers' reproductions
+  machine.test.ts       24 tests: births, timers, effects, roles, expectedState, links and their limits, remove, the checks
+  writeGuard.test.ts    5 tests: the runtime write guard
+  types.check.ts        34 compile-time probes: each @ts-expect-error must be an error, and each was read to fail for its reason
+eslint-rules/           the lint rules and the schema check (see its README)
+scripts/diagrams.ts     writes docs/diagrams.md from the catalog (--check to verify)
 docs/diagrams.md        the generated Mermaid; docs/diagrams/ has the same as PNGs
-scenarios-a/, -b/       v2's ten scenarios, being ported to v3. Until that lands, their READMEs describe v2
+docs/reviews/round-1/   the three reviews of v3
+scenarios-a/, -b/       the ten scenarios, ported to v3. They import v3's library and component, so they don't build against v4 until they're re-ported, and the root's checks and lint skip them
 ```
