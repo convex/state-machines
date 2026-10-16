@@ -30,3 +30,15 @@ export const deliver = machines.internalMutation({ args: deliveryArgs, handler: 
 export const overdueTimers = machines.internalMutation({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
 export const rearmTimer = machines.internalMutation({ args: { machine: v.string(), id: v.string(), event: v.string() }, handler: machines.rearmTimer });
 export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });
+
+// For the cron in crons.ts: throws while a timer's delivery has failed, so a
+// failed timer shows in the logs without an operator asking. Fixed, rearmTimer delivers it.
+export const failedTimers = machines.internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const failed = (await machines.overdueTimers(ctx, {})).filter((timer) => timer.jobState === "failed");
+    if (failed.length) throw new Error(`Failed timers, to rearm once fixed: ${failed.map(({ machine, event, id }) => `${machine} ${event} on ${id}`).join(", ")}.`);
+    return null;
+  },
+});

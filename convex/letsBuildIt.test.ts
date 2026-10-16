@@ -573,18 +573,23 @@ describe("transactions, links and the boundary", () => {
     expect(await t.report(failed(), v2, "report-3")).toMatchObject({ status: "done", to: "failed" });
   });
 
-  test("a bug in the project's step fails the pipeline's report, which isn't kept, so the retry runs once it's fixed (Astra's repro)", async () => {
-    // Every delivery to a project throws while `broken`: its step failing in its sub-transaction, after a bad deploy.
-    let broken = true;
+  // Every delivery to a project throws while `bug.on`: its step failing in its sub-transaction, after a bad deploy.
+  function withProjectBug() {
+    const bug = { on: true };
     const brokenDeliver = machines.internalMutation({
       args: deliveryArgs,
       handler: async (ctx, args) => {
-        if (broken && args.machine === "project") throw new Error("The project's step broke.");
+        if (bug.on && args.machine === "project") throw new Error("The project's step broke.");
         return await machines.deliver(ctx, args);
       },
     });
     const real = modules["./machines.ts"];
-    const t = await setup(START, convexTest(schema, { ...modules, "./machines.ts": async () => ({ ...((await real()) as object), deliver: brokenDeliver }) }));
+    return { bug, base: convexTest(schema, { ...modules, "./machines.ts": async () => ({ ...((await real()) as object), deliver: brokenDeliver }) }) };
+  }
+
+  test("a bug in the project's step fails the pipeline's report, which isn't kept, so the retry runs once it's fixed (Astra's repro)", async () => {
+    const { bug, base } = withProjectBug();
+    const t = await setup(START, base);
     await t.sendAll(BUILD);
     const v1 = await t.building();
     // v6 ignored it: the version was ready, the report kept, and the project building forever.
@@ -592,9 +597,28 @@ describe("transactions, links and the boundary", () => {
     expect((await t.versions())[0].state.kind).toBe("building");
     expect(await t.timersOf(v1)).toHaveLength(1);
     expect(await t.base.run((ctx) => ctx.db.query("reports").collect())).toEqual([]);
-    broken = false;
+    bug.on = false;
     expect(await t.report(SUCCEEDED, v1, "r1")).toMatchObject({ status: "done", to: "ready" });
     expect(await t.state()).toEqual({ kind: "ready", current: v1 });
+  });
+
+  test("a timeout whose project has a bug waits, failed, and the cron's check names it until it's rearmed and delivered (Fable)", async () => {
+    const { bug, base } = withProjectBug();
+    const t = await setup(START, base);
+    await t.sendAll(BUILD);
+    const v1 = await t.building();
+    await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
+    // The link to the project threw, so the whole timeout rolled back: no refund yet, and the timer waits with its job failed.
+    expect((await t.versions())[0].state.kind).toBe("building");
+    expect(await t.credits()).toBe(START - BUILD_COST);
+    expect(await errorOf(t.base.mutation(internal.machines.failedTimers, {}))).toContain(`version TIMED_OUT on ${v1}`);
+    bug.on = false;
+    await t.base.mutation(internal.machines.rearmTimer, { machine: "version", id: v1, event: "TIMED_OUT" });
+    await advance(t.base, 100);
+    expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: BUILD_COST });
+    expect(await t.state()).toEqual({ kind: "failed", lastBuild: v1 });
+    expect(await t.credits()).toBe(START);
+    expect(await t.base.mutation(internal.machines.failedTimers, {})).toBeNull();
   });
 
   test("the results' validators are this machine's: `created` has only the tables it creates, and inspect's events are its own (Muse)", () => {
