@@ -1,4 +1,4 @@
-// Recount the pinned v5 sources and the working tree with v5's file sets and
+// Recount the pinned v6 sources and the working tree with v6's file sets and
 // line filter. KYC's shared states.ts belongs to the history variant once;
 // parallel.ts is the incremental alternative. Also normalize with the same
 // TypeScript printer on both sides to expose formatting effects.
@@ -7,9 +7,9 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 
 const root = new URL("../../", import.meta.url);
-// The v5 tree at task start. Pin it so the comparison survives this port's
+// The v6 tree at task start. Pin it so the comparison survives this port's
 // eventual commit; this tree was verified identical to HEAD's scenarios-b.
-const baseline = "5bba9a04aa52ac1ae22e08bf2d044b93a44b31d9";
+const baseline = "092956914cf8fcc1f98461d4e0585e53f3253dc0";
 const scenario = (name: string, folder: string, files: string[], endpoints = true) => ({
   name, files: files.map((file) => `scenarios-b/convex/${folder}/${file}.ts`),
   endpoints: endpoints ? [`scenarios-b/convex/${folder}/functions.ts`] : [],
@@ -25,20 +25,20 @@ const scenarios = [
 const codeLines = (source: string) => source.split("\n").filter((line) => line.trim() && !/^(\/\/|\/\*|\*|\*\/)/.test(line.trim())).length;
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 const normalized = (source: string) => printer.printFile(ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
-const source = (file: string, version: "v5" | "v6") => version === "v5"
+const source = (file: string, version: "v6" | "v7") => version === "v6"
   ? execFileSync("git", ["show", `${baseline}:${file}`], { cwd: root, encoding: "utf8" })
   : readFileSync(new URL(file, root), "utf8");
-const count = (files: string[], version: "v5" | "v6", normalize = false) => files.reduce((sum, file) => {
+const count = (files: string[], version: "v6" | "v7", normalize = false) => files.reduce((sum, file) => {
   const text = source(file, version);
   return sum + codeLines(normalize ? normalized(text) : text);
 }, 0);
-const totals = { m5: 0, m6: 0, e5: 0, e6: 0, normalized5: 0, normalized6: 0 };
+const totals = { m6: 0, m7: 0, e6: 0, e7: 0, normalized6: 0, normalized7: 0 };
 for (const item of scenarios) {
   const row = {
-    m5: count(item.files, "v5"), m6: count(item.files, "v6"),
-    e5: count(item.endpoints, "v5"), e6: count(item.endpoints, "v6"),
-    normalized5: count([...item.files, ...item.endpoints], "v5", true),
+    m6: count(item.files, "v6"), m7: count(item.files, "v7"),
+    e6: count(item.endpoints, "v6"), e7: count(item.endpoints, "v7"),
     normalized6: count([...item.files, ...item.endpoints], "v6", true),
+    normalized7: count([...item.files, ...item.endpoints], "v7", true),
   };
   for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += row[key];
   console.log(`${item.name}: ${JSON.stringify(row)}`);
@@ -47,9 +47,9 @@ console.log(`Total: ${JSON.stringify(totals)}`);
 
 // Count the same outside-machine fragments on both sides, not whole files
 // a second time: the second inquiry lookup/index and addDriver's offer loop.
-// Both keep provider receipts. v6 uses created IDs again, and moves the
-// optional expected-state checks to the application boundary.
-for (const version of ["v5", "v6"] as const) {
+// Both keep provider receipts and created IDs, and keep the
+// optional expected-state checks at the application boundary.
+for (const version of ["v6", "v7"] as const) {
   const functions = source("scenarios-b/convex/kyc/functions.ts", version).split("\n");
   const index = functions.findIndex((line) => line.includes('.withIndex("by_resumed_inquiry"'));
   const schema = source("scenarios-b/convex/schema.ts", version).split("\n");
@@ -74,7 +74,7 @@ for (const version of ["v5", "v6"] as const) {
   console.log(`${version} outside workaround count: ${JSON.stringify({ booking: Number(booking > 0), lobby: Number(lobby > 0), publishing: Number(publishing > 0), kyc: 2, dispatch: 1 + Number(dispatchStale > 0), total: 3 + Number(lobby > 0) + Number(publishing > 0) + Number(booking > 0) + Number(dispatchStale > 0) })}`);
 }
 
-for (const version of ["v5", "v6"] as const) {
+for (const version of ["v6", "v7"] as const) {
   const shared = Object.fromEntries(["schema", "machines", "functions"].map((name) => [name, count([`scenarios-b/convex/${name}.ts`], version)]));
   console.log(`${version} shared code lines: ${JSON.stringify(shared)}`);
 }
@@ -82,7 +82,7 @@ for (const version of ["v5", "v6"] as const) {
 // Only dedicated label lines count here. An inline state's label disappears
 // without removing that line, so counting every label property would inflate
 // the explanation of the raw LOC reduction.
-for (const version of ["v5", "v6"] as const) {
+for (const version of ["v6", "v7"] as const) {
   let labels = 0;
   for (const item of scenarios) for (const file of item.files) {
     let block = false;

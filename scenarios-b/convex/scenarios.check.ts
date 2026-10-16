@@ -1,6 +1,7 @@
 import type { Code } from "../capture.setup";
 import type { Infer } from "convex/values";
-import { defineMachine, type InternalCtx } from "../../convex/lib/machine";
+import { makeFunctionReference } from "convex/server";
+import { defineMachine, defineMachines, type InternalCtx } from "../../convex/lib/machine";
 import type { Doc, Id } from "./_generated/dataModel";
 import { booking } from "./booking/booking";
 import { delivery } from "./dispatch/delivery";
@@ -213,12 +214,15 @@ export const nestedFunctions: Effect<typeof booking, "cancel"> = async (effectCt
   void effectCtx.runQuery;
   return { kind: "cancelled", refunded: 0, cancelledAt: 0 };
 };
-// Remaining boundary gap: these compile on an unbranded public ctx. The
-// runtime tests below prove INTERNAL_ONLY, so this is typing, not an exploit.
-export async function publicOperatorsCompile() {
+// v7 closes the operator type gap; the casted fixture also checks runtime.
+export async function publicOperatorsRefused() {
+  // @ts-expect-error operators require the catalog's internal brand
   await machines.overdueTimers(ctx, {});
+  // @ts-expect-error operators require the catalog's internal brand
   await machines.pruneHistory(ctx, { before: 0 });
+  // @ts-expect-error operators require the catalog's internal brand
   await machines.rearmTimer(ctx, { machine: "booking", id: bookingId, event: "HOLD_LAPSED" });
+  // @ts-expect-error operators require the catalog's internal brand
   await machines.deliver(ctx, { machine: "booking", id: bookingId, event: "HOLD_LAPSED" });
 }
 
@@ -232,3 +236,15 @@ defineMachine(schema, {
     } },
   },
 }, { callers: { customer: () => true }, guards: { placeFree: () => true } });
+
+defineMachine(schema, {
+  ...bookingBase,
+  states: {
+    // @ts-expect-error an empty list cannot silently accept the birth event
+    start: { on: { REQUEST: [] } }, ...bookingEnds,
+  },
+}, { callers: { customer: () => true }, guards: { placeFree: () => true } });
+
+type DeliveryRef = NonNullable<Parameters<typeof defineMachines<typeof schema>>[2]["deliver"]>;
+// @ts-expect-error isolated deliveries must use an internal mutation reference
+export const publicDelivery: DeliveryRef = makeFunctionReference("machines:deliver");

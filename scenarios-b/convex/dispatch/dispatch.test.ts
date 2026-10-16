@@ -1,9 +1,10 @@
+import { callbacks } from "../../capture.setup";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { advance, codeOf, initConvexTest } from "../test.setup";
-import { type delivery, OFFER_MS } from "./delivery";
+import { delivery, OFFER_MS } from "./delivery";
 
 // Scenario 10: offers to drivers in turn with a 30-second timeout, the trip,
 // and the driver's position on a table of its own, on convex-test's fake clock.
@@ -14,7 +15,7 @@ const patch = makeFunctionReference<"mutation", { table: string; id: string; val
 );
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const ACCEPT = { type: "ACCEPT" } as const;
 const PICK_UP = { type: "PICK_UP", lat: -31.95, lng: 115.86 } as const;
@@ -55,6 +56,28 @@ describe("dispatch", () => {
     await d.as(dee, pizza, { type: "DELIVER" });
     expect(await d.state(pizza)).toEqual({ kind: "delivered", driver: dee, deliveredAt: Date.now() });
     expect(await d.available(dee)).toBe(true);
+  });
+
+  test("a waiting order's offer bug rolls back delivery and driver release", async () => {
+    const d = await setup("Dee");
+    const [dee] = d.drivers;
+    const pizza = await d.order("Pizza");
+    const curry = await d.order("Curry");
+    await d.as(dee, pizza, ACCEPT);
+    await d.as(dee, pizza, PICK_UP);
+    vi.spyOn(callbacks(delivery).effects, "offerToNext").mockImplementationOnce(async (ctx) => {
+      await ctx.db.patch("drivers", dee, { name: "Partial offer" });
+      throw new Error("Dispatch offer broke.");
+    });
+    expect(await codeOf(d.as(dee, pizza, { type: "DELIVER" }))).toBe("Dispatch offer broke.");
+    expect((await d.state(pizza)).kind).toBe("picked_up");
+    expect((await d.state(curry)).kind).toBe("ready_for_pickup");
+    expect(await d.available(dee)).toBe(false);
+    expect((await d.t.run((ctx) => ctx.db.get("drivers", dee)))!.name).toBe("Dee");
+    // Even a physically completed delivery needs the whole step retried.
+    expect(await d.as(dee, pizza, { type: "DELIVER" })).toMatchObject({ status: "done" });
+    expect((await d.state(pizza)).kind).toBe("delivered");
+    expect(await d.state(curry)).toMatchObject({ kind: "offered", driver: dee });
   });
 
   test("moves on to the next driver after 30 seconds, or a decline, and waits when nobody's left", async () => {

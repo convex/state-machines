@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { vi } from "vitest";
 import schema from "./schema";
-import { machines } from "./machines";
+export { asInternal, throughInternal } from "../../convex/test.setup";
 
 // Multiple dots in the file name, so the Convex bundler skips this file. No
 // component to register: the library's tables are in the app's schema.
@@ -78,10 +78,4 @@ export async function jobOf(t: Test, machine: string, subject: string, event: st
       .unique();
     return timer ? (await ctx.db.system.get(timer.job))?.state.kind : "none";
   });
-}
-
-// For direct library tests only. Endpoint boundary tests use the actual
-// public/internal builders, so this helper cannot mask missing branding.
-export function internalCtx(ctx: Parameters<typeof machines.internal.input>[0]) {
-  return { ...ctx, ...machines.internal.input(ctx).ctx };
 }

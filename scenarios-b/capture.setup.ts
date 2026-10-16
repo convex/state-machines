@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import type { defineMachine } from "../convex/lib/machine";
 import type { booking } from "./convex/booking/booking";
+import type { delivery } from "./convex/dispatch/delivery";
 import type { kyc } from "./convex/kyc/kyc";
 import type { match } from "./convex/lobby/match";
 import type { player } from "./convex/lobby/player";
@@ -21,7 +22,7 @@ vi.mock("../convex/lib/machine", async (original) => {
     },
   };
 });
-type Scenario = typeof booking | typeof kyc | typeof match | typeof player | typeof post | typeof revision;
+type Scenario = typeof delivery | typeof booking | typeof kyc | typeof match | typeof player | typeof post | typeof revision;
 export type Code<M extends Scenario> = Parameters<typeof defineMachine<typeof schema, M["~types"]["rules"]>>[2];
 export function callbacks<M extends Scenario>(machine: M): Code<M> {
   return captured.get(machine.name) as Code<M>;

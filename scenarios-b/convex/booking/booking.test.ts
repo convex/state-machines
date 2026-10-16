@@ -3,7 +3,7 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, codeOf, historyOf, initConvexTest, jobOf } from "../test.setup";
+import { advance, codeOf, historyOf, initConvexTest, jobOf, timersOf } from "../test.setup";
 import { booking, HOLD_MS, OFFER_MS } from "./booking";
 
 // Scenario 6: holds, payment, the waitlist and its offers, on convex-test's
@@ -239,7 +239,7 @@ describe("capacity and the waitlist", () => {
     });
   });
 
-  test("ignore isolates an OFFER bug and its writes, but leaves the released place unoffered", async () => {
+  test("an OFFER bug fails cancellation and rolls back both machines and receiver writes", async () => {
     const b = await setup(1);
     const mia = await b.request("Mia");
     const ann = await b.request("Ann");
@@ -247,12 +247,38 @@ describe("capacity and the waitlist", () => {
       await ctx.db.patch("slots", row.slotId, { price: 999 });
       throw new Error("Offer implementation broke.");
     });
-    expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({ status: "done" });
-    expect(await b.kinds(mia, ann)).toEqual(["cancelled", "waitlisted"]);
+    const history = await historyOf(b.t, "booking", mia);
+    const timer = await timersOf(b.t, "booking", mia);
+    expect(await codeOf(b.send(mia, { type: "CANCEL" }))).toBe("Offer implementation broke.");
+    expect(await b.kinds(mia, ann)).toEqual(["held", "waitlisted"]);
     expect((await b.t.run((ctx) => ctx.db.get("slots", b.slotId)))!.price).toBe(40);
-    expect((await historyOf(b.t, "booking", mia))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("Offer implementation broke.")] });
-    // This is a bug worth alerting on. Isolation preserves cancellation,
-    // but history alone does not offer the free place or retry the receiver.
+    expect(await historyOf(b.t, "booking", mia)).toEqual(history);
+    expect(await timersOf(b.t, "booking", mia)).toEqual(timer);
+    // v7 keeps the failure visible. Once fixed, retry the whole cancellation.
+    expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({ status: "done" });
+    expect(await b.kinds(mia, ann)).toEqual(["cancelled", "offered"]);
+  });
+
+  test("an OFFER bug fails a hold timer until an operator rearms it", async () => {
+    const b = await setup(1);
+    const mia = await b.request("Mia");
+    const ann = await b.request("Ann");
+    const history = await historyOf(b.t, "booking", mia);
+    vi.spyOn(callbacks(booking).effects, "offerPlace").mockImplementationOnce(async (ctx, { row }) => {
+      await ctx.db.patch("slots", row.slotId, { price: 999 });
+      throw new Error("Offer implementation broke.");
+    });
+    await advance(b.t, HOLD_MS + 1);
+    expect(await b.kinds(mia, ann)).toEqual(["held", "waitlisted"]);
+    expect((await b.t.run((ctx) => ctx.db.get("slots", b.slotId)))!.price).toBe(40);
+    expect(await historyOf(b.t, "booking", mia)).toEqual(history);
+    expect(await b.t.mutation(internal.machines.overdueTimers, {})).toMatchObject([
+      { machine: "booking", id: mia, event: "HOLD_LAPSED", jobState: "failed" },
+    ]);
+    await b.t.mutation(internal.machines.rearmTimer, { machine: "booking", id: mia, event: "HOLD_LAPSED" });
+    await advance(b.t, 1);
+    expect(await b.kinds(mia, ann)).toEqual(["expired", "offered"]);
+    expect(await b.t.mutation(internal.machines.overdueTimers, {})).toEqual([]);
   });
 
   test("a slot whose capacity was lowered: the hold still lapses, and the offer it can't make is on the record", async () => {

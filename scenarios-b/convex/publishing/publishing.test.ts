@@ -3,7 +3,8 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, codeOf, historyOf, initConvexTest, internalCtx, timersOf } from "../test.setup";
+import { machines } from "../machines";
+import { advance, codeOf, historyOf, initConvexTest, asInternal, timersOf } from "../test.setup";
 import { post } from "./post";
 import { revision } from "./revision";
 
@@ -53,6 +54,23 @@ describe("a post", () => {
     const pruned = await p.t.mutation(internal.machines.pruneHistory, { before: Date.now() + 1_000 });
     expect(pruned).toEqual({ deleted: 1, more: false });
     expect(await historyOf(p.t, "revision", p.first)).toEqual([]);
+  });
+
+  test("a withdrawal bug fails archive and preserves its scheduled child", async () => {
+    const p = await setup();
+    await p.steps(p.first, SUBMIT, schedule(Date.now() + DAY));
+    const timer = await timersOf(p.t, "revision", p.first);
+    vi.spyOn(callbacks(revision).effects, "discard").mockImplementationOnce(async (ctx, { id }) => {
+      await ctx.db.patch("revisions", id, { body: "Partial withdrawal" });
+      throw new Error("Withdrawal broke.");
+    });
+    expect(await codeOf(p.toPost({ type: "ARCHIVE" }))).toBe("Withdrawal broke.");
+    expect((await p.stage()).kind).toBe("draft");
+    expect(await p.kinds(p.first)).toEqual(["scheduled"]);
+    expect((await p.revisionRow(p.first)).body).toBe("First draft.");
+    expect(await timersOf(p.t, "revision", p.first)).toEqual(timer);
+    expect(await p.toPost({ type: "ARCHIVE" })).toMatchObject({ status: "done" });
+    expect(await p.kinds(p.first)).toEqual(["discarded"]);
   });
 
   test("goes live when its first revision is reviewed and published", async () => {
@@ -189,7 +207,7 @@ describe("a scheduled publish", () => {
     const p = await published();
     const second = await p.edit();
     await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
-    await p.t.run((ctx) => post.purge(internalCtx(ctx), p.postId, { force: true }));
+    await p.t.run(async (ctx) => post.purge(await asInternal(machines, ctx), p.postId, { force: true }));
     await advance(p.t, DAY);
     expect(await p.kinds(second)).toEqual(["discarded"]);
     expect(await timersOf(p.t, "revision", second)).toEqual([]);
@@ -222,30 +240,38 @@ describe("a scheduled publish", () => {
     expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: p.first });
   });
 
-  test("scheduled publication isolates a broken supersession, including its writes", async () => {
+  test("a broken supersession fails scheduled publication, rolls back everything and can be rearmed", async () => {
     const p = await published();
     const second = await p.edit();
     await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
     const original = await p.revisionRow(p.first);
+    const history = await historyOf(p.t, "revision", second);
     vi.spyOn(callbacks(revision).effects, "supersede").mockImplementationOnce(async (ctx, { id }) => {
       await ctx.db.patch("revisions", id, { body: "Partial supersession" });
       throw new Error("Supersession broke.");
     });
-    await advance(p.t, DAY);
-    // v6 permits post -> old revision rollback below the timer's ignore.
-    // That whole receiver transaction fails, but the timed revision stands.
-    expect(await p.kinds(p.first, second)).toEqual(["published", "published"]);
+    await advance(p.t, DAY + 1);
+    // The error crosses ignore in v7: no publication or partial supersession commits.
+    expect(await p.kinds(p.first, second)).toEqual(["published", "scheduled"]);
     expect((await p.revisionRow(p.first)).body).toBe(original.body);
     expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: p.first });
-    expect(await timersOf(p.t, "revision", second)).toEqual([]);
-    expect((await historyOf(p.t, "revision", second))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("Supersession broke.")] });
+    expect(await historyOf(p.t, "revision", second)).toEqual(history);
+    expect(await timersOf(p.t, "revision", second)).toEqual([{ event: "PUBLISH_DUE", dueAt: Date.now() - 1 }]);
+    expect(await p.t.mutation(internal.machines.overdueTimers, {})).toMatchObject([
+      { machine: "revision", id: second, event: "PUBLISH_DUE", jobState: "failed" },
+    ]);
+    await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: second, event: "PUBLISH_DUE" });
+    await advance(p.t, 1);
+    expect(await p.kinds(p.first, second)).toEqual(["superseded", "published"]);
+    expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: second });
+    expect(await p.t.mutation(internal.machines.overdueTimers, {})).toEqual([]);
   });
 
-  test("v6 isolation still needs the orphan guard: without the parent guard an orphan publishes and records the ignored link", async () => {
+  test("v7 refusal-only ignore still needs the orphan guard: without the parent guard an orphan publishes and records the ignored link", async () => {
     const p = await published();
     const second = await p.edit();
     await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
-    await p.t.run((ctx) => post.purge(internalCtx(ctx), p.postId, { force: true }));
+    await p.t.run(async (ctx) => post.purge(await asInternal(machines, ctx), p.postId, { force: true }));
     // This is the limit of ignore, not the normal path. The real guard
     // discards an orphan. A broken guard lets it publish without a post.
     vi.spyOn(callbacks(revision).guards, "postOpen").mockResolvedValueOnce(true);

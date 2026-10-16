@@ -1,8 +1,7 @@
-import { customMutation } from "convex-helpers/server/customFunctions";
 import { v } from "convex/values";
 import { defineMachines, deliveryArgs, type Machines } from "../../convex/lib/machine";
 import { internal } from "./_generated/api";
-import { internalMutation as rawInternalMutation } from "./_generated/server";
+import { internalMutation, mutation } from "./_generated/server";
 import { booking } from "./booking/booking";
 import { delivery } from "./dispatch/delivery";
 import { kyc } from "./kyc/kyc";
@@ -18,18 +17,17 @@ import schema from "./schema";
 // from here, and it throws at load if a state field has no machine or two, or
 // if a link or a create doesn't line up. v3 filled a registry by import.
 export const machines: Machines<typeof schema> = defineMachines(schema, [booking, match, player, post, revision, kyc, onboarding, access, delivery], {
-  deliver: internal.machines.deliver,
+  mutation, internalMutation, deliver: internal.machines.deliver,
 });
 
 // Timers and isolated ignore links share this branded internal mutation.
 // A thrown timer step keeps its timer until an operator rearms it.
-const internalMutation = customMutation(rawInternalMutation, machines.internal);
-export const deliver = internalMutation({ args: deliveryArgs, handler: machines.deliver });
+export const deliver = machines.internalMutation({ args: deliveryArgs, handler: machines.deliver });
 
-export const rearmTimer = internalMutation({
+export const rearmTimer = machines.internalMutation({
   args: { machine: v.string(), id: v.string(), event: v.string() },
   handler: machines.rearmTimer,
 });
 
-export const overdueTimers = internalMutation({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
-export const pruneHistory = internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });
+export const overdueTimers = machines.internalMutation({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
+export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

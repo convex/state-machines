@@ -3,7 +3,8 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, codeOf, historyOf, initConvexTest, internalCtx } from "../test.setup";
+import { machines } from "../machines";
+import { advance, codeOf, historyOf, initConvexTest, asInternal } from "../test.setup";
 import { COUNTDOWN_MS, match } from "./match";
 import { player } from "./player";
 
@@ -192,7 +193,7 @@ describe("the match", () => {
 
   test("a missing parent cannot prevent a player from leaving", async () => {
     const m = await setup();
-    await m.t.run((ctx) => match.purge(internalCtx(ctx), m.matchId, { force: true }));
+    await m.t.run(async (ctx) => match.purge(await asInternal(machines, ctx), m.matchId, { force: true }));
     expect(await m.leave(m.mia)).toMatchObject({ status: "done", to: "left" });
     expect((await historyOf(m.t, "player", m.mia))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("No matches row")] });
   });

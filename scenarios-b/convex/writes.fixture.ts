@@ -59,15 +59,14 @@ export const caughtLeave = mutation({
   },
 });
 
-// All four operator entry points reject a public ctx, even though their
-// current signatures still accept it. This fixture deliberately compiles.
+// Cast past v7's operator types to check the runtime boundary too.
 import { machines } from "./machines";
 export const publicOperator = mutation({
   args: { operation: v.union(v.literal("deliver"), v.literal("rearm"), v.literal("overdue"), v.literal("prune")) },
   handler: async (ctx, { operation }) => {
-    if (operation === "prune") return await machines.pruneHistory(ctx, { before: 0 });
-    if (operation === "overdue") return await machines.overdueTimers(ctx, {});
+    if (operation === "prune") return await machines.pruneHistory(ctx as never, { before: 0 });
+    if (operation === "overdue") return await machines.overdueTimers(ctx as never, {});
     const args = { machine: "booking", id: "unused", event: "HOLD_LAPSED" };
-    return operation === "deliver" ? await machines.deliver(ctx, args) : await machines.rearmTimer(ctx, args);
+    return operation === "deliver" ? await machines.deliver(ctx as never, args) : await machines.rearmTimer(ctx as never, args);
   },
 });

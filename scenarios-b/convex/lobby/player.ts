@@ -9,8 +9,8 @@ import schema from "../schema";
 // send them and they need no guards. A player is born only by the match's
 // JOIN step: SEAT is its start event, and only the match sends it.
 //
-// v6's ignore also swallows downstream errors. An active match must agree
-// with the leave and its winner, so use rollback there. Only a finished or
+// Ignore still isolates a downstream rollback refusal in v7. An active match
+// must agree with the leave and its winner, so use rollback there. Only a finished or
 // missing match is allowed to refuse the news without undoing the leave.
 const leaving = { to: "left", effect: "leave" } as const;
 const leave = [
