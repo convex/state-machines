@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
@@ -15,10 +16,11 @@ import { version } from "./version";
 // whose stage follows its versions, and the reviewers' reproductions.
 
 type ProjectEvent = (typeof project)["events"]["owner"]["type"];
+type VersionEvent = (typeof version)["events"]["server"]["type"];
 type Ctx = Parameters<Parameters<ReturnType<typeof initConvexTest>["run"]>[0]>[0];
 const internalCtx = (ctx: Ctx) => asInternal(machines, ctx);
-type VersionEvent = (typeof version)["events"]["server"]["type"];
 const START = 40;
+const MIA = { subject: "mia" };
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -48,10 +50,10 @@ async function errorOf(promise: Promise<unknown>) {
 
 async function setup(startCredits = START) {
   const base = initConvexTest();
-  const accountId = await base.run((ctx) => ctx.db.insert("accounts", { name: "Mia", credits: startCredits }));
-  // Mia, signed in: the identity's subject is her account.
-  const t = base.withIdentity({ subject: accountId });
-  const created = await t.mutation(api.projects.createProject, { accountId, name: "Space cat game" });
+  const accountId = await base.run((ctx) => ctx.db.insert("accounts", { subject: "mia", name: "Mia", credits: startCredits }));
+  // Mia, signed in: her identity finds her account.
+  const t = base.withIdentity(MIA);
+  const created = await t.mutation(api.projects.createProject, { name: "Space cat game" });
   if (created.status !== "done") throw new Error("Not created.");
   const projectId = created.id;
   const send = (event: ProjectEvent) => t.mutation(api.projects.send, { projectId, event });
@@ -86,12 +88,13 @@ async function setup(startCredits = START) {
 }
 
 describe("the build lifecycle", () => {
-  test("a build and an edit spend 9 and 5, and each row holds only its state's data", async () => {
+  test("a build and an edit spend 9 and 5, each row holds only its state's data, and a step says what it created", async () => {
     const t = await setup();
     expect((await t.row()).state).toEqual({ kind: "noApp" });
 
-    await t.sendAll(BUILD);
+    const built = await t.send(BUILD);
     const [v1] = await t.versions();
+    expect(built).toEqual({ status: "done", from: "noApp", to: "building", created: { versions: [v1._id] } });
     expect(await t.state()).toEqual({ kind: "building", building: v1._id });
     expect(v1.state).toEqual({ kind: "building", model: "primary" });
     // The watchdog's bookkeeping is the library's table, not the version's row.
@@ -121,7 +124,7 @@ describe("the build lifecycle", () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
-    expect(await t.report(failed("Out of tokens"))).toEqual({ status: "done", from: "building", to: "failed" });
+    expect(await t.report(failed("Out of tokens"))).toEqual({ status: "done", from: "building", to: "failed", created: {} });
     expect((await t.versions())[0].state).toEqual({ kind: "failed", model: "primary", error: "Out of tokens", refunded: BUILD_COST });
     expect(await t.state()).toEqual({ kind: "failed", lastBuild: v1 });
     expect(await t.credits()).toBe(START);
@@ -135,11 +138,11 @@ describe("the build lifecycle", () => {
 
   test("not enough credits: blocked with the guard's reason, nothing spent, and inspect agrees", async () => {
     const t = await setup(BUILD_COST - 1);
-    expect(await t.send(BUILD)).toMatchObject({ status: "rejected", code: "guard_blocked", reasons: [expect.stringContaining("A build costs 9 credits")] });
+    expect(await t.send(BUILD)).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED", reasons: [expect.stringContaining("A build costs 9 credits")] });
     expect(await t.credits()).toBe(BUILD_COST - 1);
     expect(await t.versions()).toHaveLength(0);
     const build = (await t.inspect())!.events.find((step) => step.event === "BUILD");
-    expect(build).toMatchObject({ allowed: false, code: "guard_blocked" });
+    expect(build).toMatchObject({ allowed: false, code: "GUARD_BLOCKED" });
   });
 
   test("#635: every step inspect offers, send accepts; every one it refuses, send refuses", async () => {
@@ -147,8 +150,7 @@ describe("the build lifecycle", () => {
     type Walk = { send?: ProjectEvent; report?: VersionEvent };
     const walk: Walk[] = [{ send: BUILD }, { report: failed() }, { send: RETRY }, { report: SUCCEEDED }, { send: edit() }, { report: SUCCEEDED }];
     for (const next of walk) {
-      // EDIT has a payload. Inspect tries the one the page would send, or answers without one.
-      const inspection = (await t.inspect())!;
+      // EDIT has a payload: the page supplies the one it would send.
       const tried = (await t.t.run((ctx) => project.inspect(ctx, t.projectId, [edit()])))!;
       for (const step of tried.events) {
         const event = (step.event === "EDIT" ? edit() : { type: step.event }) as ProjectEvent;
@@ -156,13 +158,14 @@ describe("the build lifecycle", () => {
         const outcome = await t.t
           .run(async (ctx) => {
             const result = await project.send(ctx, t.projectId, event);
-            throw new ConvexError({ thrownAway: result.status });
+            throw new ConvexError({ thrownAway: result.status === "done" ? result.to : result.status });
           })
           .catch((error: ConvexError<{ thrownAway: string }>) => error.data.thrownAway);
-        expect(outcome, `${step.event} while ${tried.kind}`).toBe(step.allowed === true ? "done" : "rejected");
+        expect(outcome, `${step.event} while ${tried.kind}`).toBe(step.allowed === true ? (step.to ?? tried.kind) : "rejected");
       }
-      // Without a payload to try: EDIT's guard doesn't read the prompt, so inspect still answers.
-      expect(inspection.events.find((step) => step.event === "EDIT")!.allowed).toBe(inspection.kind === "ready");
+      // Without a prompt to try, EDIT needs one while ready, and isn't possible otherwise.
+      const inspection = (await t.inspect())!;
+      expect(inspection.events.find((step) => step.event === "EDIT")!.allowed).toBe(inspection.kind === "ready" ? "needs_input" : false);
       if (next.send) await t.sendAll(next.send);
       else expect((await t.report(next.report!)).status).toBe("done");
     }
@@ -172,7 +175,7 @@ describe("the build lifecycle", () => {
     const t = await setup();
     await t.sendAll(BUILD);
     await t.succeed();
-    expect(await t.send(PROMOTE)).toMatchObject({ status: "rejected", code: "guard_blocked", reasons: ["There's no earlier working version to go back to."] });
+    expect(await t.send(PROMOTE)).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED", reasons: ["There's no earlier working version to go back to."] });
     await t.sendAll(edit());
     await t.succeed();
     await t.sendAll(PROMOTE);
@@ -205,7 +208,7 @@ describe("the watchdog: the version's own timer, on the real scheduler", () => {
     expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: BUILD_COST });
     expect(await t.state()).toEqual({ kind: "failed", lastBuild: v1 });
     expect(await t.credits()).toBe(START);
-    expect(await t.report(SUCCEEDED, v1)).toMatchObject({ status: "rejected", code: "not_accepted", reasons: ["Timed out is final. Nothing more can happen."] });
+    expect(await t.report(SUCCEEDED, v1)).toMatchObject({ status: "rejected", code: "NOT_ACCEPTED", reasons: ["timedOut is final. Nothing more can happen."] });
     expect(await t.credits()).toBe(START);
     // The project's history says who told it.
     expect((await t.history()).at(-1)).toMatchObject({ event: "BUILD_FAILED", from: "building", to: "failed", by: `version:${v1}` });
@@ -233,7 +236,7 @@ describe("the watchdog: the version's own timer, on the real scheduler", () => {
     expect((await t.versions())[0].state).toEqual({ kind: "building", model: "fallback" });
     expect(await t.timersOf(v1)).toEqual(deadline);
     expect((await t.report(FALLBACK)).status).toBe("done");
-    expect(await t.report(FALLBACK)).toMatchObject({ status: "rejected", code: "guard_blocked", reasons: ["There's no other model left to try."] });
+    expect(await t.report(FALLBACK)).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED", reasons: ["There's no other model left to try."] });
     expect((await t.versions())[0].state).toMatchObject({ model: "last-resort" });
     // Still the first deadline: 20 seconds from the start, not from the last fallback.
     await advance(t.base, BUILD_TIMEOUT_MS - 5_000 + 500);
@@ -251,49 +254,16 @@ describe("the watchdog: the version's own timer, on the real scheduler", () => {
     expect((await t.state()).kind).toBe("ready");
   });
 
-  test("a timeout whose refund throws is one failed delivery: the timer stays, inspect shows it, and rearmTimer delivers it", async () => {
+  test("a version whose project an operator purged still times out cleanly: nothing to refund, and the project's absence recorded (Muse's repro)", async () => {
     const t = await setup();
-    const refundTimeout = version.implementation.effects.refundTimeout;
-    const spy = vi.spyOn(version.implementation.effects, "refundTimeout").mockImplementationOnce(async (ctx, args) => {
-      await refundTimeout(ctx, args); // writes the refund...
-      throw new Error("payments service unavailable"); // ...then throws, so it all rolls back
-    });
     await t.sendAll(BUILD);
     const v1 = await t.building();
-    await advance(t.base, BUILD_TIMEOUT_MS + 5_000);
-    // No retries: still building, nothing refunded, and the job is failed.
-    expect((await t.versions())[0].state.kind).toBe("building");
-    expect(await t.credits()).toBe(START - BUILD_COST);
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(await t.t.query(api.projects.versionSteps, { versionId: v1 })).toMatchObject({
-      kind: "building",
-      events: [],
-      timers: [{ event: "TIMED_OUT", jobState: "failed" }],
-    });
-    // An operator finds it without knowing the row (Fable, Astra, Muse).
-    expect(await t.base.query(internal.machines.overdueTimers, {})).toEqual([
-      { machine: "version", id: v1, event: "TIMED_OUT", dueAt: expect.any(Number), jobState: "failed" },
-    ]);
-    // The operator retries it, now the payments service is back.
-    await t.base.mutation(internal.machines.rearmTimer, { machine: "version", id: v1, event: "TIMED_OUT" });
-    await advance(t.base, 100);
-    expect((await t.versions())[0].state).toMatchObject({ kind: "timedOut", refunded: BUILD_COST });
-    expect(await t.credits()).toBe(START); // refunded exactly once
-    expect((await t.state()).kind).toBe("failed");
-    expect(await t.timersOf(v1)).toEqual([]);
-  });
-
-  test("a failed timer goes with its state: the build can still end another way", async () => {
-    const t = await setup();
-    vi.spyOn(version.implementation.effects, "refundTimeout").mockRejectedValue(new Error("payments are down"));
-    await t.sendAll(BUILD);
-    const v1 = await t.building();
+    // v5's refund read the project with a `!`, so this timer threw a TypeError forever.
+    await t.base.run((ctx) => project.purge(internalCtx(ctx), t.projectId, { force: true }));
     await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
-    expect((await t.timersOf(v1)).length).toBe(1);
-    vi.restoreAllMocks();
-    expect((await t.report(failed())).status).toBe("done");
+    expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: 0 });
     expect(await t.timersOf(v1)).toEqual([]);
-    expect(await t.credits()).toBe(START);
+    expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "ignored", reasons: [`project ${t.projectId} refused BUILD_FAILED: No projects row ${t.projectId}.`] });
   });
 });
 
@@ -303,7 +273,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     await t.sendAll(BUILD);
     const v1 = await t.building();
     const [{ job }] = await t.timersOf(v1);
-    expect(await t.send(DELETE)).toEqual({ status: "done", from: "building", to: "deleted" });
+    expect(await t.send(DELETE)).toEqual({ status: "done", from: "building", to: "deleted", created: {} });
     expect(await t.state()).toEqual({ kind: "deleted", deletedAt: expect.any(Number) });
     // One link, project to version. CANCEL sends nothing back.
     expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "step", event: "CANCEL", from: "building", to: "cancelled", by: `project:${t.projectId}` });
@@ -329,18 +299,14 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     const t = await setup();
     await t.sendAll(BUILD);
     await t.succeed();
-    expect(await t.send(DELETE)).toEqual({ status: "done", from: "ready", to: "deleted" });
+    expect(await t.send(DELETE)).toEqual({ status: "done", from: "ready", to: "deleted", created: {} });
     expect(await t.credits()).toBe(START - BUILD_COST);
   });
 
   test("#1163: no edit before there's an app, and no charge for trying", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
-    expect(await t.send(edit())).toMatchObject({
-      status: "rejected",
-      code: "not_accepted",
-      reasons: [`"Edit it" isn't possible while Building. It's possible from Ready.`],
-    });
+    expect(await t.send(edit())).toEqual({ status: "rejected", code: "NOT_ACCEPTED", reasons: ["EDIT isn't possible while building. It's possible from ready."] });
     await t.report(failed());
     expect((await t.send(edit())).status).toBe("rejected");
     expect(await t.credits()).toBe(START);
@@ -352,11 +318,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     await t.sendAll(BUILD);
     await t.succeed();
     await t.sendAll(edit());
-    expect(await t.send(edit("Add a boss level"))).toMatchObject({
-      status: "rejected",
-      code: "not_accepted",
-      reasons: [`"Edit it" isn't possible while Editing. It's possible from Ready.`],
-    });
+    expect(await t.send(edit("Add a boss level"))).toEqual({ status: "rejected", code: "NOT_ACCEPTED", reasons: ["EDIT isn't possible while editing. It's possible from ready."] });
     expect(await t.credits()).toBe(START - BUILD_COST - EDIT_COST);
     expect(await t.versions()).toHaveLength(2);
   });
@@ -366,11 +328,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     await t.sendAll(BUILD);
     await t.succeed();
     await t.sendAll(edit());
-    expect(await t.send(PROMOTE)).toMatchObject({
-      status: "rejected",
-      code: "not_accepted",
-      reasons: [`"Use the previous version" isn't possible while Editing. It's possible from Ready.`],
-    });
+    expect(await t.send(PROMOTE)).toEqual({ status: "rejected", code: "NOT_ACCEPTED", reasons: ["PROMOTE isn't possible while editing. It's possible from ready."] });
     await t.succeed();
     await t.sendAll(PROMOTE);
     const [v1] = await t.versions();
@@ -382,7 +340,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     await t.sendAll(BUILD);
     const v1 = await t.building();
     await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
-    expect(await t.report(FALLBACK, v1)).toMatchObject({ status: "rejected", code: "not_accepted", reasons: ["Timed out is final. Nothing more can happen."] });
+    expect(await t.report(FALLBACK, v1)).toMatchObject({ status: "rejected", code: "NOT_ACCEPTED", reasons: ["timedOut is final. Nothing more can happen."] });
     expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: BUILD_COST });
   });
 
@@ -391,13 +349,13 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     await t.sendAll(BUILD);
     const v1 = await t.building();
     await t.succeed();
-    expect(await t.report(failed(), v1)).toMatchObject({ status: "rejected", code: "not_accepted" });
+    expect(await t.report(failed(), v1)).toMatchObject({ status: "rejected", code: "NOT_ACCEPTED" });
     expect(await t.credits()).toBe(START - BUILD_COST);
     expect((await t.versions())[0].state.kind).toBe("ready");
     expect(await t.state()).toEqual({ kind: "ready", current: v1 });
   });
 
-  test("a version the project isn't building can't make itself current: the project refuses, and the version ends anyway", async () => {
+  test("a version the project isn't building can't make itself current: the project refuses in its own sub-transaction, and the version ends anyway", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
@@ -407,7 +365,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
       ctx.db.insert("versions", { projectId: t.projectId, number: 7, purpose: "edit", request: "stray", cost: 0, state: { kind: "building", model: "primary" } }),
     );
     // Its ending is its own fact. The project's refusal (isItsBuild, by `from`) is recorded, not undone.
-    expect(await t.report(SUCCEEDED, stray)).toEqual({ status: "done", from: "building", to: "ready" });
+    expect(await t.report(SUCCEEDED, stray)).toEqual({ status: "done", from: "building", to: "ready", created: {} });
     expect(await t.state()).toEqual({ kind: "building", building: v1 });
     expect((await t.historyOf("version", stray)).at(-1)).toMatchObject({
       kind: "ignored",
@@ -444,39 +402,54 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "purged", from: "building", by: "server", reasons: ["forced"] });
     // v4 rolled the DELETE back here, forever: CANCEL's receiver was gone.
     expect((await t.inspect())!.events.find((step) => step.event === "DELETE")).toMatchObject({ allowed: true });
-    expect(await t.send(DELETE)).toEqual({ status: "done", from: "building", to: "deleted" });
+    expect(await t.send(DELETE)).toMatchObject({ status: "done", from: "building", to: "deleted" });
     expect((await t.history()).at(-1)).toMatchObject({ kind: "ignored", event: "DELETE", reasons: [`version ${v1} refused CANCEL: No versions row ${v1}.`] });
   });
 
-  test("a link whose targets aren't IDs of its receiver's table throws LINK_TARGET (Fable's repro), and nothing is half done", async () => {
+  test("#753: a step that fails halfway rolls back whole: no state, no timer change, no link", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
-    const cancel = vi.spyOn(project.implementation.links["version.CANCEL"], "targets");
-    // v4 took undefined as "no one", so the project was deleted and its version kept building, unrefunded.
-    cancel.mockReturnValueOnce(undefined as never);
-    expect(await errorOf(t.send(DELETE))).toMatchObject({ code: "LINK_TARGET" });
-    cancel.mockReturnValueOnce(t.projectId as never);
-    expect(await errorOf(t.send(DELETE))).toMatchObject({ code: "LINK_TARGET" });
-    expect((await t.state()).kind).toBe("building");
-    expect((await t.versions())[0].state.kind).toBe("building");
-    expect(await t.credits()).toBe(START - BUILD_COST);
+    const v1 = await t.building();
+    const before = { row: await t.row(), versions: await t.versions(), timers: await t.timersOf(v1) };
+    const reportFailing = makeFunctionReference<"mutation", { versionId: Id<"versions">; event: VersionEvent; table: string; nth: number }>(
+      "fixtures/writes.fixture:reportFailing",
+    );
+    // The version's state and timers are written, then its history row fails.
+    expect(await errorOf(t.base.mutation(reportFailing, { versionId: v1, event: SUCCEEDED, table: "machineHistory", nth: 1 }))).toContain("The machineHistory write failed.");
+    expect(await t.row()).toEqual(before.row);
+    expect(await t.versions()).toEqual(before.versions);
+    expect(await t.timersOf(v1)).toEqual(before.timers);
+    await t.succeed();
+    expect((await t.state()).kind).toBe("ready");
+  });
+
+  test("#753: a step that fails after it created a version leaves no version, no charge and no timer", async () => {
+    const t = await setup();
+    const sendFailing = makeFunctionReference<"mutation", { projectId: Id<"projects">; event: ProjectEvent; table: string; nth: number }>("fixtures/writes.fixture:sendFailing");
+    // The charge (projects' first write) and the version are written, then the project's state fails (its second).
+    expect(await errorOf(t.t.mutation(sendFailing, { projectId: t.projectId, event: BUILD, table: "projects", nth: 2 }))).toContain("The projects write failed.");
+    expect(await t.versions()).toEqual([]);
+    expect(await t.credits()).toBe(START);
+    expect(await t.row()).toMatchObject({ state: { kind: "noApp" }, nextNumber: 1 });
+    expect(await t.base.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
   });
 });
 
 describe("who may send what", () => {
-  test("another kid can't touch Mia's project: refused with the role's reason before any guard, and inspect offers nothing", async () => {
+  test("another kid can't touch Mia's project: refused with the role's reason before any guard, and inspect tells them nothing", async () => {
     const t = await setup();
-    const sam = await t.base.run((ctx) => ctx.db.insert("accounts", { name: "Sam", credits: 100 }));
-    const asSam = t.base.withIdentity({ subject: sam });
+    await t.base.run((ctx) => ctx.db.insert("accounts", { subject: "sam", name: "Sam", credits: 100 }));
+    const asSam = t.base.withIdentity({ subject: "sam" });
     expect(await asSam.mutation(api.projects.send, { projectId: t.projectId, event: BUILD })).toEqual({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the kid who owns this project can do that."],
     });
     expect(await t.credits()).toBe(START);
-    expect(await asSam.run((ctx) => project.inspect(ctx, t.projectId))).toMatchObject({ kind: "noApp", events: [] });
-    // Nor create one in her account.
-    expect(await asSam.mutation(api.projects.createProject, { accountId: t.accountId, name: "Sneaky" })).toMatchObject({ status: "rejected", code: "not_allowed" });
+    expect(await asSam.query(api.projects.nextSteps, { projectId: t.projectId })).toBeNull();
+    // A project is made in the caller's own account, which a caller needs (Muse's repro: v5 took the account from the client).
+    expect(await errorOf(t.base.withIdentity({ subject: "kim" }).mutation(api.projects.createProject, { name: "Sneaky" }))).toMatchObject({ code: "NOT_SIGNED_IN" });
+    expect(await asSam.mutation(api.projects.createProject, { name: "Sam's own" })).toMatchObject({ status: "done", to: "noApp" });
     // Mia sees her events. CREATE only makes a project, so an existing one doesn't list it.
     expect((await t.inspect())!.events.map((step) => [step.event, step.allowed])).toEqual([
       ["BUILD", true],
@@ -487,18 +460,23 @@ describe("who may send what", () => {
     ]);
   });
 
-  test("a role's check is for events: reads check ownership themselves, so another kid reads nothing", async () => {
+  test("reads check ownership: another kid reads nothing, and history is the project's facts, not the library's rows", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
-    const asSam = t.base.withIdentity({ subject: await t.base.run((ctx) => ctx.db.insert("accounts", { name: "Sam", credits: 0 })) });
+    await t.base.run((ctx) => ctx.db.insert("accounts", { subject: "sam", name: "Sam", credits: 0 }));
+    const asSam = t.base.withIdentity({ subject: "sam" });
+    const page = { paginationOpts: { numItems: 10, cursor: null } };
     expect(await asSam.query(api.projects.get, { projectId: t.projectId })).toBeNull();
     expect(await asSam.query(api.projects.nextSteps, { projectId: t.projectId })).toBeNull();
-    expect(await asSam.query(api.projects.versionSteps, { versionId: v1 })).toBeNull();
-    expect((await asSam.query(api.projects.history, { projectId: t.projectId, paginationOpts: { numItems: 10, cursor: null } })).page).toEqual([]);
+    expect((await asSam.query(api.projects.history, { projectId: t.projectId, ...page })).page).toEqual([]);
     // Mia reads all of it.
     expect((await t.t.query(api.projects.get, { projectId: t.projectId }))!.versions).toHaveLength(1);
-    expect((await t.t.query(api.projects.history, { projectId: t.projectId, paginationOpts: { numItems: 10, cursor: null } })).page).toHaveLength(2);
+    expect((await t.t.query(api.projects.history, { projectId: t.projectId, ...page })).page).toEqual([
+      { kind: "step", event: "BUILD", from: "noApp", to: "building", by: "owner", at: expect.any(Number) },
+      { kind: "step", event: "CREATE", from: "start", to: "noApp", by: "owner", at: expect.any(Number) },
+    ]);
+    void v1;
   });
 
   test("callers can't send what only a machine, a timer or the server can", async () => {
@@ -518,25 +496,16 @@ describe("who may send what", () => {
     expect((await t.state()).kind).toBe("building");
   });
 
-  test("a malformed ID, another table's ID and a malformed payload are refused cleanly", async () => {
+  test("a malformed ID, another table's ID and a malformed payload are refused cleanly, and say nothing about other rows", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
     const sendAs = (id: string, event: object) => errorOf(t.t.run((ctx) => project.send(ctx, id as Id<"projects">, event as ProjectEvent)));
     expect(await sendAs("nonsense", BUILD)).toMatchObject({ code: "NOT_FOUND" });
-    expect(await sendAs(v1, BUILD)).toMatchObject({ code: "NOT_FOUND", message: `No projects row ${v1}.` });
+    expect(await sendAs(v1, BUILD)).toEqual({ code: "NOT_FOUND", message: "No projects row with that ID." });
     expect(await sendAs(t.projectId, { type: "EDIT" })).toMatchObject({ code: "INVALID_EVENT" });
     expect(await sendAs(t.projectId, { type: "EDIT", prompt: 5 })).toMatchObject({ code: "INVALID_EVENT" });
     expect(await sendAs(t.projectId, { type: "DELETE", extra: true })).toMatchObject({ code: "INVALID_EVENT" });
-    // A link's payload is checked too, and a wrong one rolls the whole step
-    // back, though the link ignores refusals: a bad payload isn't a refusal.
-    const cancel = project.implementation.links["version.CANCEL"] as { payload?: () => object };
-    cancel.payload = () => ({ reason: "bogus" });
-    try {
-      expect(await errorOf(t.send(DELETE))).toMatchObject({ code: "INVALID_EVENT" });
-    } finally {
-      delete cancel.payload;
-    }
     expect((await t.state()).kind).toBe("building");
     // And inspect checks what it's given as send does (Astra's repro: v4 said EDIT with a numeric prompt was allowed).
     expect(await errorOf(t.t.run((ctx) => project.inspect(ctx, t.projectId, [{ type: "EDIT", prompt: 123 } as never])))).toMatchObject({ code: "INVALID_EVENT" });
@@ -563,7 +532,7 @@ describe("who may send what", () => {
   });
 });
 
-describe("transactions, links and guards", () => {
+describe("transactions, links and the boundary", () => {
   test("the declared links line up across the two machines, and the catalog says everything that's wrong at once", () => {
     expect(machines.manifests.map((machine) => machine.name)).toEqual(["project", "version"]);
     let problems = "";
@@ -583,81 +552,7 @@ describe("transactions, links and guards", () => {
     );
   });
 
-  test("#753: a crash halfway through a step rolls back everything, in both machines", async () => {
-    const t = await setup();
-    await t.sendAll(BUILD);
-    const before = { row: await t.row(), versions: await t.versions() };
-    // The project's half of a build succeeding runs, then the server "crashes".
-    const useBuild = project.implementation.effects.useBuild;
-    vi.spyOn(project.implementation.effects, "useBuild").mockImplementationOnce(async (ctx, args) => {
-      await useBuild(ctx, args);
-      throw new Error("crashed halfway");
-    });
-    expect(await errorOf(t.report(SUCCEEDED))).toContain("crashed halfway");
-    // The version's own step, which committed nothing on its own, rolled back too.
-    expect(await t.row()).toEqual(before.row);
-    expect(await t.versions()).toEqual(before.versions);
-    await t.succeed();
-    expect((await t.state()).kind).toBe("ready");
-  });
-
-  test("#753: a crash after the version is created leaves no version, no charge and no timer", async () => {
-    const t = await setup();
-    const startBuild = project.implementation.effects.startBuild;
-    vi.spyOn(project.implementation.effects, "startBuild").mockImplementationOnce(async (ctx, args) => {
-      await startBuild(ctx, args);
-      throw new Error("crashed halfway");
-    });
-    expect(await errorOf(t.send(BUILD))).toContain("crashed halfway");
-    expect(await t.versions()).toEqual([]);
-    expect(await t.credits()).toBe(START);
-    expect(await t.row()).toMatchObject({ state: { kind: "noApp" }, nextNumber: 1 });
-    expect(await t.base.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
-  });
-
-  test("an effect can only create what its transition declares, and can't send to a machine itself", async () => {
-    const t = await setup();
-    await t.sendAll(BUILD);
-    await t.succeed();
-    await t.sendAll(edit());
-    await t.succeed();
-    const effects = project.implementation.effects;
-    // PROMOTE declares no `creates`.
-    const fields = { projectId: t.projectId, number: 9, purpose: "edit", request: "sneaky", cost: 0 };
-    vi.spyOn(effects, "useEarlierVersion").mockImplementationOnce(async (_ctx, { state, create }) => {
-      await (create as unknown as (...args: unknown[]) => Promise<string>)(version, fields, BUILD);
-      return state;
-    });
-    expect(await errorOf(t.send(PROMOTE))).toMatchObject({ code: "UNDECLARED_CREATE" });
-    // EDIT declares a version born by BUILD, and only by BUILD.
-    vi.spyOn(effects, "startEdit").mockImplementationOnce(async (_ctx, { state, create }) => {
-      await (create as unknown as (...args: unknown[]) => Promise<string>)(version, fields, { type: "CANCEL" });
-      return { kind: "editing", current: state.current, building: state.current };
-    });
-    expect(await errorOf(t.send(edit()))).toMatchObject({ code: "UNDECLARED_CREATE" });
-    // Nor does it send from its effect: links are the transition's `sends`.
-    const [v1] = await t.versions();
-    vi.spyOn(effects, "useEarlierVersion").mockImplementationOnce(async (ctx, { state }) => {
-      await (version.send as (...args: unknown[]) => Promise<unknown>)(ctx, v1._id, FALLBACK);
-      return state;
-    });
-    expect(await errorOf(t.send(PROMOTE))).toMatchObject({ code: "CONCURRENT_SEND" });
-    // BUILD declares `creates: "version"`: an effect that doesn't create one is refused too.
-    vi.spyOn(effects, "startEdit").mockImplementationOnce(async (_ctx, { state }) => ({ kind: "editing", current: state.current, building: state.current }));
-    expect(await errorOf(t.send(edit()))).toMatchObject({ code: "UNDECLARED_CREATE" });
-    expect(await t.versions()).toHaveLength(2);
-  });
-
-  test("a guard can't write: its db has no write methods", async () => {
-    const t = await setup();
-    vi.spyOn(project.implementation.guards, "canAffordBuild").mockImplementationOnce(async (ctx) => {
-      await (ctx.db as unknown as { insert: (table: string, value: object) => Promise<unknown> }).insert("accounts", { name: "sneaky", credits: 0 });
-      return true;
-    });
-    expect(await errorOf(t.send(BUILD))).toMatch(/insert is not a function/);
-  });
-
-  test("a retried pipeline report runs once: duplicates stop at the boundary, by the pipeline's own ID", async () => {
+  test("a retried pipeline report runs once, by its version and its ID; a refused one isn't kept, so its retry runs (Muse's repro)", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
@@ -665,17 +560,16 @@ describe("transactions, links and guards", () => {
     expect(await t.report(FALLBACK, v1, "report-1")).toEqual({ status: "duplicate" });
     // Without the boundary, a second TRY_FALLBACK would have skipped a model.
     expect((await t.versions())[0].state).toEqual({ kind: "building", model: "fallback" });
-  });
-
-  test("expectedState refuses a stale click", async () => {
-    const t = await setup();
-    await t.sendAll(BUILD);
-    const seen = await t.state();
+    // v5 kept the ID before the step and for every version: a refused report
+    // used it up, and another version's report with that ID was dropped.
+    expect((await t.report(FALLBACK, v1, "report-2")).status).toBe("done");
+    expect((await t.report(FALLBACK, v1, "report-3")).status).toBe("rejected");
     await t.succeed();
-    // The page still shows "Building", but the build has finished: deleting now isn't what the kid saw.
-    expect(await t.t.mutation(api.projects.send, { projectId: t.projectId, event: DELETE, expectedState: seen })).toEqual({ status: "stale" });
-    expect((await t.state()).kind).toBe("ready");
-    expect((await t.t.mutation(api.projects.send, { projectId: t.projectId, event: edit(), expectedState: await t.state() })).status).toBe("done");
+    await t.sendAll(edit());
+    const v2 = await t.building();
+    expect((await t.report(FALLBACK, v2, "report-1")).status).toBe("done");
+    expect((await t.report(failed(), v1, "report-3")).status).toBe("rejected");
+    expect(await t.report(failed(), v2, "report-3")).toMatchObject({ status: "done", to: "failed" });
   });
 
   test("history keeps every step, the ones its versions sent too, and who sent each", async () => {
@@ -692,16 +586,36 @@ describe("transactions, links and guards", () => {
     ]);
   });
 
-  test("the seed imports Mia's projects by the server's start event, and history says the server did", async () => {
+  test("the seed imports Mia's projects by the server's start event, history says the server did, and reset clears it all", async () => {
     const t = initConvexTest();
     const seeded = (await t.mutation(internal.seed.seed, {}))!;
-    const quiz = seeded.projects["Maths quiz"] as Id<"projects">;
+    const quiz = seeded.projects["Maths quiz"];
     expect(await t.run(async (ctx) => (await ctx.db.get("projects", quiz))!.state)).toEqual({ kind: "noApp" });
     expect(
       await t.run((ctx) => ctx.db.query("machineHistory").withIndex("by_subject", (q) => q.eq("machine", "project").eq("subject", quiz)).collect()),
     ).toMatchObject([{ kind: "step", event: "IMPORT", from: "start", to: "noApp", by: "server" }]);
     // Building it is Mia's to do, with her identity.
-    expect(await t.withIdentity({ subject: seeded.accountId }).mutation(api.projects.send, { projectId: quiz, event: BUILD })).toMatchObject({ status: "done" });
+    expect(await t.withIdentity(MIA).mutation(api.projects.send, { projectId: quiz, event: BUILD })).toMatchObject({ status: "done" });
     expect(await t.mutation(internal.seed.seed, {})).toBeNull();
+    // Reset purges every row through its machines, so the build's timer goes with it.
+    await t.mutation(internal.seed.reset, {});
+    expect(await t.run(async (ctx) => [await ctx.db.query("projects").collect(), await ctx.db.query("versions").collect(), await ctx.db.query("machineTimers").collect()])).toEqual([[], [], []]);
+    expect(await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).map((job) => job.state.kind))).toEqual(["canceled"]);
+  });
+
+  test("the endpoints around the machines: credits only go up, and a missing project reads as nothing (Muse)", async () => {
+    const t = await setup();
+    await t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits: 5 });
+    expect(await t.credits()).toBe(START + 5);
+    for (const credits of [0, -5, NaN]) expect(await errorOf(t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits }))).toMatchObject({ code: "INVALID_CREDITS" });
+    const gone = await t.base.run(async (ctx) => {
+      const id = await ctx.db.insert("accounts", { subject: "gone", name: "Gone", credits: 0 });
+      await ctx.db.delete("accounts", id);
+      return id;
+    });
+    expect(await errorOf(t.base.mutation(internal.projects.addCredits, { accountId: gone, credits: 5 }))).toMatchObject({ code: "NOT_FOUND" });
+    await t.base.run((ctx) => project.purge(internalCtx(ctx), t.projectId, { force: true }));
+    expect(await t.t.query(api.projects.get, { projectId: t.projectId })).toBeNull();
+    expect(await t.inspect()).toBeNull();
   });
 });

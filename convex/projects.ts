@@ -1,81 +1,90 @@
-import { paginationOptsValidator } from "convex/server";
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
-import { project } from "./project";
-import { projectState } from "./states";
+import { accountOf, project } from "./project";
+import schema from "./schema";
 import { version } from "./version";
 
-// Let's Build It's functions. Who's asking is the identity's subject, an
-// account's ID: the project machine's `owner` role checks it against the
-// project's account before any guard runs. That check is for events. Reads
-// are the app's to authorise, so every query here checks ownership itself.
+// Let's Build It's functions. Who's asking is the identity's account: the
+// project machine's `owner` role checks it against the project's before any
+// guard runs, and `inspect` answers only a caller with a role. Other reads
+// are the app's to authorise, so each query here checks ownership itself.
 
-// A project is born by its CREATE event, after the owner check.
+// A project is born by its CREATE event, in the caller's own account.
 export const createProject = mutation({
-  args: { accountId: v.id("accounts"), name: v.string() },
-  handler: async (ctx, { accountId, name }) => await project.create(ctx, { accountId, name, nextNumber: 1 }, { type: "CREATE" }),
+  args: { name: v.string() },
+  returns: project.results.create,
+  handler: async (ctx, { name }) => {
+    const account = await accountOf(ctx);
+    if (!account) throw new ConvexError({ code: "NOT_SIGNED_IN", message: "Sign in to make a project." });
+    return await project.create(ctx, { accountId: account._id, name, nextNumber: 1 }, { type: "CREATE" });
+  },
 });
 
 // Every event the kid can send to a project: the owner role's events that a
-// project takes (not CREATE, which only makes one). `expectedState` is the
-// state the page last showed.
+// project takes (not CREATE, which only makes one).
 export const send = mutation({
-  args: { projectId: v.id("projects"), event: project.events.owner, expectedState: v.optional(projectState) },
-  handler: async (ctx, { projectId, event, expectedState }) => await project.send(ctx, projectId, event, { expectedState }),
+  args: { projectId: v.id("projects"), event: project.events.owner },
+  returns: project.results.send,
+  handler: async (ctx, { projectId, event }) => await project.send(ctx, projectId, event),
 });
 
 // The generation pipeline reporting on one version's build, from its action.
 // Its events are server events, so this is internal: its ctx carries the
 // brand they need. Each report carries the pipeline's own ID: a retried call
 // (the action timed out, but the mutation had committed) is dropped here,
-// before the machine sees it twice.
+// before the machine sees it twice. Only a report the version took is kept,
+// so a refused one runs again if the pipeline retries it.
 export const report = internalMutation({
   args: { versionId: v.id("versions"), event: version.events.server, reportId: v.string() },
+  returns: v.union(version.results.send, v.object({ status: v.literal("duplicate") })),
   handler: async (ctx, { versionId, event, reportId }) => {
-    if (await ctx.db.query("reports").withIndex("by_reportId", (q) => q.eq("reportId", reportId)).unique()) return { status: "duplicate" as const };
-    await ctx.db.insert("reports", { reportId });
-    return await version.send(ctx, versionId, event);
+    const seen = await ctx.db
+      .query("reports")
+      .withIndex("by_version", (q) => q.eq("versionId", versionId).eq("reportId", reportId))
+      .unique();
+    if (seen) return { status: "duplicate" as const };
+    const result = await version.send(ctx, versionId, event);
+    if (result.status === "done") await ctx.db.insert("reports", { versionId, reportId });
+    return result;
   },
 });
 
-// The project, if the caller owns it.
-async function owned(ctx: QueryCtx, projectId: Id<"projects">) {
-  const row = await ctx.db.get("projects", projectId);
-  return row && (await ctx.auth.getUserIdentity())?.subject === row.accountId ? row : null;
-}
-
-// What the kid can do next, and why not. Reactive: it re-runs when the
-// project, the account's credits or the versions its guards read change.
+// What the kid can do next, and why not, or null if it isn't their project.
+// Reactive: it re-runs when the project, the account's credits or the
+// versions its guards read change.
 export const nextSteps = query({
   args: { projectId: v.id("projects") },
-  handler: async (ctx, { projectId }) => ((await owned(ctx, projectId)) ? await project.inspect(ctx, projectId) : null),
-});
-
-// A version's pending timer, and whether its delivery failed.
-export const versionSteps = query({
-  args: { versionId: v.id("versions") },
-  handler: async (ctx, { versionId }) => {
-    const row = await ctx.db.get("versions", versionId);
-    return row && (await owned(ctx, row.projectId)) ? await version.inspect(ctx, versionId) : null;
-  },
+  returns: project.results.inspect,
+  handler: async (ctx, { projectId }) => await project.inspect(ctx, projectId),
 });
 
 // Topping up is an ordinary app write, not a step in any machine: a payment
 // provider's webhook would call it.
 export const addCredits = internalMutation({
   args: { accountId: v.id("accounts"), credits: v.number() },
+  returns: v.null(),
   handler: async (ctx, { accountId, credits }) => {
+    if (!(credits > 0)) throw new ConvexError({ code: "INVALID_CREDITS", message: "Add a number of credits above 0." });
     const account = await ctx.db.get("accounts", accountId);
     if (!account) throw new ConvexError({ code: "NOT_FOUND", message: "No such account." });
     await ctx.db.patch("accounts", accountId, { credits: account.credits + credits });
+    return null;
   },
 });
+
+// The project, if the caller owns it.
+async function owned(ctx: QueryCtx, projectId: Id<"projects">) {
+  const row = await ctx.db.get("projects", projectId);
+  return row && row.accountId === (await accountOf(ctx))?._id ? row : null;
+}
 
 // One project with its account and versions, newest version first.
 export const get = query({
   args: { projectId: v.id("projects") },
+  returns: v.union(v.null(), v.object({ project: schema.doc("projects"), account: v.union(schema.doc("accounts"), v.null()), versions: v.array(schema.doc("versions")) })),
   handler: async (ctx, { projectId }) => {
     const row = await owned(ctx, projectId);
     if (!row) return null;
@@ -91,15 +100,26 @@ export const get = query({
   },
 });
 
-// The project's steps, newest first, from the library's history table.
+// The project's history, newest first: what happened and who did it, not
+// the library's rows.
+const fact = v.object({
+  kind: v.union(v.literal("step"), v.literal("refused"), v.literal("ignored"), v.literal("purged")),
+  event: v.string(),
+  from: v.string(),
+  to: v.string(),
+  by: v.string(),
+  at: v.number(),
+});
 export const history = query({
   args: { projectId: v.id("projects"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(fact),
   handler: async (ctx, { projectId, paginationOpts }) => {
     if (!(await owned(ctx, projectId))) return { page: [], isDone: true, continueCursor: "" };
-    return await ctx.db
+    const result = await ctx.db
       .query("machineHistory")
       .withIndex("by_subject", (q) => q.eq("machine", project.name).eq("subject", projectId))
       .order("desc")
       .paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ kind, event, from, to, by, _creationTime }) => ({ kind, event, from, to, by, at: _creationTime })) };
   },
 });

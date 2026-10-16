@@ -1,3 +1,4 @@
+import type { Auth } from "convex/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { DatabaseReader } from "./_generated/server";
@@ -30,17 +31,6 @@ export const project = defineMachine(
       // Only a version's links send these. `from` says which version.
       version: { BUILD_SUCCEEDED: {}, BUILD_FAILED: {} },
     },
-    labels: {
-      CREATE: "Create",
-      IMPORT: "Import",
-      BUILD: "Build it",
-      EDIT: "Edit it",
-      RETRY: "Retry",
-      PROMOTE: "Use the previous version",
-      DELETE: "Delete",
-      BUILD_SUCCEEDED: "Build succeeds",
-      BUILD_FAILED: "Build fails",
-    },
     // Each guard's "why not".
     guards: {
       canAffordBuild: `A build costs ${BUILD_COST} credits, and there aren't enough. Add some credits first.`,
@@ -51,14 +41,12 @@ export const project = defineMachine(
     states: {
       start: { on: { CREATE: { to: "noApp" }, IMPORT: { to: "noApp" } } },
       noApp: {
-        label: "Not built yet",
         on: {
           BUILD: { to: "building", guard: "canAffordBuild", effect: "startBuild", creates: { machine: "version", event: "BUILD" } },
           DELETE: { to: "deleted", effect: "markDeleted" },
         },
       },
       building: {
-        label: "Building",
         on: {
           BUILD_SUCCEEDED: { to: "ready", guard: "isItsBuild", effect: "useBuild" },
           BUILD_FAILED: { to: "failed", guard: "isItsBuild", effect: "keepFailedBuild" },
@@ -67,14 +55,12 @@ export const project = defineMachine(
         },
       },
       failed: {
-        label: "Failed",
         on: {
           RETRY: { to: "building", guard: "canAffordBuild", effect: "startBuild", creates: { machine: "version", event: "BUILD" } },
           DELETE: { to: "deleted", effect: "markDeleted" },
         },
       },
       ready: {
-        label: "Ready",
         on: {
           EDIT: { to: "editing", guard: "canAffordEdit", effect: "startEdit", creates: { machine: "version", event: "BUILD" } },
           // No `to`: stays ready, with another version current.
@@ -83,7 +69,6 @@ export const project = defineMachine(
         },
       },
       editing: {
-        label: "Editing",
         on: {
           BUILD_SUCCEEDED: { to: "ready", guard: "isItsBuild", effect: "useBuild" },
           BUILD_FAILED: { to: "ready", guard: "isItsBuild", effect: "keepCurrent" },
@@ -91,12 +76,12 @@ export const project = defineMachine(
           DELETE: { to: "deleted", effect: "markDeleted", sends: [{ machine: "version", event: "CANCEL", onRefused: "ignore" }] },
         },
       },
-      deleted: { label: "Deleted" },
+      deleted: {},
     },
   },
   {
     callers: {
-      owner: async (ctx, { row }) => (await ctx.auth.getUserIdentity())?.subject === row.accountId,
+      owner: async (ctx, { row }) => (await accountOf(ctx))?._id === row.accountId,
     },
     // Read-only, and each reads only what it needs.
     guards: {
@@ -130,10 +115,16 @@ export const project = defineMachine(
     },
     // Deleting mid-build cancels the version it was building.
     links: {
-      "version.CANCEL": { targets: ({ state }) => state.building },
+      "version.CANCEL": ({ state }) => state.building,
     },
   },
 );
+
+/** The signed-in kid's account: the one whose `subject` is their identity's. */
+export async function accountOf(ctx: { db: DatabaseReader; auth: Auth }) {
+  const identity = await ctx.auth.getUserIdentity();
+  return identity && (await ctx.db.query("accounts").withIndex("by_subject", (q) => q.eq("subject", identity.subject)).unique());
+}
 
 async function creditsOf(db: DatabaseReader, accountId: Id<"accounts">) {
   return (await db.get("accounts", accountId))?.credits ?? 0;
@@ -154,7 +145,9 @@ async function earlierReadyVersion(db: DatabaseReader, projectId: Id<"projects">
 // effect creates it, and the version machine arms its own timeout.
 async function charge(ctx: MutationCtx, row: Doc<"projects">, purpose: "create" | "edit", request: string) {
   const cost = purpose === "create" ? BUILD_COST : EDIT_COST;
-  const account = (await ctx.db.get("accounts", row.accountId))!;
+  const account = await ctx.db.get("accounts", row.accountId);
+  // canAffordBuild or canAffordEdit read it a moment ago, in this transaction.
+  if (!account) throw new Error(`${row.name}'s account is gone.`);
   await ctx.db.patch("accounts", account._id, { credits: account.credits - cost });
   await ctx.db.patch("projects", row._id, { nextNumber: row.nextNumber + 1 });
   return { projectId: row._id, number: row.nextNumber, purpose, request, cost };

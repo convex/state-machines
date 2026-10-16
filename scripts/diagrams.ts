@@ -1,7 +1,8 @@
 // Writes docs/diagrams.md: a Mermaid stateDiagram-v2 per machine, and an
-// overview of all of them with the links between them. Everything comes from the
-// catalog's manifests (convex/machines.ts), which are read off each machine's
-// rules and the schema. Loading the catalog runs its checks, links included.
+// overview of all of them with the links between them. Everything comes from
+// the catalog's manifests (convex/machines.ts): the frozen rules each machine
+// runs, read off its definition and the schema. Loading the catalog runs its
+// checks, links included.
 //
 //   npx tsx scripts/diagrams.ts           rewrite docs/diagrams.md
 //   npx tsx scripts/diagrams.ts --check   fail if it's out of date
@@ -19,14 +20,14 @@ const markdown = [
   "",
   "## Every machine, and the links between them",
   "",
-  "Each box is a machine, on its table's state field. A solid arrow is a `creates`: a step of one machine creates a row of the other, born by the start event on the arrow. A dotted arrow is a `sends`: once a step is saved, the library tells the other machine, in the same transaction, and the arrow says what a refusal does (`ignore` records it, `rollback` undoes the whole mutation). Each machine's own diagram below shows which transitions send and create.",
+  "An overview. Each box is a machine, on its table's state field. A solid arrow is a `creates`: a step of one machine creates one or more rows of the other, each born by the start event on the arrow. A dotted arrow is a `sends`: once a step is saved, the library tells the other machine, and the arrow says what happens when the receiver refuses or fails. `ignore` steps the receiver in its own sub-transaction, so the sender's step stands whatever it does, and history records why. `rollback` steps it in the sender's transaction, so both steps happen or neither does. Each machine's own diagram below shows which transitions send and create.",
   "",
   fence(linkedDiagram(machines)),
   "",
   ...machines.flatMap((machine) => [
     `## \`${machine.name}\`, on \`${machine.table}.${machine.field}\``,
     "",
-    "Under each state are its own data fields. `[*] -->` is how a row is born. Each event says who sends it: a role (`(owner)`), `(server)` for internal code, `from <machine>` for a link, or when its timer fires. A list is tried in order: `[1. guard]`, then the next, and `[else]` last.",
+    "Beside each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.",
     "",
     fence(stateDiagram(machine)),
     "",

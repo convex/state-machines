@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import type { MutationCtx } from "./functions";
-import { BUILD_TIMEOUT_MS, MODELS } from "./lib/letsBuildIt";
+import { BUILD_TIMEOUT_MS, MODELS, type Model } from "./lib/letsBuildIt";
 import { defineMachine } from "./lib/machine";
 import schema from "./schema";
 
@@ -12,8 +12,9 @@ import schema from "./schema";
 // from the project, so it tells it nothing back.
 //
 // A version ending is its own fact: the refund has happened. So its links
-// ignore a refusal (a project that's moved on, or a stray version its project
-// isn't building) and record it, rather than undo the ending.
+// ignore whatever the project does with the news (it refuses a stray
+// version, or it has moved on) and history records it, rather than undo the
+// ending.
 //
 // The states and their data are `versions.state` (convex/states.ts). These
 // are the rules, then the code behind each name in them.
@@ -30,12 +31,10 @@ export const version = defineMachine(
       // Its project: BUILD starts it, CANCEL is a delete mid-build.
       project: { BUILD: {}, CANCEL: {} },
     },
-    labels: { BUILD: "Build", SUCCEEDED: "Build succeeds", FAILED: "Build fails", TIMED_OUT: "Times out", TRY_FALLBACK: "Try another model", CANCEL: "Cancel" },
     guards: { hasFallbackModel: "There's no other model left to try." },
     states: {
       start: { on: { BUILD: { to: "building", effect: "firstModel" } } },
       building: {
-        label: "Building",
         timers: { TIMED_OUT: { after: BUILD_TIMEOUT_MS } },
         on: {
           SUCCEEDED: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED", onRefused: "ignore" }] },
@@ -47,10 +46,10 @@ export const version = defineMachine(
           CANCEL: { to: "cancelled", effect: "refundCancel" },
         },
       },
-      ready: { label: "Ready" },
-      failed: { label: "Failed" },
-      timedOut: { label: "Timed out" },
-      cancelled: { label: "Cancelled" },
+      ready: {},
+      failed: {},
+      timedOut: {},
+      cancelled: {},
     },
   },
   {
@@ -60,7 +59,8 @@ export const version = defineMachine(
     // Each returns the whole state it enters.
     effects: {
       firstModel: async () => ({ kind: "building", model: MODELS[0] }),
-      tryNextModel: async (_ctx, { state }) => ({ ...state, model: nextModel(state.model)! }),
+      // hasFallbackModel passed, so there is a next one.
+      tryNextModel: async (_ctx, { state }) => ({ ...state, model: nextModel(state.model) ?? state.model }),
       finish: async (_ctx, { state }) => ({ kind: "ready", model: state.model, builtAt: Date.now() }),
       refundFailure: async (ctx, { row, state, event }) => ({ kind: "failed", model: state.model, error: event.error, refunded: await refund(ctx, row) }),
       refundTimeout: async (ctx, { row, state }) => ({ kind: "timedOut", model: state.model, refunded: await refund(ctx, row) }),
@@ -68,21 +68,23 @@ export const version = defineMachine(
     },
     // A build that ends tells its project. The project knows it by `from`.
     links: {
-      "project.BUILD_SUCCEEDED": { targets: ({ row }) => row.projectId },
-      "project.BUILD_FAILED": { targets: ({ row }) => row.projectId },
+      "project.BUILD_SUCCEEDED": ({ row }) => row.projectId,
+      "project.BUILD_FAILED": ({ row }) => row.projectId,
     },
   },
 );
 
-function nextModel(model: string) {
-  return MODELS[MODELS.indexOf(model as (typeof MODELS)[number]) + 1];
+function nextModel(model: Model): Model | undefined {
+  return MODELS[MODELS.indexOf(model) + 1];
 }
 
 // Credits are app data: the account gets the build's cost back, in the same
-// step that ends the build, so it happens exactly once (LBI #754).
+// step that ends the build, so it happens exactly once (LBI #754). A project
+// or account an operator purged gets nothing, and the state says so.
 async function refund(ctx: MutationCtx, row: Doc<"versions">) {
-  const owner = (await ctx.db.get("projects", row.projectId))!;
-  const account = (await ctx.db.get("accounts", owner.accountId))!;
+  const project = await ctx.db.get("projects", row.projectId);
+  const account = project && (await ctx.db.get("accounts", project.accountId));
+  if (!account) return 0;
   await ctx.db.patch("accounts", account._id, { credits: account.credits + row.cost });
   return row.cost;
 }

@@ -9,7 +9,9 @@ export const EDIT_COST = 5;
 export const BUILD_TIMEOUT_MS = 20_000;
 
 // The models a build tries, in order. TRY_FALLBACK moves to the next one.
+// The one list: states.ts makes the validator from it, so the type follows.
 export const MODELS = ["primary", "fallback", "last-resort"] as const;
+export type Model = (typeof MODELS)[number];
 
 // What the kid asks for in each edit, so the versions list reads like a real
 // project. Version 2 is the first edit.

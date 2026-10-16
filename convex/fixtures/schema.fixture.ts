@@ -5,9 +5,14 @@ import { machineTables } from "../lib/machine";
 // Test-only tables for the library's own tests (machine.test.ts). Two dots
 // in the name, so none of this deploys.
 
-// Two machines on one row: one `<name>State` field each.
+// Two machines on one row: one `<name>State` field each. Power tells color
+// twice in one step, so the second link sees what the first did.
 export const powerState = v.union(v.object({ kind: v.literal("off") }), v.object({ kind: v.literal("on"), since: v.number() }));
-export const colorState = v.union(v.object({ kind: v.literal("white") }), v.object({ kind: v.literal("colored"), hue: v.number() }));
+export const colorState = v.union(
+  v.object({ kind: v.literal("white") }),
+  v.object({ kind: v.literal("warm") }),
+  v.object({ kind: v.literal("colored"), hue: v.number() }),
+);
 
 // A job: a guarded start, due times in the data, two timers in one state,
 // and a timer that chooses through guards.
@@ -30,15 +35,18 @@ export const guestState = v.union(
   v.object({ kind: v.literal("sentHome") }),
 );
 
-// A ping that tells itself again: link cycles, depth and the budget.
+// A ping that tells itself again: rollback cycles, depth and the budget.
 export const pingState = v.union(v.object({ kind: v.literal("counting"), hits: v.number(), stopAt: v.number() }));
 
-// A poll that ticks while it's watching: a periodic timer, re-entry, and a
-// timer its guard refuses.
+// A poll that ticks while it's watching: a periodic timer, and a timer its guard refuses.
 export const pollState = v.union(v.object({ kind: v.literal("watching"), ticks: v.number(), stopAt: v.number() }), v.object({ kind: v.literal("stopped") }));
 
-// Bytes, a bigint and a float, for expectedState's comparison.
-export const vaultState = v.union(v.object({ kind: v.literal("locked"), key: v.bytes(), version: v.int64(), weight: v.number() }));
+// A kit and its parts: an effect that creates as many rows as it likes.
+export const kitState = v.union(v.object({ kind: v.literal("open") }), v.object({ kind: v.literal("built"), parts: v.number() }));
+export const partState = v.union(v.object({ kind: v.literal("made") }));
+
+// A machine whose code each test supplies (machines.fixture.ts's `probe`).
+export const testerState = v.union(v.object({ kind: v.literal("idle"), n: v.number(), dueAt: v.number() }), v.object({ kind: v.literal("done"), n: v.number() }));
 
 export default defineSchema({
   ...machineTables,
@@ -48,5 +56,9 @@ export default defineSchema({
   guests: defineTable({ roomId: v.id("rooms"), name: v.string(), state: guestState }).index("by_room", ["roomId"]),
   pings: defineTable({ state: pingState }),
   polls: defineTable({ state: pollState }),
-  vaults: defineTable({ state: vaultState }),
+  kits: defineTable({ name: v.string(), state: kitState }),
+  parts: defineTable({ kitId: v.id("kits"), flaky: v.boolean(), state: partState }),
+  // What effects write besides a state: a part's charge, a tester's note.
+  ledger: defineTable({ note: v.string() }),
+  testers: defineTable({ name: v.string(), state: testerState }),
 });

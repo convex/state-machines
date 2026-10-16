@@ -10,10 +10,12 @@ import { projectState, versionState } from "./states";
 export default defineSchema({
   ...machineTables,
 
+  // A kid's account, found by their identity's `subject`.
   accounts: defineTable({
+    subject: v.string(),
     name: v.string(),
     credits: v.number(),
-  }),
+  }).index("by_subject", ["subject"]),
 
   projects: defineTable({
     accountId: v.id("accounts"),
@@ -21,10 +23,7 @@ export default defineSchema({
     nextNumber: v.number(),
     // The project machine's state (project.ts).
     state: projectState,
-  })
-    .index("by_account", ["accountId"])
-    // "Every project that's building" is an ordinary index.
-    .index("by_state", ["state.kind"]),
+  }),
 
   versions: defineTable({
     projectId: v.id("projects"),
@@ -37,10 +36,9 @@ export default defineSchema({
   })
     .index("by_project", ["projectId", "number"])
     // A project's newest ready version before a number, without a scan (PROMOTE).
-    .index("by_project_state", ["projectId", "state.kind", "number"])
-    .index("by_state", ["state.kind"]),
+    .index("by_project_state", ["projectId", "state.kind", "number"]),
 
-  // The pipeline's reports, by the pipeline's own ID, so a retried report
-  // runs once (projects.report). Duplicates stop at the boundary.
-  reports: defineTable({ reportId: v.string() }).index("by_reportId", ["reportId"]),
+  // The pipeline's reports each version took, by the pipeline's own ID, so a
+  // retried report runs once (projects.report). Duplicates stop at the boundary.
+  reports: defineTable({ versionId: v.id("versions"), reportId: v.string() }).index("by_version", ["versionId", "reportId"]),
 });

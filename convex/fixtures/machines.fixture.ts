@@ -1,6 +1,7 @@
-import { internalMutationGeneric, makeFunctionReference } from "convex/server";
+import { customMutation } from "convex-helpers/server/customFunctions";
+import { internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { v, type ObjectType } from "convex/values";
-import { defineMachine, defineMachines, timerArgs } from "../lib/machine";
+import { defineMachine, defineMachines, deliveryArgs } from "../lib/machine";
 import schema from "./schema.fixture";
 
 // Machines on the fixture tables, for the library's tests. Two dots in the
@@ -17,11 +18,30 @@ export const power = defineMachine(
     events: { anyone: { INSTALL: {}, TURN_ON: {}, TURN_OFF: {} } },
     states: {
       start: { on: { INSTALL: { to: "off" } } },
-      off: { on: { TURN_ON: { to: "on", effect: "switchOn" } } },
+      // Two links to the row's other machine. Each finds its rows on the row as it is by then, so SHINE sees what WARM did.
+      off: {
+        on: {
+          TURN_ON: {
+            to: "on",
+            effect: "switchOn",
+            sends: [
+              { machine: "color", event: "WARM", onRefused: "ignore" },
+              { machine: "color", event: "SHINE", onRefused: "ignore" },
+            ],
+          },
+        },
+      },
       on: { on: { TURN_OFF: { to: "off" } } },
     },
   },
-  { callers: { anyone: () => true }, effects: { switchOn: async () => ({ kind: "on", since: Date.now() }) } },
+  {
+    callers: { anyone: () => true },
+    effects: { switchOn: async () => ({ kind: "on", since: Date.now() }) },
+    links: {
+      "color.WARM": ({ id, row }) => (row.colorState.kind === "white" ? id : []),
+      "color.SHINE": ({ id, row }) => (row.colorState.kind === "warm" ? id : []),
+    },
+  },
 );
 export const color = defineMachine(
   schema,
@@ -30,14 +50,18 @@ export const color = defineMachine(
     table: "lamps",
     field: "colorState",
     callers: { anyone: "Anyone can." },
-    events: { anyone: { INSTALL: {}, PAINT: { hue: v.number() }, RESET: {} } },
+    events: { anyone: { INSTALL: {}, PAINT: { hue: v.number() }, RESET: {} }, power: { WARM: {}, SHINE: {} } },
     states: {
       start: { on: { INSTALL: { to: "white" } } },
-      white: { on: { PAINT: { to: "colored", effect: "paint" } } },
+      white: { on: { PAINT: { to: "colored", effect: "paint" }, WARM: { to: "warm" } } },
+      warm: { on: { SHINE: { to: "colored", effect: "shine" }, RESET: { to: "white" } } },
       colored: { on: { PAINT: { effect: "paint" }, RESET: { to: "white" } } },
     },
   },
-  { callers: { anyone: () => true }, effects: { paint: async (_ctx, { event }) => ({ kind: "colored", hue: event.hue }) } },
+  {
+    callers: { anyone: () => true },
+    effects: { paint: async (_ctx, { event }) => ({ kind: "colored", hue: event.hue }), shine: async () => ({ kind: "colored", hue: 40 }) },
+  },
 );
 
 export const HEARTBEAT_MS = 10_000;
@@ -89,7 +113,7 @@ export const job = defineMachine(
       retriesLeft: (_ctx, { state }) => state.attempt < 3,
     },
     effects: {
-      wait: async (_ctx, { event }) => ({ kind: "waiting", attempt: 0, retryAt: event.retryAt! }),
+      wait: async (_ctx, { event }) => ({ kind: "waiting", attempt: 0, retryAt: event.retryAt ?? Date.now() }),
       start: async (_ctx, { state }) => ({
         kind: "running",
         attempt: (state.kind === "waiting" ? state.attempt : 0) + 1,
@@ -111,8 +135,7 @@ export const TICK_MS = 1_000;
 
 // A timer whose step stays put is periodic: TICK is armed again from now
 // each time. Its guard refuses once it's ticked enough, and the timer is
-// spent. RESTART re-enters `watching`, which restarts TICK. No history, so
-// only the refusal is recorded.
+// spent. No history, so only the refusal is recorded.
 export const poll = defineMachine(
   schema,
   {
@@ -120,18 +143,11 @@ export const poll = defineMachine(
     table: "polls",
     history: false,
     callers: { anyone: "Anyone can." },
-    events: { anyone: { WATCH: { stopAt: v.number() }, RESTART: {}, STOP: {} } },
+    events: { anyone: { WATCH: { stopAt: v.number() }, STOP: {} } },
     guards: { more: "It has ticked enough." },
     states: {
       start: { on: { WATCH: { to: "watching", effect: "watch" } } },
-      watching: {
-        timers: { TICK: { after: TICK_MS } },
-        on: {
-          TICK: { guard: "more", effect: "tick" },
-          RESTART: { to: "watching", effect: "restart" },
-          STOP: { to: "stopped" },
-        },
-      },
+      watching: { timers: { TICK: { after: TICK_MS } }, on: { TICK: { guard: "more", effect: "tick" }, STOP: { to: "stopped" } } },
       stopped: {},
     },
   },
@@ -141,7 +157,6 @@ export const poll = defineMachine(
     effects: {
       watch: async (_ctx, { event }) => ({ kind: "watching", ticks: 0, stopAt: event.stopAt }),
       tick: async (_ctx, { state }) => ({ ...state, ticks: state.ticks + 1 }),
-      restart: async (_ctx, { state }) => ({ ...state, ticks: 0 }),
     },
   },
 );
@@ -174,9 +189,7 @@ export const room = defineMachine(
       countOut: async (_ctx, { state, from }) => ({ ...state, inside: state.inside - 1, lastLeft: from.id }),
     },
     links: {
-      "guest.ROOM_CLOSED": {
-        targets: async ({ db, id }) => (await db.query("guests").withIndex("by_room", (q) => q.eq("roomId", id)).take(100)).map((item) => item._id),
-      },
+      "guest.ROOM_CLOSED": async ({ db, id }) => (await db.query("guests").withIndex("by_room", (q) => q.eq("roomId", id)).take(200)).map((item) => item._id),
     },
   },
 );
@@ -204,13 +217,14 @@ export const guest = defineMachine(
   {
     callers: { anyone: () => true },
     effects: { leave: async () => ({ kind: "left", leftAt: Date.now() }) },
-    links: { "room.GUEST_LEFT": { targets: ({ row }) => row.roomId } },
+    links: { "room.GUEST_LEFT": ({ row }) => row.roomId },
   },
 );
 
 // KICK sends HIT to itself, and each HIT sends another until it's counted to
 // stopAt: a cycle that ends, or (stopAt past the depth limit) one that
-// doesn't. KICK_ALL tells every ping at once: a fan-out.
+// doesn't. KICK_ALL tells every ping at once: a fan-out. Its links roll
+// back, so they run inline, in one transaction.
 export const ping = defineMachine(
   schema,
   {
@@ -238,31 +252,131 @@ export const ping = defineMachine(
       count: async (_ctx, { state }) => ({ ...state, hits: state.hits + 1 }),
     },
     links: {
-      "ping.HIT": { targets: async ({ db, id, event }) => (event.type === "KICK_ALL" ? (await db.query("pings").take(500)).map((item) => item._id) : id) },
+      "ping.HIT": async ({ db, id, event }) => (event.type === "KICK_ALL" ? (await db.query("pings").take(500)).map((item) => item._id) : id),
     },
   },
 );
 
-export const vault = defineMachine(
+export const KIT_MS = 60_000;
+
+// BUILD's effect creates `count` parts, one at a time. With `retry`, it
+// first makes a flaky part, whose start writes a charge and throws, and
+// catches that (Astra's repro): the mutation fails anyway. Left open, a kit
+// makes one part when its timer fires, and an empty kit's part refuses.
+export const kit = defineMachine(
   schema,
   {
-    name: "vault",
-    table: "vaults",
+    name: "kit",
+    table: "kits",
     callers: { anyone: "Anyone can." },
-    events: { anyone: { CREATE: { key: v.bytes(), version: v.int64(), weight: v.number() }, TOUCH: {} } },
+    events: { anyone: { OPEN: {}, BUILD: { count: v.number(), retry: v.boolean() } } },
     states: {
-      start: { on: { CREATE: { to: "locked", effect: "lock" } } },
-      // Stays put and changes nothing, so nothing is written.
-      locked: { on: { TOUCH: {} } },
+      start: { on: { OPEN: { to: "open" } } },
+      open: {
+        timers: { LAPSED: { after: KIT_MS } },
+        on: {
+          BUILD: { to: "built", effect: "build", creates: { machine: "part", event: "MADE" } },
+          LAPSED: { to: "built", effect: "buildOne", creates: { machine: "part", event: "MADE" } },
+        },
+      },
+      built: {},
     },
   },
   {
     callers: { anyone: () => true },
-    effects: { lock: async (_ctx, { event: { type: _, ...data } }) => ({ kind: "locked", ...data }) },
+    effects: {
+      build: async (_ctx, { id, event, create }) => {
+        if (event.retry) await create(part, { kitId: id, flaky: true }, { type: "MADE" }).catch(() => null);
+        for (let made = 0; made < event.count; made++) await create(part, { kitId: id, flaky: false }, { type: "MADE" });
+        return { kind: "built", parts: event.count };
+      },
+      buildOne: async (_ctx, { id, create }) => {
+        await create(part, { kitId: id, flaky: false }, { type: "MADE" });
+        return { kind: "built", parts: 1 };
+      },
+    },
+  },
+);
+export const part = defineMachine(
+  schema,
+  {
+    name: "part",
+    table: "parts",
+    events: { kit: { MADE: {} } },
+    guards: { inStock: "The kit is empty." },
+    states: { start: { on: { MADE: { to: "made", guard: "inStock", effect: "charge" } } }, made: {} },
+  },
+  {
+    guards: { inStock: async (ctx, { row }) => (await ctx.db.get("kits", row.kitId))?.name !== "empty" },
+    effects: {
+      // Writes a charge, then a flaky part's card is declined.
+      charge: async (ctx, { row }) => {
+        await ctx.db.insert("ledger", { note: "charged for a part" });
+        if (row.flaky) throw new Error("The card was declined.");
+        return { kind: "made" };
+      },
+    },
   },
 );
 
-export const machines = defineMachines(schema, [power, color, job, poll, room, guest, ping, vault], {
-  timers: makeFunctionReference<"mutation", ObjectType<typeof timerArgs>>("fixtures/machines.fixture:fire"),
+// A machine whose code a test supplies: its effects, guard and link call
+// these, which a test replaces with vi.spyOn. Left alone, POKE and DUE
+// count by 1, and ECHO by 10.
+type Idle = { kind: "idle"; n: number; dueAt: number };
+export const probe = {
+  poke: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 1 }),
+  echo: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 10 }),
+  ok: async (_ctx: unknown, _args: unknown): Promise<boolean> => true,
+  targets: (_args: { id: string }): unknown => [],
+};
+export const tester = defineMachine(
+  schema,
+  {
+    name: "tester",
+    table: "testers",
+    callers: { anyone: "Anyone can." },
+    events: { anyone: { MAKE: { dueAt: v.number() }, POKE: {}, PING: {}, PUSH: {}, STOP: {} }, tester: { ECHO: {} } },
+    guards: { ok: "The test's guard said no." },
+    states: {
+      start: { on: { MAKE: { to: "idle", effect: "make" } } },
+      idle: {
+        timers: { DUE: { at: "dueAt" } },
+        on: {
+          POKE: { guard: "ok", effect: "poke" },
+          // One link, both ways: PING's receiver steps in its own sub-transaction, PUSH's inline.
+          PING: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "ignore" }] },
+          PUSH: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
+          ECHO: { effect: "echo" },
+          DUE: { effect: "poke" },
+          STOP: { to: "done", effect: "stop" },
+        },
+      },
+      done: {},
+    },
+  },
+  {
+    callers: { anyone: () => true },
+    guards: { ok: (ctx, args) => probe.ok(ctx, args) },
+    effects: {
+      make: async (_ctx, { event }) => ({ kind: "idle", n: 0, dueAt: event.dueAt }),
+      poke: async (ctx, args) => (await probe.poke(ctx, args)) as never,
+      echo: async (ctx, args) => (await probe.echo(ctx, args)) as never,
+      stop: async (_ctx, { state }) => ({ kind: "done", n: state.n }),
+    },
+    links: { "tester.ECHO": (args) => probe.targets(args) as never },
+  },
+);
+
+export const machines = defineMachines(schema, [power, color, job, poll, room, guest, ping, kit, part, tester], {
+  deliver: makeFunctionReference<"mutation", ObjectType<typeof deliveryArgs>>("fixtures/machines.fixture:deliver"),
 });
-export const fire = internalMutationGeneric({ args: timerArgs, handler: machines.fire });
+// The fixtures' builders, as an app's are made, for tests that must run through them.
+export const fixtureMutation = customMutation(mutationGeneric, machines.guard);
+export const fixtureInternalMutation = customMutation(internalMutationGeneric, machines.internal);
+export const deliver = fixtureInternalMutation({ args: deliveryArgs, handler: machines.deliver });
+
+// A kit's BUILD through the app's builder, which fails the mutation when a create failed, caught or not.
+export const buildKit = fixtureMutation({
+  args: { kitId: v.id("kits"), count: v.number(), retry: v.boolean() },
+  handler: async (ctx, { kitId, count, retry }) => await kit.send(ctx, kitId, { type: "BUILD", count, retry }),
+});
