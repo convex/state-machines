@@ -432,8 +432,9 @@ const PRUNE_BATCH = 500;
 const list = <T>(value: T | readonly T[] | undefined): T[] => (value === undefined ? [] : Array.isArray(value) ? [...value] : [value as T]);
 const same = (a: unknown, b: unknown) => compareValues(a as Value, b as Value) === 0;
 const tablesOf = (schema: AnySchema) => schema.tables as Record<string, { validator: AnyValidator }>;
+// A ConvexError's sentence, or an Error's first line: from a nested mutation it comes as "Uncaught Error: ..." and a stack.
 const messageOf = (error: unknown) =>
-  error instanceof ConvexError ? String((error.data as Loose)?.message ?? error.data) : error instanceof Error ? error.message : String(error);
+  error instanceof ConvexError ? String((error.data as Loose)?.message ?? error.data) : String(error instanceof Error ? error.message : error).split("\n")[0].replace(/^Uncaught \w*: /, "");
 
 // The library writes through the raw db. A guarded db maps to its raw one
 // here, where nothing outside this module can reach it.
