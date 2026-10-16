@@ -51,10 +51,11 @@ function transitionText(machine: Manifest, item: Transition) {
   return clean([text, ...links].join(", "));
 }
 
-/** One machine, as a Mermaid stateDiagram-v2. Beside each state are its own data fields. */
+/** One machine, as a Mermaid stateDiagram-v2. Under each state are its own data fields. */
 export function stateDiagram(machine: Manifest): string {
   const lines = ["stateDiagram-v2", "  direction LR"];
-  for (const state of machine.states) lines.push(state.data.length ? `  ${state.kind} : ${clean(state.data.join(", "))}` : `  state ${state.kind}`);
+  // Named, so the box shows the state's name with its data under it, not the data alone.
+  for (const state of machine.states) lines.push(`  state "${state.kind}" as ${state.kind}`, ...(state.data.length ? [`  ${state.kind} : ${clean(state.data.join(", "))}`] : []));
   for (const item of machine.transitions) lines.push(`  ${item.from === "start" ? "[*]" : item.from} --> ${item.to ?? item.from} : ${transitionText(machine, item)}`);
   for (const state of machine.states) if (state.final) lines.push(`  ${state.kind} --> [*]`);
   return lines.join("\n");

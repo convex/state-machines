@@ -18,16 +18,21 @@ flowchart LR
 
 ## `project`, on `projects.state`
 
-Beside each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.
+Under each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.
 
 ```mermaid
 stateDiagram-v2
   direction LR
-  state noApp
+  state "noApp" as noApp
+  state "building" as building
   building : building
+  state "failed" as failed
   failed : lastBuild
+  state "ready" as ready
   ready : current
+  state "editing" as editing
   editing : current, building
+  state "deleted" as deleted
   deleted : deletedAt
   [*] --> noApp : CREATE (owner)
   [*] --> noApp : IMPORT (server)
@@ -49,15 +54,20 @@ stateDiagram-v2
 
 ## `version`, on `versions.state`
 
-Beside each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.
+Under each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.
 
 ```mermaid
 stateDiagram-v2
   direction LR
+  state "building" as building
   building : model
+  state "ready" as ready
   ready : model, builtAt
+  state "failed" as failed
   failed : model, error, refunded
+  state "timedOut" as timedOut
   timedOut : model, refunded
+  state "cancelled" as cancelled
   cancelled : refunded
   [*] --> building : BUILD from project / firstModel
   building --> ready : SUCCEEDED (server) / finish, sends BUILD_SUCCEEDED to project (ignore)

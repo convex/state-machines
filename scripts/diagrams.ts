@@ -27,7 +27,7 @@ const markdown = [
   ...machines.flatMap((machine) => [
     `## \`${machine.name}\`, on \`${machine.table}.${machine.field}\``,
     "",
-    "Beside each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.",
+    "Under each state are its own data fields. `[*] -->` is how a row is born, and `--> [*]` marks a final state: nothing more happens to the row, and an operator's purge may delete it. Each event says who sends it: a role (`(owner)`) or `(server)` for internal code, with its payload's fields (`EDIT(prompt)`), `from <machine>` for a link, or its timer. A timer `after 20 seconds` counts from entering the state, and again from each firing while the row stays in it; `at deadline` is the time in the state's `deadline` field. An arrow from a state to itself stays in it. A list is tried in order: `[1. guard]`, then the next, and `[else]` last. `creates 1+ version by BUILD`: the effect creates one or more versions, each born by BUILD.",
     "",
     fence(stateDiagram(machine)),
     "",
