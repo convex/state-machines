@@ -580,8 +580,8 @@ describe("diagrams", () => {
       "flowchart LR",
       `  room["room<br/>rooms.state"]`,
       `  guest["guest<br/>guests.state"]`,
-      "  room -.->|ROOM_CLOSED (ignore)| guest",
-      "  guest -.->|GUEST_LEFT (ignore)| room",
+      `  room -.->|"ROOM_CLOSED (ignore)"| guest`,
+      `  guest -.->|"GUEST_LEFT (ignore)"| room`,
     ]);
   });
 

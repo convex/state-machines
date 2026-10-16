@@ -1,6 +1,6 @@
 {
-  // For the TypeScript here (the ownership script, the schema check and the
-  // vitest config), which runs in Node. The rules are plain JS.
+  // For the TypeScript here (the vitest config), which runs in Node. The
+  // rules are plain JS.
   "compilerOptions": {
     "strict": true,
     "target": "ESNext",

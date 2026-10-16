@@ -79,8 +79,8 @@ export function linkedDiagram(machines: Manifest[]): string {
   };
   for (const machine of machines)
     for (const item of machine.transitions) {
-      for (const rule of item.creates) arrow(`  ${machine.name} -->|${clean(`creates by ${rule.event}`)}| ${rule.machine}`);
-      for (const send of item.sends) arrow(`  ${machine.name} -.->|${clean(`${send.event} (${send.onRefused})`)}| ${send.machine}`);
+      for (const rule of item.creates) arrow(`  ${machine.name} -->|"${clean(`creates by ${rule.event}`)}"| ${rule.machine}`);
+      for (const send of item.sends) arrow(`  ${machine.name} -.->|"${clean(`${send.event} (${send.onRefused})`)}"| ${send.machine}`);
     }
   return lines.join("\n");
 }

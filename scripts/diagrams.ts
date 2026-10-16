@@ -1,5 +1,5 @@
-// Writes docs/diagrams.md: a Mermaid stateDiagram-v2 per machine, and one
-// view of all of them with the links between them. Everything comes from the
+// Writes docs/diagrams.md: a Mermaid stateDiagram-v2 per machine, and an
+// overview of all of them with the links between them. Everything comes from the
 // catalog's manifests (convex/machines.ts), which are read off each machine's
 // rules and the schema. Loading the catalog runs its checks, links included.
 //
@@ -19,14 +19,14 @@ const markdown = [
   "",
   "## Every machine, and the links between them",
   "",
-  "Plain arrows are each machine's own transitions (labelled in the diagrams below), and the small circle is how a row is born. Dotted arrows are the declared links: `creates` (a project's step creates a version, in the states it starts in) and `sends` (the library tells another machine once the step is saved, in the same transaction). A send points at the machine it tells; that machine's diagram shows which states take it.",
+  "Each box is a machine, on its table's state field. A solid arrow is a `creates`: a step of one machine creates a row of the other, born by the start event on the arrow. A dotted arrow is a `sends`: once a step is saved, the library tells the other machine, in the same transaction, and the arrow says what a refusal does (`ignore` records it, `rollback` undoes the whole mutation). Each machine's own diagram below shows which transitions send and create.",
   "",
   fence(linkedDiagram(machines)),
   "",
   ...machines.flatMap((machine) => [
     `## \`${machine.name}\`, on \`${machine.table}.${machine.field}\``,
     "",
-    "Under each state are its own data fields. `[*] -->` is how a row is born. Each event says who sends it: a role (`(owner)`), `(server)` for internal code's `sendServer`, `from <machine>` for a link, or when its timer fires.",
+    "Under each state are its own data fields. `[*] -->` is how a row is born. Each event says who sends it: a role (`(owner)`), `(server)` for internal code, `from <machine>` for a link, or when its timer fires. A list is tried in order: `[1. guard]`, then the next, and `[else]` last.",
     "",
     fence(stateDiagram(machine)),
     "",

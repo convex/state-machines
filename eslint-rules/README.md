@@ -1,20 +1,18 @@
 # Machines lint rules
 
-Guardrails that keep the schema-first design (the root README) intact when an agent, or a person, is in a hurry. A few mistakes undo it quietly: an optional field next to a machine's union, holding data only some states have; a db write that sets a machine's state without the machine; a delete that skips the machine; and `sendServer` in a public mutation. They all compile and pass a quick test.
+Guardrails that keep the schema-first design (the root README) intact when an agent, or a person, is in a hurry. A few mistakes undo it quietly: an optional field next to a machine's union, holding data only some states have; a db write that sets a machine's state without the machine; and a delete that skips the machine. They all compile and pass a quick test.
 
 ```bash
-npm run lint             # eslint, then the rules' tests and the schema check
+npm run lint             # eslint, then the rules' tests
 ```
 
 | | |
 | --- | --- |
 | `no-optional-on-machine-tables.js` | No optional or nullable fields next to a machine's state union |
 | `no-direct-state-writes.js` | No `ctx.db.insert`, `patch`, `replace` or `delete` that writes a machine's state or skips its machine, and no writes to the library's tables |
-| `server-sends-in-internal.js` | `sendServer` and `createServer` only inside an `internalMutation` |
-| `require-disable-reason.js` | An `eslint-disable` that turns any of them off must say why |
-| `schema-check.ts` | The schema-level version of the first rule, run by `schema-check.test.ts` |
+| `require-disable-reason.js` | An `eslint-disable` that turns either of them off must say why |
 
-The root `eslint.config.js` turns all four on, with type information for `convex/` and `scripts/`. There's nothing to configure. v3 needed `ownership.json`, generated from the machines, to know which tables they own; v4 finds them the way the library does. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
+The root `eslint.config.js` turns all three on, with type information for `convex/` and `scripts/`. There's nothing to configure. v3 needed `ownership.json`, generated from the machines, to know which tables they own; since v4 they're found the way the library finds them. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
 
 ## `no-optional-on-machine-tables`
 
@@ -51,16 +49,16 @@ Refuses a write that sets a machine's state field, and an insert, replace or del
 ```
 This patch writes `state`, a machine's state on projects. Only its machine changes it: send it an event, `<machine>.send(ctx, id, event)`. If no event does what you need, add a transition to the machine.
 
-versions rows hold a machine's state (state), and deleting one skips the machine: a pending timer, a refund or a link never happens. Send it to its deleted state, or use `<machine>.remove(ctx, id)`, which cancels its timers and records it.
+versions rows hold a machine's state (state), and deleting one skips the machine: a pending timer, a refund or a link never happens. Send it to a final state (a deletion is a transition, like a project's DELETE), or from internal code `<machine>.purge(ctx, id)`, which deletes its timers and records it.
 ```
 
 It's off for `convex/lib/machine.ts` (the library writes the state), and for the tests, `types.check.ts` and the fixtures, which write it on purpose to prove the guards refuse it. Machine modules aren't exempt.
 
 Without types it can't tell a delete's table, or a replace whose value it can't see, so it misses those (convex/ is linted with types, which see both). With or without, it misses a key only known at runtime, spread arguments, a helper that wraps the db, and writes in another function through `ctx.runMutation`. The compile-time types and the runtime guard (`STATE_WRITE_OUTSIDE_MACHINE`) still cover the app's mutations. The rule's value on top of them is the cast: when the types refuse a write, an agent's next move is often `ctx.db as any`, and this catches that before a test does.
 
-## `server-sends-in-internal`
+## What isn't a lint rule any more
 
-`sendServer` and `createServer` skip a machine's role checks, and they're the only way to send its `server` events (the pipeline's SUCCEEDED). So they belong in an `internalMutation`'s handler, which clients can't call. The rule refuses them anywhere else: in a public mutation, or in a helper either kind could call. This is a check against a mistake, not security: what keeps a client from sending server events is that internal functions can't be called from a client. A helper that's only ever called from internal code says so with a disable and its reason.
+v4 had two more. `server-sends-in-internal` kept `sendServer` inside an `internalMutation` by the builder's name, so a destructured method or a public builder imported under the internal one's name got past it (Astra and Muse, round 2). v5 has no `sendServer`: a `server` event needs the internal ctx's brand, which only the app's `internalMutation` builder (`machines.internal`) puts on a ctx. That's a type error at the call and `INTERNAL_ONLY` at runtime, however the call is spelled, so the rule went rather than stay as a weaker copy. `schema-check.ts` did the optional-field rule's job a second time, on the schema object; two definitions of one policy drift (Muse), and the lint rule is the gate.
 
 ## The escape hatch
 
@@ -71,19 +69,6 @@ nickname: v.optional(v.string()),
 
 `require-disable-reason` refuses a disable that turns off a machines rule without `-- <reason>`, and a bare `eslint-disable` with no rule names (it turns these off too) without one. A disable that names only other rules is left alone.
 
-## ESLint or the schema check
-
-`schema-check.ts` does the first rule's job on the schema object instead of the code: it walks the validators Convex checks every row against.
-
-| | Lint rule | Schema check |
-| --- | --- | --- |
-| Sees | The code, as far as the file (and types) show it | The real validators, after every helper, spread and import |
-| Points at | The line, in the editor and in `eslint` output | A path (`versions.errorMessage`), in a test failure |
-| Escape hatch | `eslint-disable-next-line ... -- <reason>`, next to the field | An entry in `allowed`, with its reason, in the test |
-| Covers writes | `no-direct-state-writes` | No: a schema has no writes |
-
-Keep both: the schema check is small and can't be fooled, and the rule speaks at the line while an agent is editing, with a message that says where the data goes.
-
 ## Tests
 
-`npm run lint` runs them (`vitest.config.ts`, in Node): RuleTester cases for each rule, with the mistakes an agent makes and code that must pass, syntax-only and with types (`fixture/`, which has its own `_generated/dataModel.d.ts`); the escape hatch end to end; and the schema check on the app's schema, the fixtures' and the same mistakes. 114 in all.
+`npm run lint` runs them (`vitest.config.ts`, in Node): RuleTester cases for each rule, with the mistakes an agent makes and code that must pass, syntax-only and with types (`fixture/`, which has its own `_generated/dataModel.d.ts`), and the escape hatch end to end. 102 in all.

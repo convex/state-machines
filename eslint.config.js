@@ -3,11 +3,10 @@ import machines from "./eslint-rules/index.js";
 
 // The machines rules (eslint-rules/README.md): no optional or nullable fields
 // next to a machine's state union, no db writes to a machine's state or rows,
-// sendServer only in internal mutations, and a reason on any eslint-disable
-// that turns one off. They find machines by the union's shape and the field's
+// and a reason on any eslint-disable that turns one off. They find machines by the union's shape and the field's
 // name, and with types (convex/ is linted with them) by the app's DataModel.
 export default [
-  // The scenario ports are v3's, waiting to be re-ported to v4: not linted for now.
+  // The scenario ports are v3's, waiting to be re-ported to v5: not linted for now.
   { ignores: ["**/_generated/**", "**/node_modules/**", "scenarios-a/**", "scenarios-b/**"] },
   {
     files: ["**/*.ts"],
@@ -16,7 +15,6 @@ export default [
     rules: {
       "machines/no-optional-on-machine-tables": "error",
       "machines/no-direct-state-writes": "error",
-      "machines/server-sends-in-internal": "error",
       "machines/require-disable-reason": "error",
     },
   },
@@ -54,10 +52,10 @@ export default [
   // the rules' own tests are full of the mistakes they catch.
   {
     files: ["convex/lib/machine.ts", "convex/**/*.test.ts", "convex/types.check.ts", "convex/fixtures/**"],
-    rules: { "machines/no-direct-state-writes": "off", "machines/server-sends-in-internal": "off" },
+    rules: { "machines/no-direct-state-writes": "off" },
   },
   {
     files: ["eslint-rules/**"],
-    rules: { "machines/no-optional-on-machine-tables": "off", "machines/no-direct-state-writes": "off", "machines/server-sends-in-internal": "off" },
+    rules: { "machines/no-optional-on-machine-tables": "off", "machines/no-direct-state-writes": "off" },
   },
 ];
