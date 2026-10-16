@@ -5,7 +5,7 @@ import type { Manifest } from "./machine";
 // transition or a link in the definition, and nothing else is drawn.
 //
 //   stateDiagram(manifest)   one machine: how a row is born, its states and transitions
-//   linkedDiagram(manifests) every machine, and the declared links between them
+//   linkedDiagram(manifests) every machine as a box, and the links and creates between them
 
 type Transition = Manifest["transitions"][number];
 
@@ -23,6 +23,14 @@ export function duration(ms: number) {
 // Mermaid treats a few characters in labels as syntax.
 const clean = (text: string) => text.replace(/[:;#"{}]/g, " ").replace(/\s+/g, " ").trim();
 
+// A list is tried in order, so its items say where they are: [1. guard],
+// [2. guard], and the last, unguarded one [else].
+function guardText(item: Transition) {
+  if (item.order && !item.guards.length) return " [else]";
+  if (item.order) return ` [${item.order.index}. ${item.guards.join(", ")}]`;
+  return item.guards.length ? ` [${item.guards.join(", ")}]` : "";
+}
+
 function transitionText(machine: Manifest, item: Transition) {
   const timer = machine.states.find((state) => state.kind === item.from)?.timers.find((candidate) => candidate.event === item.event);
   const from = machine.events.find((event) => event.type === item.event)?.from ?? "";
@@ -31,11 +39,11 @@ function transitionText(machine: Manifest, item: Transition) {
     : from === "server" || from in machine.roles
       ? `${item.event} (${from})`
       : `${item.event} from ${from}`;
-  if (item.guards.length) text += ` [${item.guards.join(", ")}]`;
+  text += guardText(item);
   if (item.effect) text += ` / ${item.effect}`;
   const links = [
-    ...item.creates.map((name) => `creates a ${name}`),
-    ...item.sends.map((send) => `sends ${send.event} to ${send.machine}${send.onRefused === "ignore" ? " (a refusal is ignored)" : ""}`),
+    ...item.creates.map((rule) => `creates a ${rule.machine} by ${rule.event}`),
+    ...item.sends.map((send) => `sends ${send.event} to ${send.machine} (${send.onRefused})`),
   ];
   return clean([text, ...links].join(", "));
 }
@@ -56,40 +64,23 @@ export function stateDiagram(machine: Manifest): string {
 }
 
 /**
- * Every machine, with the declared links between them as labelled dotted
- * arrows: a `creates` to the states the created machine starts in, a
- * `sends` to the machine it tells (its own diagram shows which states take it).
+ * Every machine as one box, and the links between them: a solid arrow for
+ * each `creates`, labelled with the start event the row is born by, and a
+ * dotted one for each `sends`, with its event and what a refusal does. Each
+ * machine's own diagram has its states and transitions.
  */
 export function linkedDiagram(machines: Manifest[]): string {
-  const lines = ["flowchart TB"];
-  const node = (machine: string, id: string) => `${machine}_${id}`;
-  for (const machine of machines) {
-    lines.push(`  subgraph ${machine.name}["${machine.name} machine, on ${machine.table}.${machine.field}"]`, "    direction LR");
-    for (const state of machine.states)
-      lines.push(`    ${node(machine.name, state.kind)}${state.final ? `(["${clean(state.label)}"])` : `["${clean(state.label)}"]`}`);
-    const drawn = new Set<string>();
-    for (const item of machine.transitions) {
-      const edge = `    ${node(machine.name, item.from)}${item.from === "start" ? "(( ))" : ""} --> ${node(machine.name, item.to ?? item.from)}`;
-      if (item.to !== null && !drawn.has(edge)) lines.push(edge);
-      drawn.add(edge);
-    }
-    lines.push("  end");
-  }
+  const lines = ["flowchart LR"];
+  for (const machine of machines) lines.push(`  ${machine.name}["${machine.name}<br/>${machine.table}.${machine.field}"]`);
   const seen = new Set<string>();
-  const link = (from: string, to: string, text: string) => {
-    const line = `  ${from} -.->|${clean(text)}| ${to}`;
+  const arrow = (line: string) => {
     if (!seen.has(line)) lines.push(line);
     seen.add(line);
   };
   for (const machine of machines)
     for (const item of machine.transitions) {
-      const entered = node(machine.name, item.to ?? item.from);
-      for (const name of item.creates)
-        for (const created of machines.filter((other) => other.name === name))
-          for (const start of created.transitions)
-            if (start.from === "start" && created.events.some((event) => event.type === start.event && event.from === machine.name))
-              link(entered, node(name, start.to!), `creates a ${name}`);
-      for (const send of item.sends) link(entered, send.machine, `sends ${send.event}`);
+      for (const rule of item.creates) arrow(`  ${machine.name} -->|${clean(`creates by ${rule.event}`)}| ${rule.machine}`);
+      for (const send of item.sends) arrow(`  ${machine.name} -.->|${clean(`${send.event} (${send.onRefused})`)}| ${send.machine}`);
     }
   return lines.join("\n");
 }
