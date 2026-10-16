@@ -90,7 +90,7 @@ test("approverId outside the union can hand over a decision without REASSIGN or 
   expect(await t.run((ctx) => ctx.db.query("notifications").collect())).toEqual([]);
 });
 
-test("every scenario's row inspection includes a birth event that send can never accept on that row", async () => {
+test("every scenario's row inspection hides its birth event", async () => {
   const t = initConvexTest();
   const ana = t.withIdentity({ subject: "ana" });
   const productId = await t.run((ctx) => ctx.db.insert("products", { name: "Mug", price: 12, stock: 5 }));
@@ -106,9 +106,5 @@ test("every scenario's row inspection includes a birth event that send can never
     ["OPEN", (await ana.query(api.ticket.tickets.nextSteps, { ticketId })).lifecycle],
     ["ENQUEUE", await ana.query(api.job.jobs.nextSteps, { jobId })],
   ] as const;
-  for (const [event, steps] of inspections)
-    expect(
-      steps!.events.find((step) => step.event === event),
-      event,
-    ).toMatchObject({ allowed: false, code: "not_accepted" });
+  for (const [event, steps] of inspections) expect(steps!.events.map((step) => step.event as string).includes(event), event).toBe(false);
 });

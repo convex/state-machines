@@ -18,6 +18,14 @@ export const fulfillment = defineMachine(
   {
     name: "fulfillment",
     table: "orders",
+    labels: {
+      PLACE: "Place",
+      PACK: "Pack",
+      SHIP: "Ship",
+      ORDER_CANCELLED: "Order cancelled",
+      DELIVERED: "Delivered",
+      RETURN_RECEIVED: "Return received",
+    },
     field: "fulfillmentState",
     callers: {
       customer: "Only the customer who placed the order can do that.",
@@ -40,24 +48,24 @@ export const fulfillment = defineMachine(
     },
 
     states: {
-      start: { on: { PLACE: { to: "unfulfilled", label: "Place" } } },
+      start: { on: { PLACE: { to: "unfulfilled" } } },
       unfulfilled: {
         label: "Unfulfilled",
         on: {
-          PACK: { to: "packed", guard: "windowClosed", effect: "pack", label: "Pack" },
-          ORDER_CANCELLED: { to: "cancelled", effect: "cancel", label: "Order cancelled" },
+          PACK: { to: "packed", guard: "windowClosed", effect: "pack" },
+          ORDER_CANCELLED: { to: "cancelled", effect: "cancel" },
         },
       },
       packed: {
         label: "Packed",
         on: {
-          SHIP: { to: "shipped", guard: "paymentCaptured", effect: "ship", label: "Ship" },
-          ORDER_CANCELLED: { to: "cancelled", effect: "cancel", label: "Order cancelled" },
+          SHIP: { to: "shipped", guard: "paymentCaptured", effect: "ship" },
+          ORDER_CANCELLED: { to: "cancelled", effect: "cancel" },
         },
       },
       shipped: {
         label: "Shipped",
-        on: { DELIVERED: { to: "delivered", effect: "deliver", label: "Delivered" } },
+        on: { DELIVERED: { to: "delivered", effect: "deliver" } },
       },
       delivered: {
         label: "Delivered",
@@ -65,8 +73,7 @@ export const fulfillment = defineMachine(
           RETURN_RECEIVED: {
             to: "returned",
             effect: "receiveReturn",
-            sends: [{ machine: "payment", event: "RETURNED" }],
-            label: "Return received",
+            sends: [{ machine: "payment", event: "RETURNED", onRefused: "rollback" }],
           },
         },
       },
@@ -97,6 +104,6 @@ export const fulfillment = defineMachine(
       cancel: async () => ({ kind: "cancelled", cancelledAt: Date.now() }),
     },
     // The payment is on the same row.
-    links: { "payment.RETURNED": { to: ({ id }) => id } },
+    links: { "payment.RETURNED": { targets: ({ id }) => id } },
   },
 );

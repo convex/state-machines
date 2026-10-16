@@ -18,19 +18,33 @@ import { releaseStock, takeStock } from "./stock";
 
 export const WINDOW_MS = 30 * 60 * 1000;
 
-// Every way to void tells the fulfillment, which can't have shipped yet.
-const cancelled = [{ machine: "fulfillment", event: "ORDER_CANCELLED" }] as const;
+// Manual cancellation and decline must cancel fulfillment atomically.
+const cancelled = [{ machine: "fulfillment", event: "ORDER_CANCELLED", onRefused: "rollback" }] as const;
+// Expiry has no caller to receive a refusal: finish it and audit any mismatch.
+const expired = [{ machine: "fulfillment", event: "ORDER_CANCELLED", onRefused: "ignore" }] as const;
+const cancellable = { CANCEL: { to: "voided", effect: "cancelFree", sends: cancelled } } as const;
 
 export const payment = defineMachine(
   schema,
   {
     name: "payment",
     table: "orders",
+    labels: {
+      PLACE: "Place",
+      CANCEL: "Cancel",
+      AUTHORISED: "Authorised",
+      NEVER_PAID: "Never paid",
+      WINDOW_CLOSED: "Window closes",
+      CAPTURED: "Captured",
+      CAPTURE_FAILED: "Declined",
+      RETURNED: "Goods returned",
+      REFUNDED: "Refunded",
+    },
     field: "paymentState",
     callers: { customer: "Only the customer who placed the order can do that." },
     events: {
       customer: { PLACE: {}, CANCEL: {} },
-      // From the provider (webhooks, or the action's own result), with sendServer.
+      // From the provider (webhooks, or the action's own result), with send.
       server: {
         AUTHORISED: { authorisationId: v.string() },
         CAPTURED: { chargeId: v.string() },
@@ -41,14 +55,14 @@ export const payment = defineMachine(
     },
 
     states: {
-      start: { on: { PLACE: { to: "awaiting", effect: "reserve", label: "Place" } } },
+      start: { on: { PLACE: { to: "awaiting", effect: "reserve" } } },
       awaiting: {
         label: "Awaiting payment",
         timers: { NEVER_PAID: { after: WINDOW_MS } },
         on: {
-          AUTHORISED: { to: "authorised", effect: "hold", label: "Authorised" },
-          NEVER_PAID: { to: "voided", effect: "expireUnpaid", sends: cancelled, label: "Never paid" },
-          CANCEL: { to: "voided", effect: "cancelFree", sends: cancelled, label: "Cancel" },
+          AUTHORISED: { to: "authorised", effect: "hold" },
+          NEVER_PAID: { to: "voided", effect: "expireUnpaid", sends: expired },
+          ...cancellable,
         },
       },
       authorised: {
@@ -56,24 +70,24 @@ export const payment = defineMachine(
         // The free window: leaving `authorised` drops the capture.
         timers: { WINDOW_CLOSED: { after: WINDOW_MS } },
         on: {
-          WINDOW_CLOSED: { to: "capturing", effect: "requestCapture", label: "Window closes" },
-          CANCEL: { to: "voided", effect: "cancelFree", sends: cancelled, label: "Cancel" },
+          WINDOW_CLOSED: { to: "capturing", effect: "requestCapture" },
+          ...cancellable,
         },
       },
       capturing: {
         label: "Capturing",
         on: {
-          CAPTURED: { to: "captured", effect: "recordCapture", label: "Captured" },
-          CAPTURE_FAILED: { to: "voided", effect: "decline", sends: cancelled, label: "Declined" },
+          CAPTURED: { to: "captured", effect: "recordCapture" },
+          CAPTURE_FAILED: { to: "voided", effect: "decline", sends: cancelled },
         },
       },
       captured: {
         label: "Captured",
-        on: { RETURNED: { to: "refunding", effect: "requestRefund", label: "Goods returned" } },
+        on: { RETURNED: { to: "refunding", effect: "requestRefund" } },
       },
       refunding: {
         label: "Refunding",
-        on: { REFUNDED: { to: "refunded", effect: "recordRefund", label: "Refunded" } },
+        on: { REFUNDED: { to: "refunded", effect: "recordRefund" } },
       },
       refunded: { label: "Refunded" },
       voided: { label: "Voided" },
@@ -117,6 +131,6 @@ export const payment = defineMachine(
       },
     },
     // The fulfillment is on the same row.
-    links: { "fulfillment.ORDER_CANCELLED": { to: ({ id }) => id } },
+    links: { "fulfillment.ORDER_CANCELLED": { targets: ({ id }) => id } },
   },
 );

@@ -10,9 +10,9 @@ import { firstResponse, lifecycle, resolution } from "./ticket";
 
 // The customer's OPEN starts all three machines; the clocks' starts arm their timers.
 export const open = mutation({
-  args: { subject: v.string(), priority: v.union(v.literal("normal"), v.literal("urgent")) },
-  handler: async (ctx, { subject, priority }) =>
-    await lifecycle.create(ctx, { customerId: (await actorOf(ctx)).id, subject, priority }, { type: "OPEN" }),
+  args: { event: v.optional(lifecycle.startEvents.customer), subject: v.string(), priority: v.union(v.literal("normal"), v.literal("urgent")) },
+  handler: async (ctx, { event, subject, priority }) =>
+    await lifecycle.create(ctx, { customerId: (await actorOf(ctx)).id, subject, priority }, event ?? { type: "OPEN" }),
 });
 
 export const agent = mutation({

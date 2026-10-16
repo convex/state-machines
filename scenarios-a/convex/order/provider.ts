@@ -16,9 +16,7 @@ export const capture = internalAction({
     await ctx.runMutation(internal.order.orders.providerEvent, {
       orderId,
       eventId: `evt_capture_${orderId}`,
-      event: declined
-        ? { type: "CAPTURE_FAILED", reason: "card_declined" }
-        : { type: "CAPTURED", chargeId: `ch_${authorisationId}` },
+      event: declined ? { type: "CAPTURE_FAILED", reason: "card_declined" } : { type: "CAPTURED", chargeId: `ch_${authorisationId}` },
     });
   },
 });

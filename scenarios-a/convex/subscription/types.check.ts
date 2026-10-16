@@ -27,8 +27,8 @@ export const emptyRenew: Effects["renew"] = async () => {};
 export const missingPeriodEnd: Effects["renew"] = async () => ({ kind: "active", periodStart: 1 });
 export const switchesPlan: Effects["switchPlan"] = async (_ctx, { state }) => state;
 
-// Still not caught: extra fields from a spread bypass excess-property checks.
-// The kind must change now, but nextRetryAt leaks into charging and fails at runtime.
+// v5 rejects another state's fields even when they arrive through a spread.
+// @ts-expect-error nextRetryAt belongs to past_due, not charging
 export const spreadRetry: Effects["retryCharge"] = async (_ctx, { state }) => ({ ...state, kind: "charging" });
 
 // A record over all states catches app code that hasn't handled a migration.
@@ -41,3 +41,9 @@ export const accessBeforeGrace = {
   canceled: false,
   // @ts-expect-error grace is missing
 } satisfies Record<Kind, boolean>;
+
+// An unknown field through a spread still compiles; runtime validation is required.
+export const unknownSpread: Effects["retryCharge"] = async (_ctx, { state }) => {
+  const extra = { surprise: true };
+  return { ...extra, kind: "charging", invoiceId: state.invoiceId, failedAt: state.failedAt, retries: state.retries };
+};

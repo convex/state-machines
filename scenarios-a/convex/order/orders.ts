@@ -13,11 +13,11 @@ import { priceLines } from "./stock";
 // Prices the lines and places the order. PLACE starts both machines, and the
 // payment's start takes the stock.
 export const placeOrder = mutation({
-  args: { lines: v.array(v.object({ productId: v.id("products"), quantity: v.number() })) },
-  handler: async (ctx, { lines }) => {
+  args: { event: v.optional(payment.startEvents.customer), lines: v.array(v.object({ productId: v.id("products"), quantity: v.number() })) },
+  handler: async (ctx, { event, lines }) => {
     const priced = await priceLines(ctx.db, lines);
     const total = priced.reduce((sum, line) => sum + line.price * line.quantity, 0);
-    return await payment.create(ctx, { customerId: (await actorOf(ctx)).id, lines: priced, total }, { type: "PLACE" });
+    return await payment.create(ctx, { customerId: (await actorOf(ctx)).id, lines: priced, total }, event ?? { type: "PLACE" });
   },
 });
 
@@ -37,7 +37,7 @@ export const fulfill = mutation({
 export const providerEvent = internalMutation({
   args: { orderId: v.id("orders"), eventId: v.string(), event: payment.events.server },
   handler: async (ctx, { orderId, eventId, event }) =>
-    (await firstDelivery(ctx, `payment:${eventId}`, { orderId, event })) ? await payment.sendServer(ctx, orderId, event) : { status: "duplicate" as const },
+    (await firstDelivery(ctx, `payment:${eventId}`, { orderId, event })) ? await payment.send(ctx, orderId, event) : { status: "duplicate" as const },
 });
 
 // What each machine lets this caller do next, and why not. Reactive: both

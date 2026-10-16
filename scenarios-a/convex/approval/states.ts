@@ -22,8 +22,8 @@ export const reviewState = v.union(
 // One approver's decision. Who must decide is the row's `approverId`, a
 // plain field every state has (schema.ts); on v3 it was in all five members.
 export const approvalState = v.union(
-  // Escalates at `overdueAt`, 48 hours after it was asked for or reassigned.
-  v.object({ kind: v.literal("pending"), overdueAt: v.number() }),
+  // Re-entry after reassignment starts a fresh 48-hour timer.
+  v.object({ kind: v.literal("pending") }),
   v.object({ kind: v.literal("escalated"), escalatedAt: v.number() }),
   v.object({ kind: v.literal("approved"), decidedAt: v.number() }),
   v.object({ kind: v.literal("rejected"), reason: v.string(), decidedAt: v.number() }),

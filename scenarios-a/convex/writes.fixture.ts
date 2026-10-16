@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { mutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
 
 // Writes app code shouldn't make, through the app's guarded `mutation`, for
 // writeGuard.test.ts. Each is a compile error without the cast (the
@@ -25,4 +25,33 @@ export const write = mutation({
     else if (op === "delete") await db.delete(table, id!);
     else await db.patch(table, id!, value);
   },
+});
+
+// Public builder, even when the method is destructured: the runtime brand wins.
+import { payment } from "./order/payment";
+export const publicServer = mutation({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, { orderId }) => {
+    const { send } = payment;
+    return await send(ctx, orderId, { type: "AUTHORISED", authorisationId: "forged" } as never);
+  },
+});
+
+// A caller's catch must not commit the stock released by a failed CANCEL.
+export const caughtPaymentError = mutation({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, { orderId }) => {
+    try {
+      return await payment.send(ctx, orderId, { type: "CANCEL" });
+    } catch {
+      await ctx.db.insert("notifications", { to: "operator", text: "Caught cancellation failure" });
+      return { status: "caught" as const };
+    }
+  },
+});
+
+export const internalPlace = internalMutation({
+  args: { customerId: v.string(), productId: v.id("products") },
+  handler: async (ctx, { customerId, productId }) =>
+    await payment.create(ctx, { customerId, lines: [{ productId, quantity: 1, price: 12 }], total: 12 }, { type: "PLACE" }),
 });

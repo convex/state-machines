@@ -13,11 +13,11 @@ export async function writes() {
   // @ts-expect-error approving by hand: the decision belongs to its machine
   await ctx.db.patch("approvals", approvalId, { state: { kind: "approved", decidedAt: 1 } });
   // @ts-expect-error approvals are created by the review's step
-  await ctx.db.insert("approvals", { documentId, round: 1, approverId: "ana", state: { kind: "pending", overdueAt: 1 } });
+  await ctx.db.insert("approvals", { documentId, round: 1, approverId: "ana", state: { kind: "pending" } });
   // Still allowed: both fields drive the join or permissions but aren't protected.
   await ctx.db.patch("approvals", approvalId, { round: 2, approverId: "mallory" });
-  // @ts-expect-error REQUEST belongs to the review, even createServer can't send it
-  await approval.createServer(ctx, { documentId, round: 1, approverId: "mallory" }, { type: "REQUEST" });
+  // @ts-expect-error REQUEST belongs to the review, even create can't send it
+  await approval.create(ctx, { documentId, round: 1, approverId: "mallory" }, { type: "REQUEST" });
 }
 
 export async function callers() {
@@ -38,12 +38,19 @@ create(review, { ownerId: "ana", title: "Budget" }, { type: "CREATE" });
 // Regressions from v3: neither a link's target ID nor its payload is typed
 // against its receiver. These compile; approval.test.ts pins the runtime check.
 type RejectionLink = (typeof approval.implementation.links)["review.REJECTED"];
-export const wrongTarget: RejectionLink["to"] = () => approvalId;
+export const wrongTarget: RejectionLink["targets"] = () => approvalId;
 export const missingReason: NonNullable<RejectionLink["payload"]> = () => ({ approverId: "ben" });
 type CloseLink = (typeof review.implementation.links)["approval.ROUND_CLOSED"];
-export const wrongFanOut: CloseLink["to"] = () => [documentId];
+export const wrongFanOut: CloseLink["targets"] = () => [documentId];
 
 // The receiver still gets typed event data and the sender's machine name.
 type RejectArgs = Parameters<typeof review.implementation.effects.reject>[1];
 export const reason = (args: RejectArgs): string => args.event.reason;
 export const sender = (args: RejectArgs): "approval" => args.from.machine;
+
+// The sender's machine name is typed, its ID still needs normalization to use as an ID.
+export function senderId(args: RejectArgs) {
+  // @ts-expect-error from.id is string, not Id<"approvals">
+  const id: Id<"approvals"> = args.from.id;
+  return id;
+}

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, created, errorOf, historyOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, created, errorOf, historyOf, initConvexTest, internalRun, timersOf } from "../test.setup";
 import { fulfillment } from "./fulfillment";
 import { payment, WINDOW_MS } from "./payment";
 
@@ -78,7 +78,7 @@ describe("the order's two machines", () => {
     expect(await t.stock(t.mug)).toBe(3);
   });
 
-  test("shipping needs the payment captured, and inspect gives the reason, given a payload to try", async () => {
+  test("shipping needs captured payment; inspect explains it with or without a payload", async () => {
     const t = await setup();
     const id = await t.place(t.ana, t.mug, 1);
     await t.authorise(id, "slow_1"); // the provider won't answer the capture by itself
@@ -91,12 +91,13 @@ describe("the order's two machines", () => {
       code: "guard_blocked",
       reasons: ["The payment hasn't been captured, so it can't ship yet."],
     });
-    // SHIP has a payload, so inspect won't decide it without one, though the
-    // guard doesn't read it (v3's change 7, still open).
+    // SHIP needs a payload to execute, but this guard only reads the row.
+    // v5 explains the payment refusal without asking for tracking details.
     const steps = await t.warehouse.query(api.order.orders.nextSteps, { orderId: id });
     expect(steps.fulfillment!.events.find((step) => step.event === "SHIP")).toMatchObject({
-      allowed: "needs_input",
-      reasons: [],
+      allowed: false,
+      code: "guard_blocked",
+      reasons: ["The payment hasn't been captured, so it can't ship yet."],
     });
     const tried = await t.warehouse.run((ctx) => fulfillment.inspect(ctx, id, [t.ship]));
     expect(tried!.events.find((step) => step.event === "SHIP")).toMatchObject({
@@ -105,7 +106,7 @@ describe("the order's two machines", () => {
       reasons: ["The payment hasn't been captured, so it can't ship yet."],
     });
     // inspect lists only the caller's roles' events: the customer sees none of the warehouse's.
-    expect((await t.ana.query(api.order.orders.nextSteps, { orderId: id })).fulfillment!.events.map((step) => step.event)).toEqual(["PLACE"]);
+    expect((await t.ana.query(api.order.orders.nextSteps, { orderId: id })).fulfillment!.events.map((step) => step.event)).toEqual([]);
 
     await t.provider(id, "evt_capture_slow", { type: "CAPTURED", chargeId: "ch_slow" });
     expect((await t.fulfill(id, t.ship)).status).toBe("done");
@@ -123,7 +124,6 @@ describe("the order's two machines", () => {
       status: "done",
       from: "authorised",
       to: "voided",
-      sent: [{ machine: "fulfillment", id, event: "ORDER_CANCELLED", status: "done", to: "cancelled" }],
     });
     expect(await t.order(id)).toMatchObject({
       paymentState: { kind: "voided", reason: "cancelled" },
@@ -195,7 +195,6 @@ describe("the order's two machines", () => {
     expect(await t.fulfill(id, { type: "RETURN_RECEIVED" })).toMatchObject({
       status: "done",
       to: "returned",
-      sent: [{ machine: "payment", id, event: "RETURNED", status: "done", to: "refunding" }],
     });
     expect(await t.stock(t.mug)).toBe(5);
     await advance(t.t, 1_000);
@@ -220,7 +219,7 @@ describe("stock and the provider's events", () => {
     // v3 took it in placeOrder, before create, so any other creator had to remember.
     const t = await setup();
     const lines = [{ productId: t.mug, quantity: 4, price: 12 }];
-    await created(t.t.run((ctx) => payment.createServer(ctx, { customerId: "ana", lines, total: 48 }, { type: "PLACE" })));
+    await created(internalRun(t.ana, (ctx) => payment.create(ctx, { customerId: "ana", lines, total: 48 }, { type: "PLACE" })));
     expect(await t.stock(t.mug)).toBe(1);
   });
 
@@ -239,12 +238,12 @@ describe("stock and the provider's events", () => {
     });
   });
 
-  test("the provider's events are server events: send refuses them, and only sendServer sends them", async () => {
+  test("the provider's events are server events: an unbranded send refuses provider events", async () => {
     const t = await setup();
     const id = await t.place(t.ana, t.mug, 1);
     // As a public endpoint would, if it passed the event through to `send`.
     expect(await errorOf(t.ana.run((ctx) => payment.send(ctx, id, { type: "AUTHORISED", authorisationId: "x" } as never)))).toMatchObject({
-      code: "INVALID_EVENT",
+      code: "INTERNAL_ONLY",
     });
     expect((await t.order(id)).paymentState.kind).toBe("awaiting");
   });

@@ -1,6 +1,7 @@
 import { v } from "convex/values";
-import { defineMachines, timerArgs } from "../../convex/lib/machine";
-import { internalMutation } from "./_generated/server";
+import { defineMachines, timerArgs, type Machines } from "../../convex/lib/machine";
+import { internal } from "./_generated/api";
+import { internalMutation, internalQuery } from "./_generated/server";
 import { approval } from "./approval/approval";
 import { review } from "./approval/review";
 import { job } from "./job/job";
@@ -15,10 +16,10 @@ import { firstResponse, lifecycle, resolution } from "./ticket/ticket";
 // here, and it throws at load if a state field in the schema has no machine,
 // if machines on one row don't take the same start events, or if a link or
 // a create doesn't line up.
-export const machines = defineMachines(
+export const machines: Machines<typeof schema> = defineMachines(
   schema,
   [payment, fulfillment, subscription, review, approval, lifecycle, firstResponse, resolution, job],
-  { timers: "machines:fire" },
+  { timers: internal.machines.fire },
 );
 
 // Every machine's timers. One delivery each: if its step throws, the job
@@ -30,3 +31,7 @@ export const rearmTimer = internalMutation({
   args: { machine: v.string(), id: v.string(), event: v.string() },
   handler: machines.rearmTimer,
 });
+
+// Operator recovery and bounded retention, separate from provider inboxes.
+export const overdueTimers = internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
+export const pruneHistory = internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

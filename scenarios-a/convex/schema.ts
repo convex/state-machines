@@ -7,7 +7,7 @@ import { fulfillmentState, orderLine, paymentState } from "./order/states";
 import { plan, subscriptionState } from "./subscription/states";
 import { firstResponseState, lifecycleState, resolutionState } from "./ticket/states";
 
-// Five scenarios on the v4 library, in one app. Each machine's states are a
+// Five scenarios on the v5 library, in one app. Each machine's states are a
 // union from its scenario's states.ts, on `state`, or on `<name>State` when a
 // row holds several machines. Nothing else about a machine is on the row: its
 // timers and history are the library's two tables, spread in first.

@@ -11,8 +11,8 @@ import { review } from "./review";
 // who may do what is the machines' roles.
 
 export const createDocument = mutation({
-  args: { title: v.string() },
-  handler: async (ctx, { title }) => await review.create(ctx, { ownerId: (await actorOf(ctx)).id, title }, { type: "CREATE" }),
+  args: { event: v.optional(review.startEvents.owner), title: v.string() },
+  handler: async (ctx, { event, title }) => await review.create(ctx, { ownerId: (await actorOf(ctx)).id, title }, event ?? { type: "CREATE" }),
 });
 
 export const submit = mutation({

@@ -6,7 +6,7 @@ import schema from "../schema";
 // An AI generation job, on `jobs.state`. Its user enqueues and cancels it
 // (the `owner` role). Workers outside Convex claim queued jobs (START), send
 // heartbeats while they run, and report how it went: all server events, sent
-// with sendServer from the internal endpoints. A user has many jobs, and at
+// with send from the internal endpoints. A user has many jobs, and at
 // most 3 running at once: a guard that counts the user's other running rows,
 // in the same transaction as the step, so two claims at once can't both take
 // the third slot.
@@ -24,13 +24,25 @@ const MAX_RUNS = BACKOFF_MS.length + 1;
 const STALLED = "The worker stopped sending heartbeats.";
 
 // What v3's `live` group did: queued, running and retrying can be cancelled.
-const cancel = { to: "cancelled", effect: "cancel", label: "Cancel" } as const;
+const cancellable = { CANCEL: { to: "cancelled", effect: "cancel" } } as const;
 
 export const job = defineMachine(
   schema,
   {
     name: "job",
     table: "jobs",
+    // No job-history reader: keep diagnostics, skip every heartbeat step.
+    history: false,
+    labels: {
+      ENQUEUE: "Enqueue",
+      CANCEL: "Cancel",
+      START: "Claimed",
+      HEARTBEAT: "Heartbeat",
+      SUCCEEDED: "Succeeded",
+      FAILED: "Failed",
+      STALLED: "Stalled",
+      RETRY_DUE: "Backoff over",
+    },
     callers: { owner: "Only the job's owner can do that." },
     events: {
       owner: { ENQUEUE: {}, CANCEL: {} },
@@ -50,34 +62,34 @@ export const job = defineMachine(
     },
 
     states: {
-      start: { on: { ENQUEUE: { to: "queued", effect: "enqueue", label: "Enqueue" } } },
+      start: { on: { ENQUEUE: { to: "queued", effect: "enqueue" } } },
       queued: {
         label: "Queued",
-        on: { START: { to: "running", guard: "underLimit", effect: "claim", label: "Claimed" }, CANCEL: cancel },
+        on: { START: { to: "running", guard: "underLimit", effect: "claim" }, ...cancellable },
       },
       running: {
         label: "Running",
         timers: { STALLED: { at: "deadline" } },
         on: {
           // Stays running, with a later deadline: the timer moves with it.
-          HEARTBEAT: { guard: "currentRun", effect: "beat", label: "Heartbeat" },
-          SUCCEEDED: { to: "succeeded", guard: "currentRun", effect: "succeed", label: "Succeeded" },
+          HEARTBEAT: { guard: "currentRun", effect: "beat" },
+          SUCCEEDED: { to: "succeeded", guard: "currentRun", effect: "succeed" },
           FAILED: [
-            { to: "retrying", guard: ["currentRun", "retriesLeft"], effect: "backOff", label: "Failed" },
-            { to: "failed", guard: "currentRun", effect: "giveUp", label: "Failed, none left" },
+            { to: "retrying", guard: ["currentRun", "retriesLeft"], effect: "backOff" },
+            { to: "failed", guard: "currentRun", effect: "giveUp" },
           ],
           // No heartbeat: retried as if it had failed.
           STALLED: [
-            { to: "retrying", guard: "retriesLeft", effect: "backOff", label: "Stalled" },
-            { to: "failed", effect: "giveUp", label: "Stalled, none left" },
+            { to: "retrying", guard: "retriesLeft", effect: "backOff" },
+            { to: "failed", effect: "giveUp" },
           ],
-          CANCEL: cancel,
+          ...cancellable,
         },
       },
       retrying: {
         label: "Backing off",
         timers: { RETRY_DUE: { at: "retryAt" } },
-        on: { RETRY_DUE: { to: "queued", effect: "requeue", label: "Backoff over" }, CANCEL: cancel },
+        on: { RETRY_DUE: { to: "queued", effect: "requeue" }, ...cancellable },
       },
       succeeded: { label: "Succeeded" },
       failed: { label: "Failed" },

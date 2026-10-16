@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { advance, created, errorOf, historyOf, initConvexTest, timersOf } from "../test.setup";
+import { review } from "./review";
 import { approval, ESCALATE_AFTER_MS } from "./approval";
 
 // Scenario 3: document approval. A document's review, and one approval row
@@ -50,19 +51,14 @@ describe("the join", () => {
   test("three approvers: the last approval approves the document, in its own transaction", async () => {
     const s = await setup();
     // Each approval was born by the review's SUBMIT, pending for 48 hours.
-    expect((await s.approvals()).map((row) => [row.approverId, row.state])).toEqual(
-      ["ana", "ben", "cat"].map((id) => [id, { kind: "pending", overdueAt: Date.now() + ESCALATE_AFTER_MS }]),
-    );
+    expect((await s.approvals()).map((row) => [row.approverId, row.state])).toEqual(["ana", "ben", "cat"].map((id) => [id, { kind: "pending" }]));
     // Each approval tells the document; the guard says it isn't the last yet.
     expect(await s.approve("ana")).toMatchObject({
       to: "approved",
-      sent: [{ machine: "review", event: "APPROVED", status: "done", to: "in_review" }],
     });
     await s.approve("ben");
     expect((await s.document()).state.kind).toBe("in_review");
-    expect(await s.approve("cat")).toMatchObject({
-      sent: [{ machine: "review", event: "APPROVED", status: "done", to: "approved" }],
-    });
+    expect(await s.approve("cat")).toMatchObject({ status: "done", to: "approved" });
     expect((await s.document()).state).toMatchObject({ kind: "approved", round: 1 });
     // "Others still to decide" is still a step: the birth, the submit, then three approvals.
     expect((await historyOf(s.t, "review", s.documentId)).map((step) => `${step.from}>${step.to}`)).toEqual([
@@ -83,11 +79,6 @@ describe("the join", () => {
     expect(await s.reject("ben", "The travel line is double counted.")).toMatchObject({
       status: "done",
       to: "rejected",
-      sent: [
-        { machine: "review", event: "REJECTED", status: "done", to: "rejected" },
-        { machine: "approval", id: ana, event: "ROUND_CLOSED", status: "ignored", reasons: ["Approved is final. Nothing more can happen."] },
-        { machine: "approval", id: cat, event: "ROUND_CLOSED", status: "done", to: "cancelled" },
-      ],
     });
     // The reason came with the link.
     expect((await s.document()).state).toEqual({
@@ -101,7 +92,8 @@ describe("the join", () => {
     expect((await historyOf(s.t, "review", s.documentId)).at(-1)).toMatchObject({
       event: "REJECTED",
       by: `approval:${await s.idOf("ben")}`,
-      ignored: [`approval ${ana} refused ROUND_CLOSED: Approved is final. Nothing more can happen.`],
+      kind: "ignored",
+      reasons: [`approval ${ana} refused ROUND_CLOSED: Approved is final. Nothing more can happen.`],
     });
     expect((await s.approvals()).map((row) => row.state.kind)).toEqual(["approved", "rejected", "cancelled"]);
     // Cat's escalation timer went with her pending state.
@@ -150,7 +142,7 @@ describe("who can decide", () => {
     });
     // Nor add an approver: REQUEST, the approval's start, is the review's too (v3 let any mutation create one).
     const fields = { documentId: s.documentId, round: 1, approverId: "mallory" };
-    expect(await errorOf(s.t.run((ctx) => approval.createServer(ctx, fields, { type: "REQUEST" } as never)))).toMatchObject({
+    expect(await errorOf(s.t.run((ctx) => approval.create(ctx, fields, { type: "REQUEST" } as never)))).toMatchObject({
       code: "INVALID_EVENT",
     });
     expect(await s.approvals()).toHaveLength(3);
@@ -185,7 +177,7 @@ describe("who can decide", () => {
     });
     expect(await reassign(s.as("root", ["admin"]), "dan")).toMatchObject({ from: "pending", to: "pending" });
     expect(await s.decisionOf("dan")).toMatchObject({ approverId: "dan", state: { kind: "pending" } });
-    // Staying in pending moved the OVERDUE timer, because it's at `overdueAt`.
+    // Re-entering pending restarts its native `after` timer.
     expect(await timersOf(s.t, "approval", anas)).toMatchObject([{ event: "OVERDUE", dueAt: Date.now() + ESCALATE_AFTER_MS }]);
     expect(await s.notifications("dan")).toMatchObject([{ text: 'Please review "Q3 budget".' }]);
     expect(await errorOf(s.approve("ana"))).toMatchObject({ code: "NOT_FOUND" });
@@ -224,10 +216,34 @@ test("a link with the wrong table's ID compiles, then rolls back the decision, h
   const s = await setup(["ana"]);
   const id = await s.idOf("ana");
   const before = await timersOf(s.t, "approval", id);
-  vi.spyOn(approval.implementation.links["review.APPROVED"], "to").mockReturnValue(id);
-  expect(await errorOf(s.approve("ana"))).toMatchObject({ code: "LINK_REFUSED" });
+  vi.spyOn(approval.implementation.links["review.APPROVED"], "targets").mockReturnValue(id);
+  expect(await errorOf(s.approve("ana"))).toMatchObject({ code: "LINK_TARGET" });
   expect((await s.document()).state.kind).toBe("in_review");
   expect((await s.decisionOf("ana"))!.state.kind).toBe("pending");
   expect(await timersOf(s.t, "approval", id)).toEqual(before);
   expect((await historyOf(s.t, "approval", id)).map((step) => step.event)).toEqual(["REQUEST"]);
+});
+
+test("fan-out resolves payload per target and receivers get the review as from", async () => {
+  const s = await setup();
+  await s.approve("ana");
+  const link = review.implementation.links["approval.ROUND_CLOSED"];
+  const originalPayload = link.payload;
+  const payload = vi.fn((_args: { target: string }) => ({}));
+  link.payload = payload;
+  const originalClose = approval.implementation.effects.close;
+  const close = vi.spyOn(approval.implementation.effects, "close").mockImplementation(async (ctx, args) => {
+    expect(args.from).toEqual({ machine: "review", id: s.documentId });
+    expect(await ctx.db.get("documents", s.documentId)).toMatchObject({ state: { kind: "rejected" } });
+    return await originalClose(ctx, args);
+  });
+  try {
+    await s.reject("ben", "No.");
+    expect(payload.mock.calls.map((args) => args[0].target).sort()).toEqual([await s.idOf("ana"), await s.idOf("cat")].sort());
+    // Ana refused ROUND_CLOSED, but its payload was still resolved for her.
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    if (originalPayload) link.payload = originalPayload;
+    else delete link.payload;
+  }
 });

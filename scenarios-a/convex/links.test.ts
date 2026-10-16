@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { checkLinks } from "../../convex/lib/machine";
+import { machines } from "./machines";
 import { approval } from "./approval/approval";
 import { review } from "./approval/review";
 import { job } from "./job/job";
@@ -24,5 +24,28 @@ test("every declared link names an event its target receives from the sender, an
     "tickets.resolutionState",
     "jobs.state",
   ]);
-  expect(checkLinks(all.map((machine) => machine.manifest))).toEqual([]);
+  expect(machines.manifests).toHaveLength(9);
+  expect(machines.manifests.map((item) => item.name)).toEqual(all.map((item) => item.name));
+});
+
+test("constant fragments expand into every intended state in all five scenarios", () => {
+  const sources = (machine: (typeof machines.manifests)[number], event: string) =>
+    machine.transitions
+      .filter((step) => step.event === event)
+      .map((step) => step.from)
+      .sort();
+  for (const [name, event, states] of [
+    ["payment", "CANCEL", ["awaiting", "authorised"]],
+    ["subscription", "CANCEL", ["trialing", "active", "past_due", "charging", "grace", "paused"]],
+    ["approval", "APPROVE", ["pending", "escalated"]],
+    ["lifecycle", "SOLVE", ["open", "pending_customer", "on_hold"]],
+    ["job", "CANCEL", ["queued", "running", "retrying"]],
+  ] as const)
+    expect(
+      sources(
+        machines.manifests.find((machine) => machine.name === name)!,
+        event,
+      ),
+      name,
+    ).toEqual([...states].sort());
 });

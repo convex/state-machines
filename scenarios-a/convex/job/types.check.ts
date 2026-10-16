@@ -1,3 +1,4 @@
+import type { InternalCtx } from "../../../convex/lib/machine";
 import { defineMachine } from "../../../convex/lib/machine";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../functions";
@@ -7,6 +8,7 @@ import { job } from "./job";
 // Compile-time checks for scenario 5. Nothing runs this file. Each
 // expected error must really be an error when this app typechecks.
 declare const ctx: MutationCtx;
+declare const server: MutationCtx & InternalCtx;
 declare const jobId: Id<"jobs">;
 
 export async function writes() {
@@ -33,15 +35,15 @@ export async function creating() {
 
 export async function senders() {
   await job.send(ctx, jobId, { type: "CANCEL" });
-  await job.sendServer(ctx, jobId, { type: "HEARTBEAT", attempt: 1 });
-  // @ts-expect-error a worker's report needs sendServer
+  await job.send(server, jobId, { type: "HEARTBEAT", attempt: 1 });
+  // @ts-expect-error a worker's report needs the internal ctx
   await job.send(ctx, jobId, { type: "SUCCEEDED", attempt: 1, output: "x" });
   // @ts-expect-error the timer's event comes only from its timer
-  await job.sendServer(ctx, jobId, { type: "STALLED" });
+  await job.send(ctx, jobId, { type: "STALLED" });
   // @ts-expect-error inspect no longer accepts server events, even for internal callers
-  await job.inspect(ctx, jobId, [{ type: "START", workerId: "w1" }]);
-  // Allowed by the types on any mutation ctx. The lint rule must police this.
-  await job.sendServer(ctx, jobId, { type: "CANCEL" });
+  await job.inspect(server, jobId, [{ type: "START", workerId: "w1" }]);
+  // Role events remain callable, but internal code must still pass the role check.
+  await job.send(server, jobId, { type: "CANCEL" });
 }
 
 // Guarded alternatives still compile; an error is reported on its item.
@@ -87,3 +89,13 @@ defineMachine(
   },
   code,
 );
+
+// Birth events have their own validator and cannot be sent to an existing row.
+// @ts-expect-error ENQUEUE belongs to create, not send
+job.send(ctx, jobId, { type: "ENQUEUE" });
+// @ts-expect-error purge requires the internal brand
+job.purge(ctx, jobId);
+job.purge(server, jobId, { force: true });
+// @ts-expect-error removing the method name cannot remove the internal boundary
+const forged: Parameters<typeof job.send<typeof ctx>>[2] = { type: "START", workerId: "w1" };
+export { forged };

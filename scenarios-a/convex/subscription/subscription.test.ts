@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
-import { advance, created, errorOf, historyOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, created, errorOf, historyOf, initConvexTest, internalRun, timersOf } from "../test.setup";
 import { DAY, GRACE_MS, PERIOD_MS, TRIAL_MS, subscription } from "./subscription";
 
 // Scenario 2: a SaaS subscription. The trial, the dunning retries and pauses
@@ -232,15 +232,18 @@ describe("what v4 checks, and what it doesn't", () => {
   test("an effect that spreads the old state into another one: its timer's one delivery fails, and stays failed until rearmed", async () => {
     const s = await activeSetup();
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" });
-    // This compiles (a spread skips excess-property checks), and carries
-    // past_due's nextRetryAt into charging. The runtime check names the effect.
+    // v5 catches this statically (types.check.ts). Cast past it to prove that
+    // deployed JavaScript still fails safely and exposes the failed timer.
     const spread = vi
       .spyOn(subscription.implementation.effects, "retryCharge")
-      .mockImplementation(async (_ctx, { state }) => ({ ...state, kind: "charging" }));
+      .mockImplementation(async (_ctx, { state }) => ({ ...state, kind: "charging" }) as never);
     await advance(s.t, DAY + 60_000, 1_000);
     expect((await s.state()).kind).toBe("past_due");
     expect(spread).toHaveBeenCalledTimes(1); // v3 retried it 5 times, then marked it stuck
-    expect(await s.t.run((ctx) => subscription.inspect(ctx, s.id))).toMatchObject({ timers: [{ event: "RETRY_DUE", job: "failed" }] });
+    expect(await s.t.run((ctx) => subscription.inspect(ctx, s.id))).toMatchObject({ timers: [{ event: "RETRY_DUE", jobState: "failed" }] });
+    expect(await s.t.query(internal.machines.overdueTimers, {})).toMatchObject([
+      { machine: "subscription", id: s.id, event: "RETRY_DUE", jobState: "failed" },
+    ]);
     // The fix ships; an operator rearms the timer, and it delivers.
     spread.mockRestore();
     await s.t.mutation(internal.machines.rearmTimer, { machine: "subscription", id: s.id, event: "RETRY_DUE" });
@@ -274,8 +277,8 @@ describe("what v4 checks, and what it doesn't", () => {
 test("a direct server send updates the watermark too, so an older endpoint webhook can't undo it", async () => {
   const s = await activeSetup();
   const now = Date.now();
-  await s.t.run((ctx) =>
-    subscription.sendServer(ctx, s.id, {
+  await internalRun(s.t, (ctx) =>
+    subscription.send(ctx, s.id, {
       type: "RENEWED",
       occurredAt: now,
       periodStart: now,
@@ -301,4 +304,17 @@ test("expectedState doesn't notice a plan change now that plan lives outside the
     status: "done",
   });
   expect(await s.adjustments()).toHaveLength(2);
+});
+
+test("an unknown extra field through a spread still compiles but fails runtime validation", async () => {
+  const s = await activeSetup();
+  vi.spyOn(subscription.implementation.effects, "renew").mockImplementation(async (_ctx, { event }) => {
+    const extra = { surprise: true };
+    return { ...extra, kind: "active", periodStart: event.periodStart, periodEnd: event.periodEnd };
+  });
+  const now = Date.now();
+  expect(await errorOf(s.webhook("unknown-field", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }))).toMatchObject(
+    { code: "WRONG_STATE" },
+  );
+  expect(await s.t.run((ctx) => ctx.db.query("providerEvents").collect())).toEqual([]);
 });

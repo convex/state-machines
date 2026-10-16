@@ -5,7 +5,8 @@ import schema from "../schema";
 import { approval, MAX_APPROVERS, roundOf } from "./approval";
 
 // A document's review, on `documents.state`. Submitting creates one approval
-// row per approver (`creates: "approval"`, with the effect's `create`), and
+// row per approver, declared with its machine and REQUEST start event;
+// the effect uses its supplied `create`.
 // each decision comes back as a link from it. The join: APPROVED moves the
 // document only when every approval of the round is approved (a guard that
 // reads them); REJECTED moves it at once, with the reason in its payload,
@@ -14,13 +15,14 @@ import { approval, MAX_APPROVERS, roundOf } from "./approval";
 // are recorded in the review's history.
 
 // From draft, or from rejected as the next round.
-const submit = { to: "in_review", guard: "hasApprovers", effect: "submit", creates: "approval", label: "Submit" } as const;
+const submit = { to: "in_review", guard: "hasApprovers", effect: "submit", creates: { machine: "approval", event: "REQUEST" } } as const;
 
 export const review = defineMachine(
   schema,
   {
     name: "review",
     table: "documents",
+    labels: { CREATE: "Create", SUBMIT: "Submit", APPROVED: "Approval received", REJECTED: "Rejected" },
     callers: { owner: "Only the document's owner can do that." },
     events: {
       owner: { CREATE: {}, SUBMIT: { approvers: v.array(v.string()) } },
@@ -33,21 +35,20 @@ export const review = defineMachine(
     },
 
     states: {
-      start: { on: { CREATE: { to: "draft", label: "Create" } } },
+      start: { on: { CREATE: { to: "draft" } } },
       draft: { label: "Draft", on: { SUBMIT: submit } },
       in_review: {
         label: "In review",
         on: {
           APPROVED: [
-            { to: "approved", guard: "allApproved", effect: "approve", label: "Last approval" },
+            { to: "approved", guard: "allApproved", effect: "approve" },
             // Stays: nothing changes but the history.
-            { label: "Others still to decide" },
+            {},
           ],
           REJECTED: {
             to: "rejected",
             effect: "reject",
             sends: [{ machine: "approval", event: "ROUND_CLOSED", onRefused: "ignore" }],
-            label: "Rejected",
           },
         },
       },
@@ -59,11 +60,8 @@ export const review = defineMachine(
     callers: { owner: signedInAs("ownerId") },
     guards: {
       hasApprovers: (_ctx, { event }) =>
-        event.approvers.length > 0 &&
-        event.approvers.length <= MAX_APPROVERS &&
-        new Set(event.approvers).size === event.approvers.length,
-      allApproved: async (ctx, { id, state }) =>
-        (await roundOf(ctx.db, id, state.round)).every((item) => item.state.kind === "approved"),
+        event.approvers.length > 0 && event.approvers.length <= MAX_APPROVERS && new Set(event.approvers).size === event.approvers.length,
+      allApproved: async (ctx, { id, state }) => (await roundOf(ctx.db, id, state.round)).every((item) => item.state.kind === "approved"),
     },
     effects: {
       submit: async (_ctx, { id, state, event, create }) => {
@@ -83,7 +81,7 @@ export const review = defineMachine(
     links: {
       // The round's other approvals: a fan-out, found by a query.
       "approval.ROUND_CLOSED": {
-        to: async ({ db, id, state, event }) =>
+        targets: async ({ db, id, state, event }) =>
           (await roundOf(db, id, state.round)).filter((item) => item.approverId !== event.approverId).map((item) => item._id),
       },
     },

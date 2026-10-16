@@ -11,9 +11,9 @@ import { subscription } from "./subscription";
 
 // A trial starts at once. There's nothing to charge for 14 days.
 export const subscribe = mutation({
-  args: { plan },
-  handler: async (ctx, { plan }) =>
-    await subscription.create(ctx, { accountId: (await actorOf(ctx)).id, plan, providerEventAt: 0 }, { type: "SUBSCRIBE" }),
+  args: { event: v.optional(subscription.startEvents.customer), plan },
+  handler: async (ctx, { event, plan }) =>
+    await subscription.create(ctx, { accountId: (await actorOf(ctx)).id, plan, providerEventAt: 0 }, event ?? { type: "SUBSCRIBE" }),
 });
 
 // The customer's events, one endpoint: CHANGE_PLAN, PAUSE, RESUME, CANCEL.
@@ -29,7 +29,7 @@ export const providerEvent = internalMutation({
   args: { subscriptionId: v.id("subscriptions"), eventId: v.string(), event: subscription.events.server },
   handler: async (ctx, { subscriptionId, eventId, event }) =>
     (await firstDelivery(ctx, `subscription:${eventId}`, { subscriptionId, event }))
-      ? await subscription.sendServer(ctx, subscriptionId, event)
+      ? await subscription.send(ctx, subscriptionId, event)
       : { status: "duplicate" as const },
 });
 

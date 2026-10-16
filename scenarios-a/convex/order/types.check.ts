@@ -43,7 +43,7 @@ export async function writes() {
   await ctx.db.patch("orders", orderId, { paymentState: { kind: "awaiting" } });
   // @ts-expect-error orders are created by a machine's create()
   await ctx.db.insert("orders", {} as never);
-  // @ts-expect-error delete must go through remove()
+  // @ts-expect-error delete must go through internal purge()
   await ctx.db.delete("orders", orderId);
   // @ts-expect-error the library's own tables are protected too
   await ctx.db.insert("machineHistory", {} as never);
@@ -74,7 +74,7 @@ defineMachine(
 );
 
 // Link names are still checked by the catalog rather than against target types.
-// This compiles. checkLinks rejects it when assembled with the payment machine.
+// This compiles. defineMachines rejects it when assembled with the payment machine.
 defineMachine(
   schema,
   {
@@ -82,11 +82,11 @@ defineMachine(
     states: {
       start: { on: { PLACE: { to: "unfulfilled" } } },
       unfulfilled: {},
-      packed: { on: { SHIP: { sends: [{ machine: "payment", event: "SHIPPED" }] } } },
+      packed: { on: { SHIP: { sends: [{ machine: "payment", event: "SHIPPED", onRefused: "rollback" }] } } },
       ...ends,
     },
   },
-  { links: { "payment.SHIPPED": { to: () => orderId } } },
+  { links: { "payment.SHIPPED": { targets: () => orderId } } },
 );
 
 type CancelArgs = Parameters<typeof payment.implementation.effects.cancelFree>[1];

@@ -24,7 +24,7 @@ export async function actorOf(ctx: { auth: Auth }): Promise<Actor> {
 /** A role's check: the signed-in user is the one the row names in `field`. */
 export const signedInAs =
   <F extends string>(field: F) =>
-  async (ctx: { auth: Auth }, row: Record<F, string>) =>
+  async (ctx: { auth: Auth }, { row }: { row: Record<F, string> }) =>
     (await identityOf(ctx))?.id === row[field];
 
 /** A role's check: the signed-in user has `role` in their `roles` claim. */

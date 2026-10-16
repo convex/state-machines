@@ -2,6 +2,10 @@
 import { convexTest } from "convex-test";
 import { vi } from "vitest";
 import schema from "./schema";
+import { internalMutation, type MutationCtx } from "./functions";
+import type { GenericMutationCtx } from "convex/server";
+import type { DataModel } from "./_generated/dataModel";
+import type { InternalCtx } from "../../convex/lib/machine";
 
 // Multiple dots in the file name, so the Convex bundler skips this file.
 export const modules = import.meta.glob("./**/*.*s");
@@ -49,7 +53,7 @@ export const timersOf = (t: Test, machine: string, subject: string) =>
   t.run((ctx) =>
     ctx.db
       .query("machineTimers")
-      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
+      .withIndex("by_subject", (q) => q.eq("subject", subject).eq("machine", machine))
       .collect(),
   );
 /** A machine's steps for one row, oldest first, from the library's machineHistory table. */
@@ -60,3 +64,13 @@ export const historyOf = (t: Test, machine: string, subject: string) =>
       .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
       .collect(),
   );
+
+/** Exercise the real internal builder, including its error rethrow. */
+export const internalRun = <R>(t: Pick<Test, "mutation">, handler: (ctx: MutationCtx & InternalCtx) => Promise<R>) =>
+  t.mutation((ctx) => {
+    // Convex exposes _handler at runtime; its published type omits this test hook.
+    const registered = internalMutation({ args: {}, handler }) as unknown as {
+      _handler: (ctx: GenericMutationCtx<DataModel>, args: {}) => Promise<R>;
+    };
+    return registered._handler(ctx, {});
+  });

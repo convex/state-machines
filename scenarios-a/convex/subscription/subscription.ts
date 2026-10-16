@@ -31,14 +31,27 @@ const providerEvent = { occurredAt: v.number() };
 
 // What v3's groups did: one transition, named in each state that has it.
 // `live` is every state but canceled; `owing` is past_due, charging and grace.
-const cancel = { to: "canceled", effect: "cancelRequested", label: "Cancel" } as const;
-const paid = { to: "active", guard: "newer", effect: "renew", label: "Paid" } as const;
+const cancellable = { CANCEL: { to: "canceled", effect: "cancelRequested" } } as const;
+const paid = { RENEWED: { to: "active", guard: "newer", effect: "renew" } } as const;
 
 export const subscription = defineMachine(
   schema,
   {
     name: "subscription",
     table: "subscriptions",
+    labels: {
+      SUBSCRIBE: "Subscribe",
+      CANCEL: "Cancel",
+      RENEWED: "Paid",
+      CHANGE_PLAN: "Change plan",
+      TRIAL_OVER: "Trial ends",
+      PAYMENT_FAILED: "Payment fails",
+      PAUSE: "Pause",
+      RETRY_DUE: "Retry due",
+      GRACE_OVER: "Grace ends",
+      RESUME_DUE: "Resume date",
+      RESUME: "Resume now",
+    },
     callers: { customer: "Only the subscribed account can do that." },
     events: {
       customer: { SUBSCRIBE: {}, CHANGE_PLAN: { plan }, PAUSE: { resumeAt: v.number() }, RESUME: {}, CANCEL: {} },
@@ -56,55 +69,55 @@ export const subscription = defineMachine(
     },
 
     states: {
-      start: { on: { SUBSCRIBE: { to: "trialing", label: "Subscribe" } } },
+      start: { on: { SUBSCRIBE: { to: "trialing" } } },
       trialing: {
         label: "Trialing",
         timers: { TRIAL_OVER: { after: TRIAL_MS } },
         on: {
-          TRIAL_OVER: { to: "active", effect: "startPeriod", label: "Trial ends" },
+          TRIAL_OVER: { to: "active", effect: "startPeriod" },
           // No `to`: stays trialing, and the trial's timer keeps running.
-          CHANGE_PLAN: { guard: "otherPlan", effect: "switchPlan", label: "Change plan" },
-          CANCEL: cancel,
+          CHANGE_PLAN: { guard: "otherPlan", effect: "switchPlan" },
+          ...cancellable,
         },
       },
       active: {
         label: "Active",
         on: {
-          RENEWED: { guard: "newer", effect: "renew", label: "Renewed" },
-          PAYMENT_FAILED: { to: "past_due", guard: "newer", effect: "startDunning", label: "Payment fails" },
-          CHANGE_PLAN: { guard: "otherPlan", effect: "prorate", label: "Change plan" },
-          PAUSE: { to: "paused", guard: "futureDate", effect: "pause", label: "Pause" },
-          CANCEL: cancel,
+          RENEWED: { guard: "newer", effect: "renew" },
+          PAYMENT_FAILED: { to: "past_due", guard: "newer", effect: "startDunning" },
+          CHANGE_PLAN: { guard: "otherPlan", effect: "prorate" },
+          PAUSE: { to: "paused", guard: "futureDate", effect: "pause" },
+          ...cancellable,
         },
       },
       past_due: {
         label: "Past due",
         timers: { RETRY_DUE: { at: "nextRetryAt" } },
-        on: { RETRY_DUE: { to: "charging", effect: "retryCharge", label: "Retry due" }, RENEWED: paid, CANCEL: cancel },
+        on: { RETRY_DUE: { to: "charging", effect: "retryCharge" }, ...paid, ...cancellable },
       },
       charging: {
         label: "Retrying the charge",
         on: {
           PAYMENT_FAILED: [
-            { to: "past_due", guard: ["newer", "retriesLeft"], effect: "nextRetry", label: "Retry fails" },
-            { to: "grace", guard: "newer", effect: "startGrace", label: "Last retry fails" },
+            { to: "past_due", guard: ["newer", "retriesLeft"], effect: "nextRetry" },
+            { to: "grace", guard: "newer", effect: "startGrace" },
           ],
-          RENEWED: paid,
-          CANCEL: cancel,
+          ...paid,
+          ...cancellable,
         },
       },
       grace: {
         label: "Grace period",
         timers: { GRACE_OVER: { at: "endsAt" } },
-        on: { GRACE_OVER: { to: "canceled", effect: "cancelUnpaid", label: "Grace ends" }, RENEWED: paid, CANCEL: cancel },
+        on: { GRACE_OVER: { to: "canceled", effect: "cancelUnpaid" }, ...paid, ...cancellable },
       },
       paused: {
         label: "Paused",
         timers: { RESUME_DUE: { at: "resumeAt" } },
         on: {
-          RESUME_DUE: { to: "active", effect: "resume", label: "Resume date" },
-          RESUME: { to: "active", effect: "resume", label: "Resume now" },
-          CANCEL: cancel,
+          RESUME_DUE: { to: "active", effect: "resume" },
+          RESUME: { to: "active", effect: "resume" },
+          ...cancellable,
         },
       },
       canceled: { label: "Canceled" },

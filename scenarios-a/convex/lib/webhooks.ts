@@ -2,7 +2,7 @@ import { compareValues, ConvexError, type Value } from "convex/values";
 import type { MutationCtx } from "../functions";
 
 // A provider retries a webhook it isn't sure arrived, under the same event
-// ID. v4 keeps no request receipts, so the endpoint keeps the IDs it has
+// ID. v5 keeps no request receipts, so the endpoint keeps the IDs it has
 // seen, in an app table, and a redelivery stops here before any machine sees
 // it. The ID is kept whatever the machine did with the event: a refused
 // event's redelivery is dropped too.

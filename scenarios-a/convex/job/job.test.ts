@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, created, errorOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, created, errorOf, initConvexTest, internalRun, timersOf } from "../test.setup";
 import { BACKOFF_MS, HEARTBEAT_TIMEOUT_MS, job } from "./job";
 
 // Scenario 5: an AI generation job queue. Workers are internal (Convex
@@ -167,7 +167,7 @@ describe("one job", () => {
     await t.claim();
     // v2's first draft had public worker endpoints: anyone could finish a job.
     expect(await errorOf(t.ana.run((ctx) => job.send(ctx, id, { type: "SUCCEEDED", attempt: 1, output: "x" } as never)))).toMatchObject({
-      code: "INVALID_EVENT",
+      code: "INTERNAL_ONLY",
     });
     expect((await t.state(id)).kind).toBe("running");
   });
@@ -187,8 +187,8 @@ describe("many jobs", () => {
     // v4's inspect only lists role events. Operators can't inspect START,
     // even with a payload: the limit is only explained by trying a send.
     const steps = await t.ana.query(api.job.jobs.nextSteps, { jobId: anas[3] });
-    expect(steps!.events.map((step) => step.event)).toEqual(["ENQUEUE", "CANCEL"]);
-    expect(await t.t.run((ctx) => job.sendServer(ctx, anas[3], { type: "START", workerId: "w4" }))).toMatchObject({
+    expect(steps!.events.map((step) => step.event)).toEqual(["CANCEL"]);
+    expect(await internalRun(t.t, (ctx) => job.send(ctx, anas[3], { type: "START", workerId: "w4" }))).toMatchObject({
       status: "rejected",
       code: "guard_blocked",
       reasons: ["3 of this user's jobs are already running."],
@@ -209,7 +209,7 @@ describe("many jobs", () => {
     await advance(t.t, BACKOFF_MS[0] + 500);
     await t.claim();
     const now = Date.now();
-    await t.t.run((ctx) => job.sendServer(ctx, id, { type: "FAILED", attempt: 2, error: "boom" }));
+    await internalRun(t.t, (ctx) => job.send(ctx, id, { type: "FAILED", attempt: 2, error: "boom" }));
     expect(await t.state(id)).toMatchObject({ kind: "retrying", retryAt: now + BACKOFF_MS[1] });
     expect(await t.timers(id)).toMatchObject([{ event: "RETRY_DUE", dueAt: now + BACKOFF_MS[1] }]);
     await advance(t.t, BACKOFF_MS[0] + 500);

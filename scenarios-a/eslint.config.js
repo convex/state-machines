@@ -2,7 +2,7 @@ import tseslint from "typescript-eslint";
 import machines from "../eslint-rules/index.js";
 
 // This app has its own DataModel. The root deliberately skips scenario
-// ports, so run the v4 rules here, including the sendServer boundary.
+// ports, so run the v5 rules here; the internal ctx enforces the server boundary.
 export default [
   { ignores: ["convex/_generated/**", "node_modules/**"] },
   {
@@ -16,7 +16,6 @@ export default [
     rules: {
       "machines/no-optional-on-machine-tables": "error",
       "machines/no-direct-state-writes": "error",
-      "machines/server-sends-in-internal": "error",
       "machines/require-disable-reason": "error",
       "@typescript-eslint/no-explicit-any": "error",
     },
@@ -42,6 +41,6 @@ export default [
   {
     // These deliberately exercise the mistakes the types and runtime refuse.
     files: ["convex/**/*.test.ts", "convex/**/types.check.ts", "convex/writes.fixture.ts"],
-    rules: { "machines/no-direct-state-writes": "off", "machines/server-sends-in-internal": "off" },
+    rules: { "machines/no-direct-state-writes": "off" },
   },
 ];
