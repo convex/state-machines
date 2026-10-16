@@ -24,6 +24,10 @@ assert<Equal<ProjectKind, "noApp" | "building" | "failed" | "ready" | "editing" 
 assert<Equal<Doc<"projects">["state"]["kind"], ProjectKind>>();
 // Illegal combinations aren't representable: only ready and editing have `current`.
 assert<Equal<Extract<Doc<"projects">["state"], { current: unknown }>["kind"], "ready" | "editing">>();
+// A version's model is one of MODELS, from the one const: no cast, and no model the fallbacks don't know.
+assert<Equal<Extract<Doc<"versions">["state"], { kind: "building" }>["model"], "primary" | "fallback" | "last-resort">>();
+// @ts-expect-error a model that isn't in MODELS
+export const unknownModel: Doc<"versions">["state"] = { kind: "building", model: "gpt" };
 
 // An endpoint takes one role's events that a row takes. CREATE only makes a
 // project, so it's in the start events' validator, not this one. What a

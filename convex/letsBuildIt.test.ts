@@ -263,7 +263,7 @@ describe("the watchdog: the version's own timer, on the real scheduler", () => {
     await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
     expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: 0 });
     expect(await t.timersOf(v1)).toEqual([]);
-    expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "ignored", reasons: [`project ${t.projectId} refused BUILD_FAILED: No projects row ${t.projectId}.`] });
+    expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "ignored", reasons: [`project ${t.projectId} refused BUILD_FAILED: No projects row with that ID.`] });
   });
 });
 
@@ -403,7 +403,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     // v4 rolled the DELETE back here, forever: CANCEL's receiver was gone.
     expect((await t.inspect())!.events.find((step) => step.event === "DELETE")).toMatchObject({ allowed: true });
     expect(await t.send(DELETE)).toMatchObject({ status: "done", from: "building", to: "deleted" });
-    expect((await t.history()).at(-1)).toMatchObject({ kind: "ignored", event: "DELETE", reasons: [`version ${v1} refused CANCEL: No versions row ${v1}.`] });
+    expect((await t.history()).at(-1)).toMatchObject({ kind: "ignored", event: "DELETE", reasons: [`version ${v1} refused CANCEL: No versions row with that ID.`] });
   });
 
   test("#753: a step that fails halfway rolls back whole: no state, no timer change, no link", async () => {

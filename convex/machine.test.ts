@@ -490,7 +490,7 @@ describe("links", () => {
     await t.run((ctx) => room.purge(internal(ctx), roomId));
     const last = await created(t.run((ctx) => guest.create(ctx, { roomId, name: "Lee" }, { type: "ARRIVE" })));
     expect(await t.run((ctx) => guest.send(ctx, last, { type: "LEAVE" }))).toMatchObject({ status: "done", to: "left" });
-    expect((await history(t, "guest", last)).at(-1)).toMatchObject({ kind: "ignored", reasons: [`room ${roomId} refused GUEST_LEFT: No rooms row ${roomId}.`] });
+    expect((await history(t, "guest", last)).at(-1)).toMatchObject({ kind: "ignored", reasons: [`room ${roomId} refused GUEST_LEFT: No rooms row with that ID.`] });
   });
 
   test("an ignore link's receiver steps in a sub-transaction: when it throws, its writes are undone and the sender's step stands", async () => {

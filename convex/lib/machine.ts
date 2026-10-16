@@ -865,7 +865,7 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
       const db = raw(ctx);
       validEvent(event, by, db);
       const row = await loadRow(db, id);
-      if (!row && by.kind === "link") return rejected("NOT_ACCEPTED", [`No ${table} row ${id}.`]);
+      if (!row && by.kind === "link") return rejected("NOT_ACCEPTED", [`No ${table} row with that ID.`]);
       if (!row) fail("NOT_FOUND", `No ${table} row with that ID.`);
       const state = row[field] as State;
       const refused = await allowed(ctx, by, id, row);
