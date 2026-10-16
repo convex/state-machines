@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { BUILD_COST, BUILD_TIMEOUT_MS, EDIT_COST } from "./lib/letsBuildIt";
-import { checkLinks } from "./lib/machine";
+import { defineMachines } from "./lib/machine";
 import { machines } from "./machines";
 import { project } from "./project";
-import { advance, initConvexTest } from "./test.setup";
+import schema from "./schema";
+import { advance, asInternal, initConvexTest } from "./test.setup";
 import { version } from "./version";
 
 // Let's Build It on two linked machines, on convex-test: a real scheduler
@@ -14,6 +15,8 @@ import { version } from "./version";
 // whose stage follows its versions, and the reviewers' reproductions.
 
 type ProjectEvent = (typeof project)["events"]["owner"]["type"];
+type Ctx = Parameters<Parameters<ReturnType<typeof initConvexTest>["run"]>[0]>[0];
+const internalCtx = (ctx: Ctx) => asInternal(machines, ctx);
 type VersionEvent = (typeof version)["events"]["server"]["type"];
 const START = 40;
 
@@ -67,7 +70,7 @@ async function setup(startCredits = START) {
   };
   const timersOf = (versionId: Id<"versions">) =>
     base.run(async (ctx) =>
-      (await ctx.db.query("machineTimers").withIndex("by_subject", (q) => q.eq("machine", "version").eq("subject", versionId)).collect()).map(
+      (await ctx.db.query("machineTimers").withIndex("by_subject", (q) => q.eq("subject", versionId).eq("machine", "version")).collect()).map(
         ({ event, dueAt, job }) => ({ event, dueAt, job }),
       ),
     );
@@ -76,9 +79,10 @@ async function setup(startCredits = START) {
     base.mutation(internal.projects.report, { versionId: versionId ?? (await building()), event, reportId });
   const succeed = async () => expect((await report(SUCCEEDED)).status).toBe("done");
   const inspect = () => t.query(api.projects.nextSteps, { projectId });
-  const history = () =>
-    base.run((ctx) => ctx.db.query("machineHistory").withIndex("by_subject", (q) => q.eq("machine", "project").eq("subject", projectId)).collect());
-  return { t, base, accountId, projectId, send, sendAll, row, state, credits, versions, building, timersOf, report, succeed, inspect, history };
+  const historyOf = (machine: string, subject: string) =>
+    base.run((ctx) => ctx.db.query("machineHistory").withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject)).collect());
+  const history = () => historyOf("project", projectId);
+  return { t, base, accountId, projectId, send, sendAll, row, state, credits, versions, building, timersOf, report, succeed, inspect, history, historyOf };
 }
 
 describe("the build lifecycle", () => {
@@ -117,12 +121,7 @@ describe("the build lifecycle", () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
-    expect(await t.report(failed("Out of tokens"))).toMatchObject({
-      status: "done",
-      from: "building",
-      to: "failed",
-      sent: [{ machine: "project", id: t.projectId, event: "BUILD_FAILED", status: "done", to: "failed" }],
-    });
+    expect(await t.report(failed("Out of tokens"))).toEqual({ status: "done", from: "building", to: "failed" });
     expect((await t.versions())[0].state).toEqual({ kind: "failed", model: "primary", error: "Out of tokens", refunded: BUILD_COST });
     expect(await t.state()).toEqual({ kind: "failed", lastBuild: v1 });
     expect(await t.credits()).toBe(START);
@@ -148,7 +147,7 @@ describe("the build lifecycle", () => {
     type Walk = { send?: ProjectEvent; report?: VersionEvent };
     const walk: Walk[] = [{ send: BUILD }, { report: failed() }, { send: RETRY }, { report: SUCCEEDED }, { send: edit() }, { report: SUCCEEDED }];
     for (const next of walk) {
-      // EDIT has a payload, so inspect tries the one the page would send.
+      // EDIT has a payload. Inspect tries the one the page would send, or answers without one.
       const inspection = (await t.inspect())!;
       const tried = (await t.t.run((ctx) => project.inspect(ctx, t.projectId, [edit()])))!;
       for (const step of tried.events) {
@@ -162,8 +161,8 @@ describe("the build lifecycle", () => {
           .catch((error: ConvexError<{ thrownAway: string }>) => error.data.thrownAway);
         expect(outcome, `${step.event} while ${tried.kind}`).toBe(step.allowed === true ? "done" : "rejected");
       }
-      // Without a payload to try, EDIT says it needs one when it's possible here.
-      expect(inspection.events.find((step) => step.event === "EDIT")!.allowed).toBe(inspection.kind === "ready" ? "needs_input" : false);
+      // Without a payload to try: EDIT's guard doesn't read the prompt, so inspect still answers.
+      expect(inspection.events.find((step) => step.event === "EDIT")!.allowed).toBe(inspection.kind === "ready");
       if (next.send) await t.sendAll(next.send);
       else expect((await t.report(next.report!)).status).toBe("done");
     }
@@ -269,8 +268,12 @@ describe("the watchdog: the version's own timer, on the real scheduler", () => {
     expect(await t.t.query(api.projects.versionSteps, { versionId: v1 })).toMatchObject({
       kind: "building",
       events: [],
-      timers: [{ event: "TIMED_OUT", job: "failed" }],
+      timers: [{ event: "TIMED_OUT", jobState: "failed" }],
     });
+    // An operator finds it without knowing the row (Fable, Astra, Muse).
+    expect(await t.base.query(internal.machines.overdueTimers, {})).toEqual([
+      { machine: "version", id: v1, event: "TIMED_OUT", dueAt: expect.any(Number), jobState: "failed" },
+    ]);
     // The operator retries it, now the payments service is back.
     await t.base.mutation(internal.machines.rearmTimer, { machine: "version", id: v1, event: "TIMED_OUT" });
     await advance(t.base, 100);
@@ -300,11 +303,10 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     await t.sendAll(BUILD);
     const v1 = await t.building();
     const [{ job }] = await t.timersOf(v1);
-    const result = await t.send(DELETE);
-    // One link, project to version. CANCEL sends nothing back.
-    expect(result).toMatchObject({ status: "done", to: "deleted", sent: [{ machine: "version", id: v1, event: "CANCEL", status: "done", to: "cancelled" }] });
-    expect(result.status === "done" && result.sent).toHaveLength(1);
+    expect(await t.send(DELETE)).toEqual({ status: "done", from: "building", to: "deleted" });
     expect(await t.state()).toEqual({ kind: "deleted", deletedAt: expect.any(Number) });
+    // One link, project to version. CANCEL sends nothing back.
+    expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "step", event: "CANCEL", from: "building", to: "cancelled", by: `project:${t.projectId}` });
     expect((await t.versions())[0].state).toEqual({ kind: "cancelled", refunded: BUILD_COST });
     expect(await t.credits()).toBe(START);
     expect((await t.base.run((ctx) => ctx.db.system.get(job)))!.state.kind).toBe("canceled");
@@ -327,7 +329,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     const t = await setup();
     await t.sendAll(BUILD);
     await t.succeed();
-    expect(await t.send(DELETE)).toMatchObject({ status: "done", from: "ready", to: "deleted", sent: [] });
+    expect(await t.send(DELETE)).toEqual({ status: "done", from: "ready", to: "deleted" });
     expect(await t.credits()).toBe(START - BUILD_COST);
   });
 
@@ -395,7 +397,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     expect(await t.state()).toEqual({ kind: "ready", current: v1 });
   });
 
-  test("a version the project isn't building can't make itself current: the project refuses, and the version's step rolls back", async () => {
+  test("a version the project isn't building can't make itself current: the project refuses, and the version ends anyway", async () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
@@ -404,14 +406,60 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     const stray = await t.base.run((ctx) =>
       ctx.db.insert("versions", { projectId: t.projectId, number: 7, purpose: "edit", request: "stray", cost: 0, state: { kind: "building", model: "primary" } }),
     );
-    expect(await errorOf(t.report(SUCCEEDED, stray))).toMatchObject({
-      code: "LINK_REFUSED",
-      message: expect.stringContaining("That isn't the version this project is building."),
-    });
+    // Its ending is its own fact. The project's refusal (isItsBuild, by `from`) is recorded, not undone.
+    expect(await t.report(SUCCEEDED, stray)).toEqual({ status: "done", from: "building", to: "ready" });
     expect(await t.state()).toEqual({ kind: "building", building: v1 });
-    expect((await t.base.run((ctx) => ctx.db.get("versions", stray)))!.state.kind).toBe("building");
+    expect((await t.historyOf("version", stray)).at(-1)).toMatchObject({
+      kind: "ignored",
+      event: "SUCCEEDED",
+      reasons: [`project ${t.projectId} refused BUILD_SUCCEEDED: That isn't the version this project is building.`],
+    });
     await t.succeed();
     expect(await t.state()).toEqual({ kind: "ready", current: v1 });
+  });
+
+  test("a timeout refunds even when its project refuses to hear it (Astra's repro): the timer can't wedge", async () => {
+    const t = await setup();
+    await t.sendAll(BUILD);
+    const v1 = await t.building();
+    // The project moved on without its version (a raw write: through the machines it can't).
+    await t.base.run((ctx) => ctx.db.patch("projects", t.projectId, { state: { kind: "noApp" } }));
+    await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
+    expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: BUILD_COST });
+    expect(await t.credits()).toBe(START);
+    expect(await t.timersOf(v1)).toEqual([]);
+    expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "ignored", event: "TIMED_OUT", by: "timer" });
+  });
+
+  test("purge can't wedge a project (Fable's repro): it refuses a building version, and forced, the project's DELETE ignores it's gone", async () => {
+    const t = await setup();
+    await t.sendAll(BUILD);
+    const v1 = await t.building();
+    const purge = (force: boolean) => t.base.run((ctx) => version.purge(internalCtx(ctx), v1, { force }));
+    expect(await errorOf(purge(false))).toMatchObject({ code: "NOT_FINAL" });
+    // An operator forces it: no refund, as nothing ended the build.
+    await purge(true);
+    expect(await t.versions()).toEqual([]);
+    expect(await t.timersOf(v1)).toEqual([]);
+    expect((await t.historyOf("version", v1)).at(-1)).toMatchObject({ kind: "purged", from: "building", by: "server", reasons: ["forced"] });
+    // v4 rolled the DELETE back here, forever: CANCEL's receiver was gone.
+    expect((await t.inspect())!.events.find((step) => step.event === "DELETE")).toMatchObject({ allowed: true });
+    expect(await t.send(DELETE)).toEqual({ status: "done", from: "building", to: "deleted" });
+    expect((await t.history()).at(-1)).toMatchObject({ kind: "ignored", event: "DELETE", reasons: [`version ${v1} refused CANCEL: No versions row ${v1}.`] });
+  });
+
+  test("a link whose targets aren't IDs of its receiver's table throws LINK_TARGET (Fable's repro), and nothing is half done", async () => {
+    const t = await setup();
+    await t.sendAll(BUILD);
+    const cancel = vi.spyOn(project.implementation.links["version.CANCEL"], "targets");
+    // v4 took undefined as "no one", so the project was deleted and its version kept building, unrefunded.
+    cancel.mockReturnValueOnce(undefined as never);
+    expect(await errorOf(t.send(DELETE))).toMatchObject({ code: "LINK_TARGET" });
+    cancel.mockReturnValueOnce(t.projectId as never);
+    expect(await errorOf(t.send(DELETE))).toMatchObject({ code: "LINK_TARGET" });
+    expect((await t.state()).kind).toBe("building");
+    expect((await t.versions())[0].state.kind).toBe("building");
+    expect(await t.credits()).toBe(START - BUILD_COST);
   });
 });
 
@@ -426,18 +474,31 @@ describe("who may send what", () => {
       reasons: ["Only the kid who owns this project can do that."],
     });
     expect(await t.credits()).toBe(START);
-    expect(await asSam.query(api.projects.nextSteps, { projectId: t.projectId })).toMatchObject({ kind: "noApp", events: [] });
+    expect(await asSam.run((ctx) => project.inspect(ctx, t.projectId))).toMatchObject({ kind: "noApp", events: [] });
     // Nor create one in her account.
     expect(await asSam.mutation(api.projects.createProject, { accountId: t.accountId, name: "Sneaky" })).toMatchObject({ status: "rejected", code: "not_allowed" });
-    // Mia sees her events.
+    // Mia sees her events. CREATE only makes a project, so an existing one doesn't list it.
     expect((await t.inspect())!.events.map((step) => [step.event, step.allowed])).toEqual([
-      ["CREATE", false],
       ["BUILD", true],
       ["EDIT", false],
       ["RETRY", false],
       ["PROMOTE", false],
       ["DELETE", true],
     ]);
+  });
+
+  test("a role's check is for events: reads check ownership themselves, so another kid reads nothing", async () => {
+    const t = await setup();
+    await t.sendAll(BUILD);
+    const v1 = await t.building();
+    const asSam = t.base.withIdentity({ subject: await t.base.run((ctx) => ctx.db.insert("accounts", { name: "Sam", credits: 0 })) });
+    expect(await asSam.query(api.projects.get, { projectId: t.projectId })).toBeNull();
+    expect(await asSam.query(api.projects.nextSteps, { projectId: t.projectId })).toBeNull();
+    expect(await asSam.query(api.projects.versionSteps, { versionId: v1 })).toBeNull();
+    expect((await asSam.query(api.projects.history, { projectId: t.projectId, paginationOpts: { numItems: 10, cursor: null } })).page).toEqual([]);
+    // Mia reads all of it.
+    expect((await t.t.query(api.projects.get, { projectId: t.projectId }))!.versions).toHaveLength(1);
+    expect((await t.t.query(api.projects.history, { projectId: t.projectId, paginationOpts: { numItems: 10, cursor: null } })).page).toHaveLength(2);
   });
 
   test("callers can't send what only a machine, a timer or the server can", async () => {
@@ -449,10 +510,10 @@ describe("who may send what", () => {
     expect(await attempt(project, t.projectId, "BUILD_SUCCEEDED")).toMatchObject({ code: "INVALID_EVENT" });
     expect(await attempt(version, v1, "CANCEL")).toMatchObject({ code: "INVALID_EVENT" });
     expect(await attempt(version, v1, "TIMED_OUT")).toMatchObject({ code: "INVALID_EVENT" });
-    // The pipeline's reports are server events: only sendServer sends them.
+    // The pipeline's reports are server events: only an internalMutation's ctx sends them.
     expect(await attempt(version, v1, "SUCCEEDED")).toMatchObject({
-      code: "INVALID_EVENT",
-      message: "SUCCEEDED is a server event: send it with version.sendServer, from an internalMutation.",
+      code: "INTERNAL_ONLY",
+      message: "SUCCEEDED is a server event: send it from an internalMutation built with machines.internal (convex/functions.ts).",
     });
     expect((await t.state()).kind).toBe("building");
   });
@@ -467,10 +528,18 @@ describe("who may send what", () => {
     expect(await sendAs(t.projectId, { type: "EDIT" })).toMatchObject({ code: "INVALID_EVENT" });
     expect(await sendAs(t.projectId, { type: "EDIT", prompt: 5 })).toMatchObject({ code: "INVALID_EVENT" });
     expect(await sendAs(t.projectId, { type: "DELETE", extra: true })).toMatchObject({ code: "INVALID_EVENT" });
-    // A link's payload is checked too: a wrong one rolls the whole step back.
-    vi.spyOn(version.implementation.links["project.BUILD_SUCCEEDED"], "payload").mockReturnValueOnce({ version: t.projectId });
-    expect(await errorOf(t.report(SUCCEEDED))).toMatchObject({ code: "INVALID_EVENT" });
-    expect((await t.versions())[0].state.kind).toBe("building");
+    // A link's payload is checked too, and a wrong one rolls the whole step
+    // back, though the link ignores refusals: a bad payload isn't a refusal.
+    const cancel = project.implementation.links["version.CANCEL"] as { payload?: () => object };
+    cancel.payload = () => ({ reason: "bogus" });
+    try {
+      expect(await errorOf(t.send(DELETE))).toMatchObject({ code: "INVALID_EVENT" });
+    } finally {
+      delete cancel.payload;
+    }
+    expect((await t.state()).kind).toBe("building");
+    // And inspect checks what it's given as send does (Astra's repro: v4 said EDIT with a numeric prompt was allowed).
+    expect(await errorOf(t.t.run((ctx) => project.inspect(ctx, t.projectId, [{ type: "EDIT", prompt: 123 } as never])))).toMatchObject({ code: "INVALID_EVENT" });
   });
 
   test("two sends on one ctx at once: the second throws CONCURRENT_SEND, instead of losing the first one's update", async () => {
@@ -495,15 +564,23 @@ describe("who may send what", () => {
 });
 
 describe("transactions, links and guards", () => {
-  test("the declared links line up across the two machines", () => {
-    expect(checkLinks(machines.manifests)).toEqual([]);
-    // A version that told its project about an event the project doesn't receive.
-    const wrong = structuredClone(version.manifest);
-    wrong.transitions.find((item) => item.event === "SUCCEEDED")!.sends = [{ machine: "project", event: "BUILD_DONE", onRefused: "rollback" }];
-    expect(checkLinks([project.manifest, wrong])).toEqual([
-      "project takes BUILD_SUCCEEDED from version, which never sends it.",
-      "version building on SUCCEEDED sends BUILD_DONE to project, which doesn't take it from version.",
-    ]);
+  test("the declared links line up across the two machines, and the catalog says everything that's wrong at once", () => {
+    expect(machines.manifests.map((machine) => machine.name)).toEqual(["project", "version"]);
+    let problems = "";
+    try {
+      defineMachines(schema, [project]);
+    } catch (error) {
+      problems = (error as Error).message;
+    }
+    expect(problems.split("\n")).toEqual(
+      expect.arrayContaining([
+        `- project noApp on BUILD creates "version", which isn't defined.`,
+        `- project building on DELETE sends to "version", which isn't defined.`,
+        `- project takes BUILD_SUCCEEDED from "version", which isn't a role or a defined machine.`,
+        "- versions.state holds a state union, but no machine in the catalog is on it.",
+        "- project is already in a catalog: an app has one, in convex/machines.ts.",
+      ]),
+    );
   });
 
   test("#753: a crash halfway through a step rolls back everything, in both machines", async () => {
@@ -546,15 +623,22 @@ describe("transactions, links and guards", () => {
     await t.succeed();
     const effects = project.implementation.effects;
     // PROMOTE declares no `creates`.
-    vi.spyOn(effects, "useEarlierVersion").mockImplementationOnce(async (_ctx, { row, state, create }) => {
-      await (create as unknown as (...args: unknown[]) => Promise<string>)(version, { projectId: row._id, number: 9, purpose: "edit", request: "sneaky", cost: 0 }, BUILD);
+    const fields = { projectId: t.projectId, number: 9, purpose: "edit", request: "sneaky", cost: 0 };
+    vi.spyOn(effects, "useEarlierVersion").mockImplementationOnce(async (_ctx, { state, create }) => {
+      await (create as unknown as (...args: unknown[]) => Promise<string>)(version, fields, BUILD);
       return state;
     });
     expect(await errorOf(t.send(PROMOTE))).toMatchObject({ code: "UNDECLARED_CREATE" });
+    // EDIT declares a version born by BUILD, and only by BUILD.
+    vi.spyOn(effects, "startEdit").mockImplementationOnce(async (_ctx, { state, create }) => {
+      await (create as unknown as (...args: unknown[]) => Promise<string>)(version, fields, { type: "CANCEL" });
+      return { kind: "editing", current: state.current, building: state.current };
+    });
+    expect(await errorOf(t.send(edit()))).toMatchObject({ code: "UNDECLARED_CREATE" });
     // Nor does it send from its effect: links are the transition's `sends`.
     const [v1] = await t.versions();
     vi.spyOn(effects, "useEarlierVersion").mockImplementationOnce(async (ctx, { state }) => {
-      await version.sendServer(ctx, v1._id, FALLBACK);
+      await (version.send as (...args: unknown[]) => Promise<unknown>)(ctx, v1._id, FALLBACK);
       return state;
     });
     expect(await errorOf(t.send(PROMOTE))).toMatchObject({ code: "CONCURRENT_SEND" });
@@ -600,26 +684,24 @@ describe("transactions, links and guards", () => {
     const v1 = await t.building();
     await t.succeed();
     await t.sendAll(edit("Add lasers"));
-    expect((await t.history()).map(({ event, from, to, by }) => [event, from, to, by])).toEqual([
-      ["CREATE", "start", "noApp", "owner"],
-      ["BUILD", "noApp", "building", "owner"],
-      ["BUILD_SUCCEEDED", "building", "ready", `version:${v1}`],
-      ["EDIT", "ready", "editing", "owner"],
+    expect((await t.history()).map(({ kind, event, from, to, by }) => [kind, event, from, to, by])).toEqual([
+      ["step", "CREATE", "start", "noApp", "owner"],
+      ["step", "BUILD", "noApp", "building", "owner"],
+      ["step", "BUILD_SUCCEEDED", "building", "ready", `version:${v1}`],
+      ["step", "EDIT", "ready", "editing", "owner"],
     ]);
   });
 
-  test("remove deletes a version mid-build, cancels its timer and records it", async () => {
-    const t = await setup();
-    await t.sendAll(BUILD);
-    const v1 = await t.building();
-    const [{ job }] = await t.timersOf(v1);
-    await t.base.run((ctx) => version.remove(ctx, v1));
-    expect(await t.versions()).toEqual([]);
-    expect(await t.timersOf(v1)).toEqual([]);
-    expect((await t.base.run((ctx) => ctx.db.system.get(job)))!.state.kind).toBe("canceled");
-    const versionHistory = await t.base.run((ctx) =>
-      ctx.db.query("machineHistory").withIndex("by_subject", (q) => q.eq("machine", "version").eq("subject", v1)).collect(),
-    );
-    expect(versionHistory.at(-1)).toMatchObject({ event: "remove", from: "building", to: "removed", by: "app" });
+  test("the seed imports Mia's projects by the server's start event, and history says the server did", async () => {
+    const t = initConvexTest();
+    const seeded = (await t.mutation(internal.seed.seed, {}))!;
+    const quiz = seeded.projects["Maths quiz"] as Id<"projects">;
+    expect(await t.run(async (ctx) => (await ctx.db.get("projects", quiz))!.state)).toEqual({ kind: "noApp" });
+    expect(
+      await t.run((ctx) => ctx.db.query("machineHistory").withIndex("by_subject", (q) => q.eq("machine", "project").eq("subject", quiz)).collect()),
+    ).toMatchObject([{ kind: "step", event: "IMPORT", from: "start", to: "noApp", by: "server" }]);
+    // Building it is Mia's to do, with her identity.
+    expect(await t.withIdentity({ subject: seeded.accountId }).mutation(api.projects.send, { projectId: quiz, event: BUILD })).toMatchObject({ status: "done" });
+    expect(await t.mutation(internal.seed.seed, {})).toBeNull();
   });
 });

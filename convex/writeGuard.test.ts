@@ -6,13 +6,17 @@ import type { Id } from "./_generated/dataModel";
 import type { kinds } from "./fixtures/writes.fixture";
 import { project } from "./project";
 import { initConvexTest } from "./test.setup";
+import { version } from "./version";
 
 // App code can't change a machine's state, or delete its row, without the
-// machine. The types refuse both (types.check.ts); these check the runtime
-// guard refuses what gets past them.
+// machine; can't reach server events or purge from a public function; and
+// can't swallow a machine step's error. The types refuse most of it
+// (types.check.ts); these check the runtime refuses what gets past them.
 
 type Kind = (typeof kinds)[number];
 const write = makeFunctionReference<"mutation", { kind: Kind; projectId: Id<"projects"> }>("fixtures/writes.fixture:write");
+const renamed = makeFunctionReference<"mutation", { versionId: Id<"versions"> }>("fixtures/writes.fixture:renamed");
+const catches = makeFunctionReference<"mutation", { versionId: Id<"versions"> }>("fixtures/writes.fixture:catches");
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -63,10 +67,36 @@ describe("the runtime guard", () => {
     expect(await t.row()).toMatchObject({ name: "Space dog game", state: { kind: "building" } });
   });
 
-  test("a public endpoint can't send a server event", async () => {
+  test("a public endpoint can't send a server event or purge, however it's spelled (Muse's and Astra's repros)", async () => {
     const t = await setup();
-    expect(await t.attempt("sendServerEvent")).toBe("INVALID_EVENT");
+    expect(await t.attempt("sendServerEvent")).toBe("INTERNAL_ONLY");
+    // v4's lint rule missed a method pulled off the machine...
+    expect(await t.attempt("destructuredSend")).toBe("INTERNAL_ONLY");
+    // ...and a public builder imported under the internal one's name.
+    const versionId = ((await t.row()).state as { building: Id<"versions"> }).building;
+    expect(await codeOf(t.t.mutation(renamed, { versionId }))).toBe("INTERNAL_ONLY");
+    expect(await t.attempt("purgeFromPublic")).toBe("INTERNAL_ONLY");
     expect((await t.row()).state.kind).toBe("building");
+    expect((await t.tables())[0]).toMatchObject([{ state: { kind: "building" } }]);
+  });
+
+  test("a machine step that throws fails the mutation even if the handler catches it (Astra's repro)", async () => {
+    const t = await setup();
+    const versionId = ((await t.row()).state as { building: Id<"versions"> }).building;
+    const credits = () => t.base.run(async (ctx) => (await ctx.db.query("accounts").first())!.credits);
+    const before = await credits();
+    // The refund is written, then the step throws: the handler's catch would commit the refund alone.
+    const refundFailure = version.implementation.effects.refundFailure;
+    vi.spyOn(version.implementation.effects, "refundFailure").mockImplementationOnce(async (ctx, args) => {
+      await refundFailure(ctx, args);
+      throw new Error("payments service unavailable");
+    });
+    expect(await codeOf(t.base.mutation(catches, { versionId }))).toContain("payments service unavailable");
+    expect(await credits()).toBe(before);
+    expect((await t.tables())[0]).toMatchObject([{ state: { kind: "building" } }]);
+    expect((await t.row()).state.kind).toBe("building");
+    // Without the throw, the same endpoint commits.
+    expect(await t.base.mutation(catches, { versionId })).toEqual({ status: "done", from: "building", to: "failed" });
   });
 
   test("an effect can't write a machine's state either, its own included", async () => {

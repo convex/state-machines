@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 // The public builder under a name v4's lint rule took for internal (Astra's repro).
 import { internalMutation, mutation, mutation as internalMutationAlias } from "../functions";
-import { project } from "../project";
+import { project as projectMachine } from "../project";
 import { version } from "../version";
 
 // Writes and calls app code shouldn't make, through the app's builders
@@ -92,7 +92,7 @@ export const write = mutation({
         return;
       }
       case "purgeFromPublic":
-        await (project.purge as Loosely)(ctx, projectId, { force: true });
+        await (projectMachine.purge as Loosely)(ctx, projectId, { force: true });
         return;
     }
   },
