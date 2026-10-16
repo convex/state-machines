@@ -574,6 +574,25 @@ describe("links", () => {
     expect(echoes.mock.calls.length).toBe(99);
   });
 
+  test("a refused birth that an ignore link's receiver caught comes back with the budget too, so the step's limits stay on", async () => {
+    const t = initFixtureTest();
+    await t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" }));
+    const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "kit" }, { type: "OPEN" })));
+    const [a, ...others] = await makeTesters(t, 101);
+    // The kit's FILL caught a part the empty kit's start refused and made its own, so its step fails as it returns: a refusal, ignored, its writes undone.
+    expect(await t.run((ctx) => tester.send(ctx, a, { type: "STOCK" }))).toMatchObject({ status: "done" });
+    expect(await t.run(async (ctx) => (await ctx.db.get("kits", kitId))!.state)).toEqual({ kind: "open" });
+    expect(await ledger(t)).toEqual([]);
+    expect((await history(t, "tester", a)).at(-1)).toMatchObject({
+      kind: "ignored",
+      reasons: [`kit ${kitId} refused FILL: kit created a part, and its start refused MADE: The kit is empty.`],
+    });
+    // With 100 echoes after it, 101 links. The delivery throws that failure itself, with the budget it left; left to its builder, it came back
+    // without one, the tester's budget became undefined, and no link after it was counted, so all 101 ran.
+    vi.spyOn(probe, "targets").mockImplementation(({ id }) => (id === a ? others : []));
+    expect(await codeOf(t.run((ctx) => tester.send(ctx, a, { type: "STOCK" })))).toBe("LINK_BUDGET");
+  });
+
   test("a rollback link's receiver steps inline: when it throws or refuses, the whole mutation fails, both steps or neither", async () => {
     const t = initFixtureTest();
     const [a, b] = await makeTesters(t, 2);

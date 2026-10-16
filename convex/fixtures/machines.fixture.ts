@@ -268,14 +268,16 @@ export const KIT_MS = 60_000;
 // BUILD's effect creates `count` parts, one at a time. With `retry`, it
 // first makes a flaky part, whose start writes a charge and throws, and
 // catches that (Astra's repro): the mutation fails anyway. Left open, a kit
-// makes one part when its timer fires, and an empty kit's part refuses.
+// makes one part when its timer fires, and an empty kit's part refuses. A
+// tester's FILL, by an ignore link, first tries a part of the empty kit's,
+// whose start refuses it, catches that, and makes its own.
 export const kit = defineMachine(
   schema,
   {
     name: "kit",
     table: "kits",
     callers: { anyone: "Anyone can." },
-    events: { anyone: { OPEN: {}, BUILD: { count: v.number(), retry: v.boolean() } } },
+    events: { anyone: { OPEN: {}, BUILD: { count: v.number(), retry: v.boolean() } }, tester: { FILL: {} } },
     states: {
       start: { on: { OPEN: { to: "open" } } },
       open: {
@@ -283,6 +285,7 @@ export const kit = defineMachine(
         on: {
           BUILD: { to: "built", effect: "build", creates: { machine: "part", event: "MADE" } },
           LAPSED: { to: "built", effect: "buildOne", creates: { machine: "part", event: "MADE" } },
+          FILL: { to: "built", effect: "fill", creates: { machine: "part", event: "MADE" } },
         },
       },
       built: {},
@@ -297,6 +300,12 @@ export const kit = defineMachine(
         return { kind: "built", parts: event.count };
       },
       buildOne: async (_ctx, { id, create }) => {
+        await create(part, { kitId: id, flaky: false }, { type: "MADE" });
+        return { kind: "built", parts: 1 };
+      },
+      fill: async (ctx, { id, create }) => {
+        const empty = (await ctx.db.query("kits").collect()).find((row) => row.name === "empty");
+        if (empty) await create(part, { kitId: empty._id, flaky: false }, { type: "MADE" }).catch(() => null);
         await create(part, { kitId: id, flaky: false }, { type: "MADE" });
         return { kind: "built", parts: 1 };
       },
@@ -341,7 +350,7 @@ export const tester = defineMachine(
     name: "tester",
     table: "testers",
     callers: { anyone: "Anyone can." },
-    events: { anyone: { MAKE: { dueAt: v.number() }, POKE: {}, PING: {}, PUSH: {}, STOP: {} }, tester: { ECHO: {} } },
+    events: { anyone: { MAKE: { dueAt: v.number() }, POKE: {}, PING: {}, PUSH: {}, STOCK: {}, STOP: {} }, tester: { ECHO: {} } },
     guards: { ok: "The test's guard said no." },
     states: {
       start: { on: { MAKE: { to: "idle", effect: "make" } } },
@@ -353,6 +362,8 @@ export const tester = defineMachine(
           PING: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "ignore" }] },
           PUSH: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
           ECHO: { effect: "echo", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
+          // Fills the open kits, then echoes: an ignore receiver's caught, refused birth, and the links after it.
+          STOCK: { effect: "poke", sends: [{ machine: "kit", event: "FILL", onRefused: "ignore" }, { machine: "tester", event: "ECHO", onRefused: "ignore" }] },
           DUE: { guard: "ok", effect: "poke" },
           STOP: { to: "done", effect: "stop" },
         },
@@ -369,7 +380,10 @@ export const tester = defineMachine(
       echo: async (ctx, args) => (await probe.echo(ctx, args)) as never,
       stop: async (_ctx, { state }) => ({ kind: "done", n: state.n }),
     },
-    links: { "tester.ECHO": (args) => probe.targets(args) as never },
+    links: {
+      "tester.ECHO": (args) => probe.targets(args) as never,
+      "kit.FILL": async ({ db }) => (await db.query("kits").collect()).filter((row) => row.name !== "empty" && row.state.kind === "open").map((row) => row._id),
+    },
   },
 );
 
