@@ -1,14 +1,16 @@
-import { makeFunctionReference } from "convex/server";
+import { validate } from "convex-helpers/validators";
+import { convexTest } from "convex-test";
+import { internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { BUILD_COST, BUILD_TIMEOUT_MS, EDIT_COST } from "./lib/letsBuildIt";
-import { defineMachines } from "./lib/machine";
+import { defineMachines, deliveryArgs } from "./lib/machine";
 import { machines } from "./machines";
 import { project } from "./project";
 import schema from "./schema";
-import { advance, asInternal, initConvexTest } from "./test.setup";
+import { advance, asInternal, initConvexTest, modules } from "./test.setup";
 import { version } from "./version";
 
 // Let's Build It on two linked machines, on convex-test: a real scheduler
@@ -48,8 +50,7 @@ async function errorOf(promise: Promise<unknown>) {
   return "no error";
 }
 
-async function setup(startCredits = START) {
-  const base = initConvexTest();
+async function setup(startCredits = START, base = initConvexTest()) {
   const accountId = await base.run((ctx) => ctx.db.insert("accounts", { subject: "mia", name: "Mia", credits: startCredits }));
   // Mia, signed in: her identity finds her account.
   const t = base.withIdentity(MIA);
@@ -259,7 +260,7 @@ describe("the watchdog: the version's own timer, on the real scheduler", () => {
     await t.sendAll(BUILD);
     const v1 = await t.building();
     // v5's refund read the project with a `!`, so this timer threw a TypeError forever.
-    await t.base.run((ctx) => project.purge(internalCtx(ctx), t.projectId, { force: true }));
+    await t.base.run(async (ctx) => project.purge(await internalCtx(ctx), t.projectId, { force: true }));
     await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
     expect((await t.versions())[0].state).toEqual({ kind: "timedOut", model: "primary", refunded: 0 });
     expect(await t.timersOf(v1)).toEqual([]);
@@ -393,7 +394,7 @@ describe("bugs from Let's Build It, refused by the machines", () => {
     const t = await setup();
     await t.sendAll(BUILD);
     const v1 = await t.building();
-    const purge = (force: boolean) => t.base.run((ctx) => version.purge(internalCtx(ctx), v1, { force }));
+    const purge = (force: boolean) => t.base.run(async (ctx) => version.purge(await internalCtx(ctx), v1, { force }));
     expect(await errorOf(purge(false))).toMatchObject({ code: "NOT_FINAL" });
     // An operator forces it: no refund, as nothing ended the build.
     await purge(true);
@@ -491,7 +492,7 @@ describe("who may send what", () => {
     // The pipeline's reports are server events: only an internalMutation's ctx sends them.
     expect(await attempt(version, v1, "SUCCEEDED")).toMatchObject({
       code: "INTERNAL_ONLY",
-      message: "SUCCEEDED is a server event: send it from an internalMutation built with machines.internal.",
+      message: "SUCCEEDED is a server event: send it from a function built with the app's internalMutation.",
     });
     expect((await t.state()).kind).toBe("building");
   });
@@ -537,7 +538,7 @@ describe("transactions, links and the boundary", () => {
     expect(machines.manifests.map((machine) => machine.name)).toEqual(["project", "version"]);
     let problems = "";
     try {
-      defineMachines(schema, [project]);
+      defineMachines(schema, [project], { mutation: mutationGeneric, internalMutation: internalMutationGeneric });
     } catch (error) {
       problems = (error as Error).message;
     }
@@ -570,6 +571,42 @@ describe("transactions, links and the boundary", () => {
     expect((await t.report(FALLBACK, v2, "report-1")).status).toBe("done");
     expect((await t.report(failed(), v1, "report-3")).status).toBe("rejected");
     expect(await t.report(failed(), v2, "report-3")).toMatchObject({ status: "done", to: "failed" });
+  });
+
+  test("a bug in the project's step fails the pipeline's report, which isn't kept, so the retry runs once it's fixed (Astra's repro)", async () => {
+    // Every delivery to a project throws while `broken`: its step failing in its sub-transaction, after a bad deploy.
+    let broken = true;
+    const brokenDeliver = machines.internalMutation({
+      args: deliveryArgs,
+      handler: async (ctx, args) => {
+        if (broken && args.machine === "project") throw new Error("The project's step broke.");
+        return await machines.deliver(ctx, args);
+      },
+    });
+    const real = modules["./machines.ts"];
+    const t = await setup(START, convexTest(schema, { ...modules, "./machines.ts": async () => ({ ...((await real()) as object), deliver: brokenDeliver }) }));
+    await t.sendAll(BUILD);
+    const v1 = await t.building();
+    // v6 ignored it: the version was ready, the report kept, and the project building forever.
+    expect(await errorOf(t.report(SUCCEEDED, v1, "r1"))).toContain("The project's step broke.");
+    expect((await t.versions())[0].state.kind).toBe("building");
+    expect(await t.timersOf(v1)).toHaveLength(1);
+    expect(await t.base.run((ctx) => ctx.db.query("reports").collect())).toEqual([]);
+    broken = false;
+    expect(await t.report(SUCCEEDED, v1, "r1")).toMatchObject({ status: "done", to: "ready" });
+    expect(await t.state()).toEqual({ kind: "ready", current: v1 });
+  });
+
+  test("the results' validators are this machine's: `created` has only the tables it creates, and inspect's events are its own (Muse)", () => {
+    const done = { status: "done", from: "noApp", to: "building" } as const;
+    expect(validate(project.results.send, { ...done, created: { versions: [] } })).toBe(true);
+    expect(validate(project.results.send, { ...done, created: { projects: [] } })).toBe(false);
+    const step = { event: "BUILD", to: null, allowed: false, reasons: [] };
+    expect(validate(project.results.inspect, { kind: "ready", events: [step], timers: [] })).toBe(true);
+    expect(validate(project.results.inspect, { kind: "ready", events: [{ ...step, event: "SUCCEEDED" }], timers: [] })).toBe(false);
+    // A version has no roles, so no caller's inspect is anything but null.
+    expect(validate(version.results.inspect, null)).toBe(true);
+    expect(validate(version.results.send, { status: "done", from: "building", to: "ready", created: {} })).toBe(true);
   });
 
   test("history keeps every step, the ones its versions sent too, and who sent each", async () => {
@@ -607,14 +644,18 @@ describe("transactions, links and the boundary", () => {
     const t = await setup();
     await t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits: 5 });
     expect(await t.credits()).toBe(START + 5);
-    for (const credits of [0, -5, NaN]) expect(await errorOf(t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits }))).toMatchObject({ code: "INVALID_CREDITS" });
+    for (const credits of [0, -5, NaN, Infinity]) expect(await errorOf(t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits }))).toMatchObject({ code: "INVALID_CREDITS" });
+    // Nor a top-up that makes the balance infinite: no build could spend it down (Astra's repro, which added Infinity).
+    await t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits: Number.MAX_VALUE });
+    expect(await errorOf(t.base.mutation(internal.projects.addCredits, { accountId: t.accountId, credits: Number.MAX_VALUE }))).toMatchObject({ code: "INVALID_CREDITS" });
+    expect(await t.credits()).toBe(Number.MAX_VALUE);
     const gone = await t.base.run(async (ctx) => {
       const id = await ctx.db.insert("accounts", { subject: "gone", name: "Gone", credits: 0 });
       await ctx.db.delete("accounts", id);
       return id;
     });
     expect(await errorOf(t.base.mutation(internal.projects.addCredits, { accountId: gone, credits: 5 }))).toMatchObject({ code: "NOT_FOUND" });
-    await t.base.run((ctx) => project.purge(internalCtx(ctx), t.projectId, { force: true }));
+    await t.base.run(async (ctx) => project.purge(await internalCtx(ctx), t.projectId, { force: true }));
     expect(await t.t.query(api.projects.get, { projectId: t.projectId })).toBeNull();
     expect(await t.inspect()).toBeNull();
   });

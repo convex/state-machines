@@ -1,9 +1,10 @@
-import { defineSchema, defineTable, type Auth, type GenericDatabaseReader } from "convex/server";
-import { v, type Infer } from "convex/values";
+import { defineSchema, defineTable, internalMutationGeneric, mutationGeneric, type Auth, type FunctionReference, type GenericDatabaseReader } from "convex/server";
+import { v, type Infer, type ObjectType } from "convex/values";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx as RawMutationCtx } from "./_generated/server";
 import type { MutationCtx } from "./functions";
-import { defineMachine, machineTables, type InternalCtx } from "./lib/machine";
+import { defineMachine, defineMachines, deliveryArgs, machineTables, type InternalCtx } from "./lib/machine";
+import { machines } from "./machines";
 // @ts-expect-error the library exports what an app uses, not its type machinery
 import type { Validate } from "./lib/machine";
 import { project } from "./project";
@@ -81,7 +82,24 @@ export async function senders() {
   await project.purge(internalCtx, projectId, { force: true });
   // @ts-expect-error a public mutation's ctx can't purge
   await project.purge(ctx, projectId);
+  // Nor run the operator's functions, or a delivery.
+  await machines.overdueTimers(internalCtx, {});
+  // @ts-expect-error a public mutation's ctx can't list the overdue timers
+  await machines.overdueTimers(ctx, {});
+  // @ts-expect-error nor rearm one
+  await machines.rearmTimer(ctx, { machine: "version", id: versionId, event: "TIMED_OUT" });
+  // @ts-expect-error nor prune history
+  await machines.pruneHistory(ctx, { before: 0 });
+  // @ts-expect-error nor deliver a timer's or a link's event
+  await machines.deliver(ctx, { machine: "version", id: versionId, event: "TIMED_OUT" });
+  // @ts-expect-error the catalog keeps the brand inside its internalMutation: nothing hands out what adds it
+  void machines.internal;
 }
+
+// The delivery mutation is internal: a public one would let a client deliver timers' and links' events.
+declare const publicDelivery: FunctionReference<"mutation", "public", ObjectType<typeof deliveryArgs>, { status: "done"; reasons: string[]; budget: number }>;
+// @ts-expect-error a public mutation can't be the delivery
+defineMachines(schema, [], { mutation: mutationGeneric, internalMutation: internalMutationGeneric, deliver: publicDelivery });
 
 // A row is born by a start event, with its own fields: the machine picks the state.
 export async function creates() {
@@ -342,7 +360,25 @@ defineMachine(
   { effects },
 );
 
-// Links: each says what a refusal does, and a timer's can't roll back.
+// Links: each says what a refusal does, in the rules' own type, and a timer's can't roll back.
+defineMachine(
+  schema,
+  {
+    ...base,
+    states: {
+      start,
+      building: {
+        on: {
+          // @ts-expect-error a link without onRefused
+          DONE: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED" }] },
+          OOPS: { to: "failed", effect: "refund" },
+        },
+      },
+      ...ends,
+    },
+  },
+  { effects, links: { "project.BUILD_SUCCEEDED": () => [] } },
+);
 defineMachine(
   schema,
   {
@@ -352,9 +388,8 @@ defineMachine(
       building: {
         timers: { LATE: { after: 1_000 } },
         on: {
-          // @ts-expect-error a link without onRefused
-          DONE: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED" }] },
-          // @ts-expect-error a timer's transitions send with ignore: nobody would receive a rollback's error
+          DONE: { to: "ready", effect: "finish" },
+          // @ts-expect-error a timer's transitions send with ignore: a refusal would fail its step on every rearm
           LATE: { to: "failed", effect: "refund", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "rollback" }] },
           OOPS: { to: "failed", effect: "refund", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "rollback" }] },
         },
@@ -362,10 +397,26 @@ defineMachine(
       ...ends,
     },
   },
+  { effects, links: { "project.BUILD_FAILED": () => [] } },
+);
+
+defineMachine(
+  schema,
   {
-    effects,
-    links: { "project.BUILD_SUCCEEDED": () => [], "project.BUILD_FAILED": () => [] },
+    ...base,
+    states: {
+      start,
+      building: {
+        on: {
+          DONE: { to: "ready", effect: "finish" },
+          // @ts-expect-error an empty list takes the event and does nothing
+          OOPS: [],
+        },
+      },
+      ...ends,
+    },
   },
+  { effects },
 );
 
 defineMachine(

@@ -35,8 +35,8 @@ export const guestState = v.union(
   v.object({ kind: v.literal("sentHome") }),
 );
 
-// A ping that tells itself again: rollback cycles, depth and the budget.
-export const pingState = v.union(v.object({ kind: v.literal("counting"), hits: v.number(), stopAt: v.number() }));
+// A ping that tells itself again: rollback and ignore cycles, depth and the budget.
+export const pingState = v.union(v.object({ kind: v.literal("counting"), hits: v.number(), stopAt: v.number() }), v.object({ kind: v.literal("stopped"), hits: v.number() }));
 
 // A poll that ticks while it's watching: a periodic timer, and a timer its guard refuses.
 export const pollState = v.union(v.object({ kind: v.literal("watching"), ticks: v.number(), stopAt: v.number() }), v.object({ kind: v.literal("stopped") }));
@@ -45,8 +45,11 @@ export const pollState = v.union(v.object({ kind: v.literal("watching"), ticks: 
 export const kitState = v.union(v.object({ kind: v.literal("open") }), v.object({ kind: v.literal("built"), parts: v.number() }));
 export const partState = v.union(v.object({ kind: v.literal("made") }));
 
-// A machine whose code each test supplies (machines.fixture.ts's `probe`).
-export const testerState = v.union(v.object({ kind: v.literal("idle"), n: v.number(), dueAt: v.number() }), v.object({ kind: v.literal("done"), n: v.number() }));
+// A machine whose code each test supplies (machines.fixture.ts's `probe`), with some bytes.
+export const testerState = v.union(
+  v.object({ kind: v.literal("idle"), n: v.number(), dueAt: v.number(), data: v.bytes() }),
+  v.object({ kind: v.literal("done"), n: v.number() }),
+);
 
 export default defineSchema({
   ...machineTables,

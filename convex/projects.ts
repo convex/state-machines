@@ -67,10 +67,13 @@ export const addCredits = internalMutation({
   args: { accountId: v.id("accounts"), credits: v.number() },
   returns: v.null(),
   handler: async (ctx, { accountId, credits }) => {
-    if (!(credits > 0)) throw new ConvexError({ code: "INVALID_CREDITS", message: "Add a number of credits above 0." });
     const account = await ctx.db.get("accounts", accountId);
     if (!account) throw new ConvexError({ code: "NOT_FOUND", message: "No such account." });
-    await ctx.db.patch("accounts", accountId, { credits: account.credits + credits });
+    // Infinity passes `> 0`, and a finite top-up can still overflow the balance: no build could spend either down.
+    const balance = account.credits + credits;
+    if (!(credits > 0 && Number.isFinite(credits) && Number.isFinite(balance)))
+      throw new ConvexError({ code: "INVALID_CREDITS", message: "Add a finite number of credits above 0, that keeps the balance finite." });
+    await ctx.db.patch("accounts", accountId, { credits: balance });
     return null;
   },
 });

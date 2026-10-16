@@ -26,11 +26,12 @@ export default [
     linterOptions: { reportUnusedDisableDirectives: "error" },
     rules: { "@typescript-eslint/no-explicit-any": "error" },
   },
-  // App code writes through the guarded builders in convex/functions.ts. The
-  // raw ones skip the write guard, compile-time and runtime.
+  // App code writes through the guarded builders in convex/functions.ts,
+  // which the catalog makes from the raw ones in convex/machines.ts. The raw
+  // ones skip the write guard, compile-time and runtime.
   {
     files: ["convex/**/*.ts"],
-    ignores: ["convex/functions.ts", "convex/machines.ts"],
+    ignores: ["convex/machines.ts"],
     rules: {
       "no-restricted-imports": [
         "error",

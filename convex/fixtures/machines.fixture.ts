@@ -1,5 +1,4 @@
-import { customMutation } from "convex-helpers/server/customFunctions";
-import { internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
+import { internalMutationGeneric, makeFunctionReference, mutationGeneric, type FunctionReference } from "convex/server";
 import { v, type ObjectType } from "convex/values";
 import { defineMachine, defineMachines, deliveryArgs } from "../lib/machine";
 import schema from "./schema.fixture";
@@ -224,14 +223,16 @@ export const guest = defineMachine(
 // KICK sends HIT to itself, and each HIT sends another until it's counted to
 // stopAt: a cycle that ends, or (stopAt past the depth limit) one that
 // doesn't. KICK_ALL tells every ping at once: a fan-out. Its links roll
-// back, so they run inline, in one transaction.
+// back, so they run inline, in one transaction. NUDGE and TAP are the same
+// cycle with `ignore`, each hop in its own sub-transaction, a level deeper
+// in Convex's nesting, and the last TAP stops it.
 export const ping = defineMachine(
   schema,
   {
     name: "ping",
     table: "pings",
     callers: { anyone: "Anyone can." },
-    events: { anyone: { CREATE: { stopAt: v.number() }, KICK: {}, KICK_ALL: {} }, ping: { HIT: {} } },
+    events: { anyone: { CREATE: { stopAt: v.number() }, KICK: {}, KICK_ALL: {}, NUDGE: {} }, ping: { HIT: {}, TAP: {} } },
     guards: { more: "It has counted enough." },
     states: {
       start: { on: { CREATE: { to: "counting", effect: "begin" } } },
@@ -240,8 +241,11 @@ export const ping = defineMachine(
           KICK: { sends: [{ machine: "ping", event: "HIT", onRefused: "rollback" }] },
           KICK_ALL: { sends: [{ machine: "ping", event: "HIT", onRefused: "rollback" }] },
           HIT: [{ guard: "more", effect: "count", sends: [{ machine: "ping", event: "HIT", onRefused: "rollback" }] }, { effect: "count" }],
+          NUDGE: { sends: [{ machine: "ping", event: "TAP", onRefused: "ignore" }] },
+          TAP: [{ guard: "more", effect: "count", sends: [{ machine: "ping", event: "TAP", onRefused: "ignore" }] }, { to: "stopped", effect: "stop" }],
         },
       },
+      stopped: {},
     },
   },
   {
@@ -250,9 +254,11 @@ export const ping = defineMachine(
     effects: {
       begin: async (_ctx, { event }) => ({ kind: "counting", hits: 0, stopAt: event.stopAt }),
       count: async (_ctx, { state }) => ({ ...state, hits: state.hits + 1 }),
+      stop: async (_ctx, { state }) => ({ kind: "stopped", hits: state.hits + 1 }),
     },
     links: {
       "ping.HIT": async ({ db, id, event }) => (event.type === "KICK_ALL" ? (await db.query("pings").take(500)).map((item) => item._id) : id),
+      "ping.TAP": ({ id }) => id,
     },
   },
 );
@@ -321,8 +327,8 @@ export const part = defineMachine(
 
 // A machine whose code a test supplies: its effects, guard and link call
 // these, which a test replaces with vi.spyOn. Left alone, POKE and DUE
-// count by 1, and ECHO by 10.
-type Idle = { kind: "idle"; n: number; dueAt: number };
+// count by 1, ECHO by 10, and ECHO tells no one.
+type Idle = { kind: "idle"; n: number; dueAt: number; data: ArrayBuffer };
 export const probe = {
   poke: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 1 }),
   echo: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 10 }),
@@ -343,11 +349,11 @@ export const tester = defineMachine(
         timers: { DUE: { at: "dueAt" } },
         on: {
           POKE: { guard: "ok", effect: "poke" },
-          // One link, both ways: PING's receiver steps in its own sub-transaction, PUSH's inline.
+          // One link, both ways: PING's receiver steps in its own sub-transaction, PUSH's inline. ECHO passes it on inline.
           PING: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "ignore" }] },
           PUSH: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
-          ECHO: { effect: "echo" },
-          DUE: { effect: "poke" },
+          ECHO: { effect: "echo", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
+          DUE: { guard: "ok", effect: "poke" },
           STOP: { to: "done", effect: "stop" },
         },
       },
@@ -358,7 +364,7 @@ export const tester = defineMachine(
     callers: { anyone: () => true },
     guards: { ok: (ctx, args) => probe.ok(ctx, args) },
     effects: {
-      make: async (_ctx, { event }) => ({ kind: "idle", n: 0, dueAt: event.dueAt }),
+      make: async (_ctx, { event }) => ({ kind: "idle", n: 0, dueAt: event.dueAt, data: new ArrayBuffer(1) }),
       poke: async (ctx, args) => (await probe.poke(ctx, args)) as never,
       echo: async (ctx, args) => (await probe.echo(ctx, args)) as never,
       stop: async (_ctx, { state }) => ({ kind: "done", n: state.n }),
@@ -367,16 +373,25 @@ export const tester = defineMachine(
   },
 );
 
+// The fixtures' catalog, and its builders, as an app's are made.
+type DeliveryRef = FunctionReference<"mutation", "internal", ObjectType<typeof deliveryArgs>>;
 export const machines = defineMachines(schema, [power, color, job, poll, room, guest, ping, kit, part, tester], {
-  deliver: makeFunctionReference<"mutation", ObjectType<typeof deliveryArgs>>("fixtures/machines.fixture:deliver"),
+  mutation: mutationGeneric,
+  internalMutation: internalMutationGeneric,
+  deliver: makeFunctionReference("fixtures/machines.fixture:deliver") as unknown as DeliveryRef,
 });
-// The fixtures' builders, as an app's are made, for tests that must run through them.
-export const fixtureMutation = customMutation(mutationGeneric, machines.guard);
-export const fixtureInternalMutation = customMutation(internalMutationGeneric, machines.internal);
-export const deliver = fixtureInternalMutation({ args: deliveryArgs, handler: machines.deliver });
+export const deliver = machines.internalMutation({ args: deliveryArgs, handler: machines.deliver });
 
 // A kit's BUILD through the app's builder, which fails the mutation when a create failed, caught or not.
-export const buildKit = fixtureMutation({
+export const buildKit = machines.mutation({
   args: { kitId: v.id("kits"), count: v.number(), retry: v.boolean() },
   handler: async (ctx, { kitId, count, retry }) => await kit.send(ctx, kitId, { type: "BUILD", count, retry }),
+});
+
+// Internal code that calls the delivery itself and catches its error (Astra's
+// repro): the timer's deletion is the step's first write, so the builder
+// fails the mutation anyway, and the timer stays.
+export const catchesDelivery = machines.internalMutation({
+  args: deliveryArgs,
+  handler: async (ctx, args) => await machines.deliver(ctx, args).catch(() => null),
 });

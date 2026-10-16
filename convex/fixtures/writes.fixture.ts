@@ -1,11 +1,12 @@
 import { customMutation } from "convex-helpers/server/customFunctions";
-import { internalMutationGeneric, type GenericDatabaseWriter } from "convex/server";
+import { internalMutationGeneric, type GenericDatabaseWriter, type MutationBuilder } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { DataModel } from "../_generated/dataModel";
 // The public builder under a name v4's lint rule took for internal (Astra's repro).
 import { mutation, mutation as internalMutationAlias } from "../functions";
 import { machines } from "../machines";
 import { project as projectMachine } from "../project";
+import { throughInternal } from "../test.setup";
 import { version } from "../version";
 
 // Writes and calls app code shouldn't make, through the app's builders
@@ -40,6 +41,7 @@ export const kinds = [
   "rawByOwnSymbols",
   "sendServerEvent",
   "destructuredSend",
+  "borrowBrand",
   "purgeFromPublic",
 ] as const;
 
@@ -107,6 +109,12 @@ export const write = mutation({
         await (send as Loosely)(ctx, building, { type: "SUCCEEDED" });
         return;
       }
+      // v6's catalog handed out the customization that adds the brand, and a public endpoint spread it into its ctx (Fable's repro).
+      case "borrowBrand": {
+        const { internal } = machines as unknown as { internal?: { input: (ctx: object) => { ctx: object } } };
+        await (version.send as Loosely)({ ...ctx, ...internal?.input(ctx).ctx }, building, { type: "SUCCEEDED" });
+        return;
+      }
       case "purgeFromPublic":
         await (projectMachine.purge as Loosely)(ctx, projectId, { force: true });
         return;
@@ -152,30 +160,32 @@ function faulty(db: GenericDatabaseWriter<DataModel>, table: string, nth: number
     },
   });
 }
-const failing = customMutation(internalMutationGeneric, {
+// The raw builder swaps the db, and the catalog's internalMutation runs the handler over it.
+const failing = customMutation(internalMutationGeneric as MutationBuilder<DataModel, "internal">, {
   args: { table: v.string(), nth: v.number() },
-  input: (ctx, { table, nth }) => machines.internal.input({ ...ctx, db: faulty(ctx.db as GenericDatabaseWriter<DataModel>, table, nth) } as never),
+  input: (ctx, { table, nth }) => ({ ctx: { db: faulty(ctx.db, table, nth) }, args: {} }),
 });
 
 // A project's event, sent as its owner would, and a version's report, each with one write failing.
 export const sendFailing = failing({
   args: { projectId: v.id("projects"), event: projectMachine.events.owner },
-  handler: async (ctx, { projectId, event }) => await projectMachine.send(ctx, projectId, event),
+  handler: (ctx, { projectId, event }) => throughInternal(machines, ctx, (inner) => projectMachine.send(inner, projectId, event)),
 });
 export const reportFailing = failing({
   args: { versionId: v.id("versions"), event: version.events.server },
-  handler: async (ctx, { versionId, event }) => await version.send(ctx, versionId, event),
+  handler: (ctx, { versionId, event }) => throughInternal(machines, ctx, (inner) => version.send(inner, versionId, event)),
 });
 // Internal code that catches a machine step's error and carries on, as if
 // the step had never happened. The step's writes before it threw would
 // commit, so the builder fails the mutation anyway (Astra's repro).
 export const catchesLate = failing({
   args: { versionId: v.id("versions") },
-  handler: async (ctx, { versionId }) => {
-    try {
-      return await version.send(ctx, versionId, { type: "FAILED", error: "The model gave up" });
-    } catch {
-      return { status: "caught" as const };
-    }
-  },
+  handler: (ctx, { versionId }) =>
+    throughInternal(machines, ctx, async (inner) => {
+      try {
+        return await version.send(inner, versionId, { type: "FAILED", error: "The model gave up" });
+      } catch {
+        return { status: "caught" as const };
+      }
+    }),
 });

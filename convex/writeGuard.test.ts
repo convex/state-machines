@@ -79,13 +79,15 @@ describe("the runtime guard", () => {
     expect((await t.row()).state.kind).toBe("building");
   });
 
-  test("a public endpoint can't send a server event or purge, however it's spelled", async () => {
+  test("a public endpoint can't send a server event or purge: not by a method pulled off the machine, a renamed builder, or the catalog's brand", async () => {
     const t = await setup();
     expect(await t.attempt("sendServerEvent")).toBe("INTERNAL_ONLY");
     // v4's lint rule missed a method pulled off the machine...
     expect(await t.attempt("destructuredSend")).toBe("INTERNAL_ONLY");
     // ...and a public builder imported under the internal one's name.
     expect(await codeOf(t.t.mutation(renamed, { versionId: await t.building() }))).toBe("INTERNAL_ONLY");
+    // v6's catalog exposed the customization that adds the brand, so any endpoint could borrow it (Fable's repro). Only the builder adds it now.
+    expect(await t.attempt("borrowBrand")).toBe("INTERNAL_ONLY");
     expect(await t.attempt("purgeFromPublic")).toBe("INTERNAL_ONLY");
     expect((await t.row()).state.kind).toBe("building");
     expect((await t.tables())[0]).toMatchObject([{ state: { kind: "building" } }]);

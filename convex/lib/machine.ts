@@ -1,4 +1,4 @@
-// Convex-native state machines, v6.
+// Convex-native state machines, v7.
 //
 // A machine's states are a union in the app's schema, tagged with `kind`, on
 // a field named `state` (or `<name>State` when a row holds several). Nothing
@@ -18,10 +18,11 @@
 // the role check and the transition send would take (LBI #635). It can't
 // foresee an effect, a create or a rollback link failing.
 import { defineTable, type Auth, type DataModelFromSchemaDefinition, type DocumentByName, type FunctionReference } from "convex/server";
-import type { FunctionVisibility, GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter } from "convex/server";
+import type { GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter, MutationBuilder } from "convex/server";
 import type { GenericMutationCtx, GenericQueryCtx, SchemaDefinition, TableNamesInDataModel, WithoutSystemFields } from "convex/server";
 import { compareValues, ConvexError, convexToJson, jsonToConvex, v, type GenericId, type Infer, type ObjectType } from "convex/values";
 import type { PropertyValidators, Validator, Value } from "convex/values";
+import { customMutation } from "convex-helpers/server/customFunctions";
 import { validate, ValidationError } from "convex-helpers/validators";
 
 // ------------------------------------------------------------- The tables
@@ -71,12 +72,13 @@ type Transition = {
 /**
  * A link, and what its receiver refusing it does. "rollback": the receiver
  * steps inline, and its refusal throws LINK_REFUSED, so both steps happen or
- * neither does. "ignore": the receiver steps in its own sub-transaction, so
- * whatever it does (refuses, throws) its writes are undone, this step
- * stands, and history records why. `onRefused` is required: the types and
- * `defineMachine` say so where it's missing.
+ * neither does. "ignore": a refusal over there doesn't undo this step. The
+ * receiver steps in its own sub-transaction, and if it refuses, or a
+ * rollback link below it is refused, its writes are undone, this step
+ * stands, and history records why. Anything else it throws (a bug, its own
+ * link limits, Convex's) fails this step, as it would inline.
  */
-type LinkRule = { machine: string; event: string; onRefused?: "rollback" | "ignore" };
+type LinkRule = { machine: string; event: string; onRefused: "rollback" | "ignore" };
 /** A row of `machine` that the effect creates, born by its start event `event`. */
 type CreateRule = { machine: string; event: string };
 type OnRules = Record<string, Transition | readonly Transition[]>;
@@ -95,16 +97,16 @@ type Rules = {
 
 // ------------------------------------------------- The internal ctx's brand
 
-// Only `machines.internal` puts it on a ctx, and the app's internalMutation
-// builder uses that. Clients can't call internal functions, so `server`
-// events, purge and the operator's functions can't be reached from one,
-// however the call is spelled.
+// Only the internalMutation builder that defineMachines returns puts it on a
+// ctx, and nothing outside this module can add it. Clients can't call
+// internal functions, so `server` events, purge and the operator's functions
+// can't be reached from one through the library.
 const INTERNAL: unique symbol = Symbol("convex-machines.internal");
-/** The ctx of the app's internalMutation (built with `machines.internal`): it may send `server` events and purge. */
+/** The ctx of the app's internalMutation (the catalog's builder): it may send `server` events and purge. */
 export type InternalCtx = { readonly [INTERNAL]: true };
 const isInternal = (ctx: object) => (ctx as Record<symbol, unknown>)[INTERNAL] === true;
 function internalOnly(ctx: object, what: string) {
-  if (!isInternal(ctx)) fail("INTERNAL_ONLY", `${what} runs from internal code: an internalMutation built with machines.internal (convex/functions.ts).`);
+  if (!isInternal(ctx)) fail("INTERNAL_ONLY", `${what} runs from internal code: a function built with the app's internalMutation (convex/functions.ts).`);
 }
 
 // ----------------------------------------------- Types read off the schema
@@ -144,7 +146,7 @@ type EventFrom<C, G> = G extends keyof EventsOf<C> ? EventUnion<EventsOf<C>[G]> 
 /** Its roles' events: what any ctx may send, after the role's check. */
 type RoleEvent<C> = EventFrom<C, RoleNames<C>>;
 // A `server` event from a ctx without the brand: the property it lacks says why.
-type NeedsInternal<C> = EventFrom<C, "server"> extends { type: infer T } ? { type: T; "server events are sent from an internalMutation, built with machines.internal": never } : never;
+type NeedsInternal<C> = EventFrom<C, "server"> extends { type: infer T } ? { type: T; "server events are sent from the app's internalMutation": never } : never;
 /** What `send` and `create` take from a ctx: its roles' events, and with the internal ctx, its `server` events too. */
 type CallerEvent<C, X> = RoleEvent<C> | (X extends InternalCtx ? EventFrom<C, "server"> : NeedsInternal<C>);
 type EventNames<C> = { [K in keyof EventsOf<C>]: keyof EventsOf<C>[K] & string }[keyof EventsOf<C>];
@@ -255,7 +257,6 @@ type First<Ps extends unknown[]> = Ps extends [infer H, ...infer R] ? ([H] exten
 type Each<X, Message extends string> = X extends string ? `${X}${Message}` : never;
 // A string option's reason is an object: two string literals intersect to never.
 type Is<X, Allowed, Problem extends string> = [X] extends [Allowed] ? unknown : { problem: Problem };
-type Unset<S> = [Exclude<Item<S>, { onRefused: "rollback" | "ignore" }>] extends [never] ? false : true;
 type RollsBack<S> = [Extract<Item<S>, { onRefused: "rollback" }>] extends [never] ? false : true;
 // `Self` is the state the transition is in, or "start".
 type TransitionCheck<DM extends DM0, C, T, Self, Timer> = Fine<
@@ -270,7 +271,6 @@ type TransitionCheck<DM extends DM0, C, T, Self, Timer> = Fine<
         : Self extends "start" ? "a start transition needs `to`: the state the row starts in" : never,
       T extends { guard: infer G } ? Each<Exclude<Item<G>, GuardNames<C>>, " isn't declared in guards"> : never,
       [Self, T] extends ["start", { creates: unknown } | { sends: unknown }] ? "a start can't send or create: its row may be born inside its creator's step" : never,
-      T extends { sends: infer S } ? (Unset<S> extends true ? 'say what a refusal does: onRefused: "rollback" or "ignore"' : never) : never,
       [Timer, T] extends [true, { sends: infer S }] ? (RollsBack<S> extends true ? 'a timer\'s links send with onRefused: "ignore"' : never) : never,
     ]
   >
@@ -280,7 +280,7 @@ type ListCheck<DM extends DM0, C, L extends readonly unknown[], Self, Timer> = {
 type OnCheck<DM extends DM0, C, O, Timers extends string, Self> = {
   [E in keyof O]: E extends EventNames<C> | Timers
     ? O[E] extends infer L extends readonly unknown[]
-      ? ListCheck<DM, C, L, Self, E extends Timers ? true : false>
+      ? L extends readonly [] ? "an empty list takes the event and does nothing: give it a transition, or leave the event out" : ListCheck<DM, C, L, Self, E extends Timers ? true : false>
       : TransitionCheck<DM, C, O[E], Self, E extends Timers ? true : false>
     : `${E & string} isn't one of this machine's events, or a timer of this state`;
 };
@@ -425,16 +425,16 @@ type AnyValidator = Validator<unknown, "required" | "optional", string> & { fiel
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any schema, as convex/server types it
 type AnySchema = SchemaDefinition<any, boolean>;
 type Item0 = Manifest["transitions"][number];
-const MAX_LINK_DEPTH = 8;
+// Below Convex's cap of 8 nested calls, even for a step entered through runMutation.
+const MAX_LINK_DEPTH = 4;
 const LINK_BUDGET = 100;
 const PRUNE_BATCH = 500;
 
 const list = <T>(value: T | readonly T[] | undefined): T[] => (value === undefined ? [] : Array.isArray(value) ? [...value] : [value as T]);
 const same = (a: unknown, b: unknown) => compareValues(a as Value, b as Value) === 0;
 const tablesOf = (schema: AnySchema) => schema.tables as Record<string, { validator: AnyValidator }>;
-// A ConvexError's sentence, or an Error's first line: from a nested mutation it comes as "Uncaught Error: ..." and a stack.
-const messageOf = (error: unknown) =>
-  error instanceof ConvexError ? String((error.data as Loose)?.message ?? error.data) : String(error instanceof Error ? error.message : error).split("\n")[0].replace(/^Uncaught \w*: /, "");
+// The code a ConvexError carries, across a sub-transaction too.
+const codeOf = (error: unknown) => (error instanceof ConvexError ? (error.data as Loose)?.code : undefined);
 
 // The library writes through the raw db. A guarded db maps to its raw one
 // here, where nothing outside this module can reach it.
@@ -553,7 +553,7 @@ export const deliveryArgs = {
 };
 type DeliveryArgs = ObjectType<typeof deliveryArgs>;
 type Delivered = { status: "done" | "rejected" | "skipped"; reasons: string[]; budget: number };
-type DeliveryRef = FunctionReference<"mutation", FunctionVisibility, DeliveryArgs, Delivered>;
+type DeliveryRef = FunctionReference<"mutation", "internal", DeliveryArgs, Delivered>;
 
 // Who sent an event: for the role check, history and `from`.
 type By = { kind: "role"; role: string } | { kind: "server" } | { kind: "timer" } | { kind: "link"; machine: string; id: string };
@@ -617,11 +617,12 @@ async function birth(ctx: AnyCtx, run: Runtime, fields: Loose, event: Event, by:
   return { status: "done", id, from: "start", to: states[starts.findIndex(({ machine }) => machine === run)].kind };
 }
 
-function checked(validator: AnyValidator, value: unknown, db: Db, code: ErrorCode, problem: string) {
+// A fixed sentence when it fails: the validator's own message quotes the value, which may be a stored one.
+function checked(validator: AnyValidator, value: unknown, db: Db, code: ErrorCode, message: string) {
   try {
     validate(validator, value, { db: reader(db), throw: true });
   } catch (error) {
-    if (error instanceof ValidationError) fail(code, `${problem}${error.message}.`);
+    if (error instanceof ValidationError) fail(code, message);
     throw error;
   }
 }
@@ -660,7 +661,7 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     const group = groupOf.get(event.type);
     if (group === undefined || (group !== "server" && !roles.includes(group))) fail("INVALID_EVENT", `${name} has no event ${event.type} that a caller can send.`);
     if (group !== "server") return { kind: "role", role: group };
-    if (!isInternal(ctx)) fail("INTERNAL_ONLY", `${event.type} is a server event: send it from an internalMutation built with machines.internal.`);
+    if (!isInternal(ctx)) fail("INTERNAL_ONLY", `${event.type} is a server event: send it from a function built with the app's internalMutation.`);
     return { kind: "server" };
   }
   // "EDIT isn't possible while building. It's possible from ready."
@@ -679,12 +680,12 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     const state = row[field] as State | undefined;
     const member = members!.get(state?.kind as string);
     if (!member) fail("UNKNOWN_STATE", `A ${table} row's ${field} isn't one of ${name}'s states.`);
-    checked(member, state, db, "UNKNOWN_STATE", `A ${table} row's ${field} isn't a valid ${state!.kind}: `);
+    checked(member, state, db, "UNKNOWN_STATE", `A ${table} row's ${field} isn't a valid ${state!.kind}.`);
     return snapshot(row);
   }
   function validEvent(event: Event, by: By, db: Db) {
     if (by.kind === "link" && groupOf.get(event.type) !== by.machine) fail("INVALID_EVENT", `${name} doesn't take ${event.type} from ${by.machine}.`);
-    if (by.kind !== "timer") checked(validators.get(event.type)!, event, db, "INVALID_EVENT", "");
+    if (by.kind !== "timer") checked(validators.get(event.type)!, event, db, "INVALID_EVENT", `${event.type}'s payload isn't what ${name} declares for it.`);
   }
   // The role check: `send` and `create` run it before any guard, and `inspect` to pick the events it lists.
   async function allowed(ctx: AnyCtx, by: By, id: string | undefined, row: Loose) {
@@ -745,8 +746,9 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     for (const rule of transition.creates)
       if (!done.has(rule)) fail("UNDECLARED_CREATE", `${name}'s ${args.event.type} step declares it creates a ${rule.machine}, and its effect didn't.`);
     if (next?.kind !== to) fail("WRONG_STATE", `${name}'s ${transition.effect} effect returned ${String(next?.kind)}, not the whole ${to} state.`);
-    checked(members!.get(to)!, next, raw(ctx), "WRONG_STATE", `${name}'s ${transition.effect} effect returned a ${to} the schema refuses: `);
-    return { next, created };
+    checked(members!.get(to)!, next, raw(ctx), "WRONG_STATE", `${name}'s ${transition.effect} effect returned a ${to} the schema refuses.`);
+    // Frozen once: what's saved, compared, given to links and returned.
+    return { next: frozen(next), created };
   }
 
   // Leaving a state cancels every timer of this machine on the row, and
@@ -773,10 +775,12 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
   }
 
   // After a step is saved: its links, so each receiver sees this row's new
-  // state. "rollback" steps the receiver inline, and its refusal throws.
-  // "ignore" steps it in a sub-transaction (the catalog's delivery mutation,
-  // by ctx.runMutation): if it refuses or throws, its writes are undone,
-  // this step stands, and the reason is recorded here.
+  // state. The step's own resolver, LINK_TARGET and its link limits fail it
+  // whatever the policy. "rollback" steps the receiver inline, and its
+  // refusal throws. "ignore" steps it in a sub-transaction (the catalog's
+  // delivery mutation, by ctx.runMutation): if it refuses, or a rollback link
+  // below it is refused, its writes are undone, this step stands, and the
+  // reason is recorded here. Anything else it throws fails this step.
   async function deliver(ctx: AnyCtx, id: string, before: State, next: State, transition: Item0, event: Event, by: By, step: Step) {
     const db = raw(ctx);
     const ignored: string[] = [];
@@ -788,20 +792,21 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
       for (const targetId of Array.isArray(found) ? found : [found]) {
         if (typeof targetId !== "string" || !db.normalizeId(target.table as never, targetId))
           fail("LINK_TARGET", `${name}'s link ${send.machine}.${send.event} gave a row that isn't in ${target.table}: return its IDs ([] for none).`);
+        const [linkBy, link] = hop(step, name, target.name, targetId);
         if (send.onRefused === "rollback") {
-          const result = await target.apply(ctx, targetId, { type: send.event }, ...hop(step, name, target.name, targetId));
+          const result = await target.apply(ctx, targetId, { type: send.event }, linkBy, link);
           if (result.status !== "done") fail("LINK_REFUSED", `${name}'s ${event.type} step sent ${send.event}, and the ${send.machine} refused it: ${result.reasons.join(" ")}`);
           continue;
         }
-        try {
-          const [, link] = hop(step, name, target.name, targetId);
-          const args = { machine: send.machine, id: targetId, event: send.event, link: { machine: name, id, depth: link.depth, budget: step.run.budget } };
-          const result = await ctx.runMutation(catalogOf(runtime).deliver!, args);
-          step.run.budget = result.budget;
-          if (result.status === "rejected") ignored.push(`${send.machine} ${targetId} refused ${send.event}: ${result.reasons.join(" ")}`);
-        } catch (error) {
-          ignored.push(`${send.machine} ${targetId} failed on ${send.event}: ${messageOf(error)}`);
-        }
+        const args = { machine: send.machine, id: targetId, event: send.event, link: { machine: name, id, depth: link.depth, budget: step.run.budget } };
+        // A refusal below it comes back as LINK_REFUSED, with the budget its branch left.
+        const result = await ctx.runMutation(catalogOf(runtime).deliver!, args).catch((error: unknown) => {
+          if (codeOf(error) !== "LINK_REFUSED") throw error;
+          const { message, budget } = (error as ConvexError<{ message: string; budget: number }>).data;
+          return { status: "rejected" as const, reasons: [message], budget };
+        });
+        step.run.budget = result.budget;
+        if (result.status === "rejected") ignored.push(`${send.machine} ${targetId} refused ${send.event}: ${result.reasons.join(" ")}`);
       }
     }
     if (ignored.length) await record(ctx, { subject: id, kind: "ignored", event: event.type, from: before.kind, to: next.kind, by, reasons: ignored });
@@ -846,16 +851,26 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
         return events.length ? [[group, events.length === 1 ? events[0] : v.union(...(events as never[]))]] : [];
       }),
     );
-  // And for an endpoint's `returns`.
+  // And for an endpoint's `returns`, built once the catalog says which tables this machine's creates are on.
   const kinds = v.union(...[...members.keys()].map((kind) => v.literal(kind)));
   const codes = v.union(v.literal("NOT_ALLOWED"), v.literal("NOT_ACCEPTED"), v.literal("GUARD_BLOCKED"));
   const refusal = v.object({ status: v.literal("rejected"), code: codes, reasons: v.array(v.string()) });
-  const rows = Object.fromEntries([...stateFields(schema).keys()].map((other) => [other, v.optional(v.array(v.id(other)))]));
-  const answer = v.object({ event: v.string(), to: v.union(kinds, v.null()), allowed: v.union(v.boolean(), v.literal("needs_input")), code: v.optional(codes), reasons: v.array(v.string()) });
-  const results = {
-    create: v.union(v.object({ status: v.literal("done"), id: v.id(table), from: v.literal("start"), to: kinds }), refusal),
-    send: v.union(v.object({ status: v.literal("done"), from: kinds, to: kinds, created: v.object(rows) }), refusal),
-    inspect: v.union(v.null(), v.object({ kind: kinds, events: v.array(answer), timers: v.array(v.object({ event: v.string(), dueAt: v.number() })) })),
+  const asked = roles.flatMap((role) => Object.keys(rules.events[role] ?? {})).filter((type) => !startOnly.has(type));
+  let results: Loose | undefined;
+  const resultsOf = () => {
+    const made = new Set(manifest.transitions.flatMap((item) => item.creates.map((rule) => catalogOf(runtime).machines.get(rule.machine)!.table)));
+    const created = v.object(Object.fromEntries([...made].map((other) => [other, v.optional(v.array(v.id(other)))])));
+    const answer = v.object({
+      ...{ event: v.union(...asked.map((type) => v.literal(type))), to: v.union(kinds, v.null()) },
+      ...{ allowed: v.union(v.boolean(), v.literal("needs_input")), code: v.optional(codes), reasons: v.array(v.string()) },
+    });
+    const inspection = v.object({ kind: kinds, events: v.array(answer), timers: v.array(v.object({ event: v.string(), dueAt: v.number() })) });
+    return {
+      create: v.union(v.object({ status: v.literal("done"), id: v.id(table), from: v.literal("start"), to: kinds }), refusal),
+      send: v.union(v.object({ status: v.literal("done"), from: kinds, to: kinds, created }), refusal),
+      // Without a role, inspect is always null.
+      inspect: asked.length ? v.union(v.null(), inspection) : v.null(),
+    };
   };
 
   const runtime: Runtime = {
@@ -868,6 +883,8 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
       if (!row && by.kind === "link") return rejected("NOT_ACCEPTED", [`No ${table} row with that ID.`]);
       if (!row) fail("NOT_FOUND", `No ${table} row with that ID.`);
       const state = row[field] as State;
+      // What the step compares its result with: a copy no callback gets, as freezing can't stop one writing into an ArrayBuffer.
+      const stored = snapshot(state);
       const refused = await allowed(ctx, by, id, row);
       if (refused) return refused;
       const args = { id, row, state, event: snapshot(event), from: fromOf(by) };
@@ -880,11 +897,13 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
       step.run.wrote = true;
       const { next, created } = await effect(ctx, transition, args, step);
       // Staying put with nothing changed doesn't write the row, so nothing reading it re-runs.
-      if (!same(next, state)) await db.patch(id as GenericId<string>, { [field]: next } as never);
+      if (!same(next, stored)) await db.patch(id as GenericId<string>, { [field]: next } as never);
       await syncTimers(ctx, id, state, next, by.kind === "timer" ? event.type : undefined);
       if (manifest.history) await record(ctx, { subject: id, kind: "step", event: event.type, from: state.kind, to: next.kind, by, reasons: [] });
       await deliver(ctx, id, state, next, transition, args.event, by, step);
-      return { status: "done", from: state.kind, to: next.kind, created };
+      // Where the row is now: a link back to it may have moved it on.
+      const now = transition.sends.length ? (((await db.get(id as GenericId<string>)) as Loose)[field] as State) : next;
+      return { status: "done", from: state.kind, to: now.kind, created };
     },
 
     async admit(ctx: AnyCtx, fields: Loose, event: Event, by: By) {
@@ -905,7 +924,9 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     ...{ name, table, field, manifest },
     events: validatorsOf((type) => !startOnly.has(type)),
     startEvents: validatorsOf((type) => startEvents.has(type)),
-    results,
+    get results() {
+      return (results ??= resultsOf());
+    },
     async create(ctx: AnyCtx, fields: Loose, event: Event) {
       catalogOf(runtime);
       return await exclusive(ctx, (shared) => birth(ctx, runtime, fields, event, sender(event, ctx), shared));
@@ -944,13 +965,18 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
 // -------------------------------------------------------------- The catalog
 
 /**
- * Every machine, in one list. The app's builders, the delivery mutation, the
- * diagrams and the checks all take them from here. Throws, with every
+ * Every machine, in one list, and the app's two builders, made from
+ * Convex's raw `mutation` and `internalMutation`. The delivery mutation, the
+ * diagrams and the checks take them from here too. Throws, with every
  * problem at once, if a state field in the schema has no machine or two, or
  * if a link or a create doesn't line up. `deliver` is the app's delivery
  * mutation, which timers and `ignore` links need: `internal.machines.deliver`.
  */
-export function defineMachines<Schema extends AnySchema>(schema: Schema, machines: readonly AnyMachine[], options: { deliver?: DeliveryRef } = {}) {
+export function defineMachines<Schema extends AnySchema>(
+  schema: Schema,
+  machines: readonly AnyMachine[],
+  options: { mutation: MutationBuilder<DataModelFromSchemaDefinition<Schema>, "public">; internalMutation: MutationBuilder<DataModelFromSchemaDefinition<Schema>, "internal">; deliver?: DeliveryRef },
+) {
   type DM = DataModelFromSchemaDefinition<Schema>;
   const runs = machines.map(runtimeOf);
   const byName = new Map(runs.map((run) => [run.name, run]));
@@ -988,9 +1014,10 @@ export function defineMachines<Schema extends AnySchema>(schema: Schema, machine
     return run;
   };
 
-  // The app's two builders' customization (convex-helpers' customMutation).
-  // A guarded db, and after the handler returns, a machine step that threw
-  // once it had begun writing fails the mutation, even if the handler caught it.
+  // The app's two builders (convex-helpers' customMutation): a guarded db,
+  // and after the handler returns, a machine step that threw once it had
+  // begun writing fails the mutation, even if the handler caught it. Only
+  // the internal one adds the brand, and nothing else here exposes it.
   const builder = <Extra extends object>(extra: Extra) => ({
     args: {},
     input: (ctx: GenericMutationCtx<DM>) => ({
@@ -1005,37 +1032,45 @@ export function defineMachines<Schema extends AnySchema>(schema: Schema, machine
   return {
     /** Every machine's manifest, for the diagrams. */
     manifests: runs.map((run) => run.manifest),
-    /** For the app's `mutation`: `customMutation(mutation, machines.guard)`. Its db can't write a machine's state or delete its rows. */
-    guard: builder({}),
-    /** For the app's `internalMutation`: the same, and the internal brand, which `server` events, purge and the functions below need. */
-    internal: builder({ [INTERNAL]: true } as InternalCtx),
+    /** The app's `mutation`: its db can't write a machine's state or delete its rows. */
+    mutation: customMutation(options.mutation, builder({})),
+    /** The app's `internalMutation`: the same, and the internal brand, which `server` events, purge and the functions below need. */
+    internalMutation: customMutation(options.internalMutation, builder({ [INTERNAL]: true } as InternalCtx)),
     /**
-     * The delivery mutation's handler: `internalMutation({ args: deliveryArgs, handler: machines.deliver })`.
+     * The delivery mutation's handler: `machines.internalMutation({ args: deliveryArgs, handler: machines.deliver })`.
      * A timer's event at its due time: one delivery, so if its step throws,
      * it all rolls back and the timer stays pending, its job failed, until
      * rearmTimer. Or an `ignore` link's event, which its sender runs by
-     * ctx.runMutation: a sub-transaction.
+     * ctx.runMutation: a sub-transaction, whose refusal comes back as
+     * LINK_REFUSED with the budget it left.
      */
-    async deliver(ctx: StepCtx<DM>, args: DeliveryArgs): Promise<Delivered> {
+    async deliver(ctx: StepCtx<DM> & InternalCtx, args: DeliveryArgs): Promise<Delivered> {
       internalOnly(ctx, "machines.deliver");
       const [run, c, link] = [machineOf(args.machine), ctx as unknown as AnyCtx, args.link];
       const db = raw(c);
       return await exclusive(
         c,
         async (shared) => {
-          // A timer that was superseded (its state was left, or its `at` field moved it), or whose row is gone, does nothing.
-          const timer = link ? null : await timerRow(db, args);
-          if (timer && timer.dueAt === args.dueAt) await db.delete(timer._id);
-          const live = link || (timer?.dueAt === args.dueAt && db.normalizeId(run.table as never, args.id) && (await db.get(args.id as GenericId<string>)));
-          const by: By = link ? { kind: "link", machine: link.machine, id: link.id } : { kind: "timer" };
-          const result = live ? await run.apply(c, args.id, { type: args.event }, by, { id: args.id, depth: link?.depth ?? 0, run: shared }) : undefined;
-          return { status: result?.status ?? "skipped", reasons: result?.status === "rejected" ? result.reasons : [], budget: shared.budget };
+          try {
+            // A timer that was superseded (its state was left, or its `at` field moved it), or whose row is gone, does nothing.
+            const timer = link ? null : await timerRow(db, args);
+            // Its deletion is the step's first write, so a guard that throws can't commit it alone.
+            if (timer && timer.dueAt === args.dueAt) (shared.wrote = true), await db.delete(timer._id);
+            const live = link || (timer?.dueAt === args.dueAt && db.normalizeId(run.table as never, args.id) && (await db.get(args.id as GenericId<string>)));
+            const by: By = link ? { kind: "link", machine: link.machine, id: link.id } : { kind: "timer" };
+            const result = live ? await run.apply(c, args.id, { type: args.event }, by, { id: args.id, depth: link?.depth ?? 0, run: shared }) : undefined;
+            // A create its effect caught still fails the step: thrown here rather than as the handler returns, so a refusal carries the budget.
+            if (failures.has(db)) throw failures.get(db);
+            return { status: result?.status ?? "skipped", reasons: result?.status === "rejected" ? result.reasons : [], budget: shared.budget };
+          } catch (error) {
+            throw link && codeOf(error) === "LINK_REFUSED" ? new ConvexError({ ...(error as ConvexError<{ code: string; message: string }>).data, budget: shared.budget }) : error;
+          }
         },
         link?.budget,
       );
     },
     /** For an operator: schedules a pending timer's delivery again, at its due time (now, if that's past). */
-    async rearmTimer(ctx: StepCtx<DM>, args: { machine: string; id: string; event: string }) {
+    async rearmTimer(ctx: StepCtx<DM> & InternalCtx, args: { machine: string; id: string; event: string }) {
       internalOnly(ctx, "machines.rearmTimer");
       const db = raw(ctx);
       const timer = (await timerRow(db, args)) ?? fail("NOT_FOUND", `${args.machine} has no pending ${args.event} timer on that row.`);
@@ -1048,7 +1083,7 @@ export function defineMachines<Schema extends AnySchema>(schema: Schema, machine
      * it); "missing" means Convex no longer has the job, as it keeps job
      * results for 7 days, so look at the row. A mutation: it reads the clock.
      */
-    async overdueTimers(ctx: StepCtx<DM>, { limit = 100 }: { limit?: number } = {}) {
+    async overdueTimers(ctx: StepCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
       internalOnly(ctx, "machines.overdueTimers");
       const db = raw(ctx);
       const rows = await timers(db).withIndex("by_due", (q) => q.lt("dueAt", Date.now())).take(limit);
@@ -1056,7 +1091,7 @@ export function defineMachines<Schema extends AnySchema>(schema: Schema, machine
       return await Promise.all(rows.map(async (row) => ({ machine: row.machine, id: row.subject, event: row.event, dueAt: row.dueAt, jobState: await jobState(row) })));
     },
     /** For an operator or a cron: deletes up to 500 history rows written before `before` (ms), oldest first. Run it until `more` is false. */
-    async pruneHistory(ctx: StepCtx<DM>, { before }: { before: number }) {
+    async pruneHistory(ctx: StepCtx<DM> & InternalCtx, { before }: { before: number }) {
       internalOnly(ctx, "machines.pruneHistory");
       const db = raw(ctx);
       const rows = await (db.query("machineHistory") as unknown as Indexed<{ _id: GenericId<"machineHistory"> }>).withIndex("by_creation_time", (q) => q.lt("_creationTime", before)).take(PRUNE_BATCH);
@@ -1078,7 +1113,7 @@ function buildManifest(rules: Rules, field: string, members: Map<string, AnyVali
     history: rules.history !== false,
     states: [...members].map(([kind, member]) => {
       const timers = Object.entries(rules.states[kind]?.timers ?? {}).map(([event, timer]) => ({ event, ...timer }));
-      const data = Object.keys(member.fields!).filter((key) => key !== "kind");
+      const data = Object.entries(member.fields!).flatMap(([key, value]) => (key === "kind" ? [] : [value.isOptional === "optional" ? `${key}?` : key]));
       return { kind, data, final: !rules.states[kind]?.on && !timers.length, timers };
     }),
     events: Object.entries(rules.events).flatMap(([from, events]) =>
@@ -1091,7 +1126,7 @@ function buildManifest(rules: Rules, field: string, members: Map<string, AnyVali
         list<Transition>(entry).map((item, index, items) => ({
           ...{ from, event, to: item.to ?? null, guards: list(item.guard) },
           ...(item.effect ? { effect: item.effect } : {}),
-          sends: list(item.sends).map((send) => ({ machine: send.machine, event: send.event, onRefused: send.onRefused! })),
+          sends: list(item.sends).map((send) => ({ machine: send.machine, event: send.event, onRefused: send.onRefused })),
           creates: list(item.creates).map((rule) => ({ machine: rule?.machine, event: rule?.event })),
           ...(Array.isArray(entry) && items.length > 1 ? { order: { index: index + 1, of: items.length } } : {}),
         })),
@@ -1129,6 +1164,8 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
   for (const [kind, rule] of Object.entries(rules.states)) {
     if (kind !== "start" && !kinds.has(kind)) problems.push(`"${kind}" isn't a state in the schema's union.`);
     if (rule.on && !Object.keys(rule.on).length) problems.push(`"${kind}" has \`on: {}\`: a final state, which takes no events, is written \`{}\`.`);
+    for (const [event, entry] of Object.entries(rule.on ?? {}))
+      if (Array.isArray(entry) && !entry.length) problems.push(`"${kind}" on ${event} is an empty list, which takes the event and does nothing: give it a transition, or leave it out.`);
     for (const [timer, spec] of Object.entries(rule.timers ?? {})) {
       if (events.has(timer)) problems.push(`"${kind}"'s timer ${timer} has the name of an event.`);
       const at = "at" in spec ? members.get(kind)?.fields?.[spec.at] : undefined;
@@ -1151,7 +1188,7 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
     for (const rule of item.creates) if (typeof rule.machine !== "string" || typeof rule.event !== "string") problems.push(`${where}: \`creates\` is { machine, event }.`);
     for (const send of item.sends) {
       if (send.onRefused !== "rollback" && send.onRefused !== "ignore") problems.push(`${where} sends ${send.event} to ${send.machine}: say \`onRefused: "rollback"\` or \`"ignore"\`.`);
-      if (timer && send.onRefused === "rollback") problems.push(`${where} is a timer's: its link sends with \`onRefused: "ignore"\`, as nobody would get a rollback's error.`);
+      if (timer && send.onRefused === "rollback") problems.push(`${where} is a timer's: its link sends with \`onRefused: "ignore"\`, or a refusal would fail the timer's step every time it's rearmed.`);
       if (!code.links?.[`${send.machine}.${send.event}`]) problems.push(`Link "${send.machine}.${send.event}" has no code in \`links\`.`);
     }
     if (item.order && !item.guards.length && item.order.index < item.order.of) problems.push(`${where}: item ${item.order.index} has no guard, so the rest never run.`);

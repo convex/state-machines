@@ -1,12 +1,13 @@
 import type { Manifest } from "./machine";
 
 // Mermaid diagrams, drawn straight from manifests: the frozen rules each
-// machine runs, read off its definition and its schema validator. Every
-// arrow is a transition or a link in the definition, and nothing else is
-// drawn. A self-loop always means the row stays in its state.
+// machine runs, read off its definition and its schema validator. One to one
+// with the declared transitions: every arrow is a transition or a link in
+// the definition, and nothing else is drawn. A self-loop always means the
+// row stays in its state.
 //
-//   stateDiagram(manifest)   one machine: how a row is born, its states and transitions
-//   linkedDiagram(manifests) an overview: every machine as a box, and the links and creates between them
+//   stateDiagram(manifest, all?)  one machine: how a row is born (with the row's other machines), its states and transitions
+//   linkedDiagram(manifests)      an overview: every machine as a box, and the links and creates between them
 
 type Transition = Manifest["transitions"][number];
 
@@ -33,7 +34,8 @@ function guardText(item: Transition) {
 }
 
 // Who sends it: a role or the server, with the payload's fields (`EDIT(prompt) (owner)`), a machine's link, or a timer.
-function transitionText(machine: Manifest, item: Transition) {
+// A birth names the row's other machines, born by the same event.
+function transitionText(machine: Manifest, item: Transition, siblings: string[]) {
   const timer = machine.states.find((state) => state.kind === item.from)?.timers.find((candidate) => candidate.event === item.event);
   const event = machine.events.find((candidate) => candidate.type === item.event);
   const from = event?.from ?? "";
@@ -45,17 +47,19 @@ function transitionText(machine: Manifest, item: Transition) {
   text += guardText(item);
   if (item.effect) text += ` / ${item.effect}`;
   const links = [
+    ...(item.from === "start" && siblings.length ? [`born with ${siblings.join(" and ")}`] : []),
     ...item.creates.map((rule) => `creates 1+ ${rule.machine} by ${rule.event}`),
     ...item.sends.map((send) => `sends ${send.event} to ${send.machine} (${send.onRefused})`),
   ];
   return clean([text, ...links].join(", "));
 }
 
-/** One machine, as a Mermaid stateDiagram-v2. Each state is named, with its own data fields under it. */
-export function stateDiagram(machine: Manifest): string {
+/** One machine, as a Mermaid stateDiagram-v2. Each state is named, with its own data fields under it (`?` if optional). Pass every manifest to mark a shared row's births. */
+export function stateDiagram(machine: Manifest, all: Manifest[] = []): string {
+  const siblings = all.filter((other) => other.table === machine.table && other.name !== machine.name).map((other) => other.name);
   const lines = ["stateDiagram-v2", "  direction LR"];
   for (const { kind, data } of machine.states) lines.push(`  state "${kind}" as ${kind}`, ...(data.length ? [`  ${kind} : ${clean(data.join(", "))}`] : []));
-  for (const item of machine.transitions) lines.push(`  ${item.from === "start" ? "[*]" : item.from} --> ${item.to ?? item.from} : ${transitionText(machine, item)}`);
+  for (const item of machine.transitions) lines.push(`  ${item.from === "start" ? "[*]" : item.from} --> ${item.to ?? item.from} : ${transitionText(machine, item, siblings)}`);
   for (const state of machine.states) if (state.final) lines.push(`  ${state.kind} --> [*]`);
   return lines.join("\n");
 }
