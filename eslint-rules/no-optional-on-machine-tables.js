@@ -1,14 +1,4 @@
-import {
-  fieldsFromType,
-  importOf,
-  initOf,
-  keyName,
-  machinesOf,
-  memberName,
-  typesOf,
-  unwrap,
-  validatorFromType,
-} from "./utils.js";
+import { fieldsFromType, importOf, initOf, isStateName, keyName, memberName, typesOf, unwrap, validatorFromType } from "./utils.js";
 
 // A table that holds a machine's states keeps each state's data in that
 // state's union member. An optional or nullable field next to the union is
@@ -17,11 +7,13 @@ import {
 // state union, outside the union, and a field that's optional in every
 // member of a state union, which is the same thing moved inside.
 //
-// A table holds a machine's states if eslint-rules/ownership.json says so
-// (generated from the machines), or if one of its fields, or the row, is a
+// A table holds a machine's states if one of its fields, or the row, is a
 // `v.union` of `v.object`s that each have `kind: v.literal(...)`. The code
 // says so for a union written in the schema file; the type says so for one
-// imported from another (when the file has type information).
+// imported from another (when the file has type information). Without
+// types, a field named `state` or `<name>State` whose validator the file
+// doesn't show (an import, a helper's result) is taken to be one: that's the
+// name a machine's state has.
 
 const RULE = "machines/no-optional-on-machine-tables";
 const disable = `\`// eslint-disable-next-line ${RULE} -- <reason>\``;
@@ -43,7 +35,6 @@ export default {
   },
 
   create(context) {
-    const machines = machinesOf(context);
     const types = typesOf(context);
 
     // What the rule needs to know about a validator: its kind, whether it's
@@ -212,20 +203,18 @@ export default {
 
         if (!isDefineTable(callee) || !call.arguments[0]) return;
         const table = tableName(call) ?? "this table";
-        const configured = machines.filter((machine) => machine.table === table);
         const doc = read(call.arguments[0]);
         // A row that is the union has no fields outside it. Its members are
         // checked where the union is written.
         if (doc.kind !== "object" || !doc.fields) return;
 
-        // The fields that hold a machine's states: from ownership.json, and
-        // any that are state unions, written here or typed as one.
+        // The fields that hold a machine's states: state unions, written here
+        // or typed as one, and state-named fields the file can't read.
         const stateFields = new Map();
-        for (const machine of configured)
-          if (machine.field) stateFields.set(machine.field, `the ${machine.id} machine's state`);
         for (const field of doc.fields) {
           const view = field.view.optional ? { ...field.view, optional: null } : field.view;
-          if (!stateFields.has(field.name) && isStateUnion(view)) stateFields.set(field.name, "a state union");
+          if (isStateUnion(view) || (isStateName(field.name) && view.kind === null))
+            stateFields.set(field.name, isStateName(field.name) ? "a machine's state" : "a state union");
         }
         if (!stateFields.size) return;
 

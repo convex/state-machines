@@ -1,18 +1,23 @@
-import { components } from "./_generated/api";
-import type { DataModel } from "./_generated/dataModel";
-import { machinesFor, type AppCtx } from "./lib/machine";
+import { v } from "convex/values";
+import { internalMutation } from "./_generated/server";
+import { defineMachines, timerArgs } from "./lib/machine";
+import { project } from "./project";
 import schema from "./schema";
+import { version } from "./version";
 
-// The machine library bound to this app's schema, once. The schema's types
-// give every machine its states and their data, and its validators give the
-// same at runtime. History, receipts and timers' bookkeeping go to the
-// machineStore component, and every machine's timers are delivered by one
-// internal mutation (convex/timers.ts), named by path so no machine's type
-// depends on `internal`.
-export const { defineMachine, publicCtx, serverCtx, timer } = machinesFor(schema, {
-  store: components.machineStore,
-  timers: "timers:fire",
+// Every machine, in one list. The write guard (convex/functions.ts), the
+// timer mutation below, the diagrams and the checks all take them from here,
+// and it throws at load if a state field in the schema has no machine, if two
+// machines share one, or if a link doesn't line up.
+export const machines = defineMachines(schema, [project, version], { timers: "machines:fire" });
+
+// Every machine's timers. One delivery each: if its step throws, the job
+// shows as failed (inspect says so), and the timer stays pending until an
+// operator rearms it.
+export const fire = internalMutation({ args: timerArgs, handler: machines.fire });
+
+// For an operator: `npx convex run machines:rearmTimer '{"machine":"version","id":"...","event":"TIMED_OUT"}'`.
+export const rearmTimer = internalMutation({
+  args: { machine: v.string(), id: v.string(), event: v.string() },
+  handler: machines.rearmTimer,
 });
-
-/** The ctx of the app's mutations and of effects: its db can't write a machine's state. */
-export type MutationCtx = AppCtx<DataModel>;

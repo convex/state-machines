@@ -25,9 +25,8 @@ export const projectState = v.union(
   v.object({ kind: v.literal("deleted"), deletedAt: v.number() }),
 );
 
-// One version's build. It ends once. The 20-second watchdog is the
-// version machine's timer: its bookkeeping lives in the machineStore
-// component, not here.
+// One version's build. It ends once. Its 20-second watchdog is the version
+// machine's timer, kept in the library's machineTimers table, not here.
 export const versionState = v.union(
   v.object({ kind: v.literal("building"), model: v.string() }),
   v.object({ kind: v.literal("ready"), model: v.string(), builtAt: v.number() }),

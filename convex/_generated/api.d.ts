@@ -17,7 +17,6 @@ import type * as project from "../project.js";
 import type * as projects from "../projects.js";
 import type * as seed from "../seed.js";
 import type * as states from "../states.js";
-import type * as timers from "../timers.js";
 import type * as version from "../version.js";
 
 import type {
@@ -36,7 +35,6 @@ declare const fullApi: ApiFromModules<{
   projects: typeof projects;
   seed: typeof seed;
   states: typeof states;
-  timers: typeof timers;
   version: typeof version;
 }>;
 
@@ -66,6 +64,4 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {
-  machineStore: import("../machineStore/_generated/component.js").ComponentApi<"machineStore">;
-};
+export declare const components: {};

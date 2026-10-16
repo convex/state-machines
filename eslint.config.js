@@ -1,28 +1,27 @@
 import tseslint from "typescript-eslint";
 import machines from "./eslint-rules/index.js";
-import ownership from "./eslint-rules/ownership.json" with { type: "json" };
 
 // The machines rules (eslint-rules/README.md): no optional or nullable fields
-// next to a machine's state union, no db writes to a machine's state, and a
-// reason on any eslint-disable that turns either off. ownership.json says
-// which tables and fields each machine owns; `npm run lint` checks it's
-// current before it lints, and runs the rules' tests and the schema check
-// after.
+// next to a machine's state union, no db writes to a machine's state or rows,
+// sendServer only in internal mutations, and a reason on any eslint-disable
+// that turns one off. They find machines by the union's shape and the field's
+// name, and with types (convex/ is linted with them) by the app's DataModel.
 export default [
-  { ignores: ["**/_generated/**", "**/node_modules/**"] },
+  // The scenario ports are v3's, waiting to be re-ported to v4: not linted for now.
+  { ignores: ["**/_generated/**", "**/node_modules/**", "scenarios-a/**", "scenarios-b/**"] },
   {
     files: ["**/*.ts"],
     languageOptions: { parser: tseslint.parser },
     plugins: { machines, "@typescript-eslint": tseslint.plugin },
-    settings: { machines: ownership },
     rules: {
       "machines/no-optional-on-machine-tables": "error",
       "machines/no-direct-state-writes": "error",
+      "machines/server-sends-in-internal": "error",
       "machines/require-disable-reason": "error",
     },
   },
-  // Types let the rules read an ID's table (`patch(projectId, ...)`), a
-  // spread's fields and a union imported from another file.
+  // Types let the rules read the data model (which tables hold a machine),
+  // an ID's table, a spread's fields and a union imported from another file.
   {
     files: ["convex/**/*.ts", "scripts/**/*.ts"],
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
@@ -33,7 +32,7 @@ export default [
   // raw ones skip the write guard, compile-time and runtime.
   {
     files: ["convex/**/*.ts"],
-    ignores: ["convex/functions.ts", "convex/timers.ts", "convex/machineStore/**"],
+    ignores: ["convex/functions.ts", "convex/machines.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -43,7 +42,7 @@ export default [
               group: ["**/_generated/server"],
               importNames: ["mutation", "internalMutation"],
               message:
-                "Import mutation and internalMutation from ./functions: their ctx.db can't write a machine's state, and only that internalMutation can send server events. The raw builders skip both.",
+                "Import mutation and internalMutation from ./functions: their ctx.db can't write a machine's state or delete its rows. The raw builders skip that guard.",
             },
           ],
         },
@@ -55,10 +54,10 @@ export default [
   // the rules' own tests are full of the mistakes they catch.
   {
     files: ["convex/lib/machine.ts", "convex/**/*.test.ts", "convex/types.check.ts", "convex/fixtures/**"],
-    rules: { "machines/no-direct-state-writes": "off" },
+    rules: { "machines/no-direct-state-writes": "off", "machines/server-sends-in-internal": "off" },
   },
   {
     files: ["eslint-rules/**"],
-    rules: { "machines/no-optional-on-machine-tables": "off", "machines/no-direct-state-writes": "off" },
+    rules: { "machines/no-optional-on-machine-tables": "off", "machines/no-direct-state-writes": "off", "machines/server-sends-in-internal": "off" },
   },
 ];

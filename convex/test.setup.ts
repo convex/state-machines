@@ -2,26 +2,23 @@
 import { convexTest } from "convex-test";
 import { vi } from "vitest";
 import fixtureSchema from "./fixtures/schema.fixture";
-import storeSchema from "./machineStore/schema";
+import schema from "./schema";
 
 // Multiple dots in the name, so the Convex bundler skips this file, as it
-// skips ./fixtures. The schema is the app's tables plus the fixtures'.
-export const modules = import.meta.glob(["./**/*.*s", "!./machineStore/**"]);
-export const storeModules = import.meta.glob("./machineStore/**/*.*s");
+// skips ./fixtures. Let's Build It's tests run on the app's schema, and the
+// library's on the fixtures' (which has the library's tables too).
+export const modules = import.meta.glob("./**/*.*s");
 
-export function initConvexTest() {
-  const t = convexTest(fixtureSchema, modules);
-  t.registerComponent("machineStore", storeSchema, storeModules);
-  return t;
-}
+export const initConvexTest = () => convexTest(schema, modules);
+export const initFixtureTest = () => convexTest(fixtureSchema, modules);
 
 // Moves fake time on by `ms`, letting everything due on the way run. A
-// timer's delivery and its sub-transaction are separate hops, so time moves
-// in small steps and each step runs until it settles.
-export async function advance(t: ReturnType<typeof initConvexTest>, ms: number) {
+// delivery can arm the next state's timer, so time moves in small steps and
+// each step runs until it settles.
+export async function advance(t: { finishInProgressScheduledFunctions(): Promise<void> }, ms: number) {
   const until = Date.now() + ms;
   for (;;) {
-    for (let hop = 0; hop < 6; hop++) {
+    for (let hop = 0; hop < 3; hop++) {
       vi.advanceTimersByTime(0);
       await t.finishInProgressScheduledFunctions();
     }

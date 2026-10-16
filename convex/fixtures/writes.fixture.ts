@@ -5,29 +5,33 @@ import { version } from "../version";
 // Writes app code shouldn't make, through the app's public `mutation`
 // (convex/functions.ts), for writeGuard.test.ts. Each is a compile error
 // without the casts (types.check.ts proves that); these check the runtime
-// guards catch them anyway. Two dots in the name, so none of this deploys.
+// guard catches them anyway. Two dots in the name, so none of this deploys.
 
 type Loose = Record<string, unknown>;
 type Writer = {
   insert: (table: string, value: Loose) => Promise<string>;
   patch: (...args: unknown[]) => Promise<void>;
   replace: (...args: unknown[]) => Promise<void>;
+  delete: (...args: unknown[]) => Promise<void>;
 };
 
+export const kinds = [
+  "patchState",
+  "patchName",
+  "patchStateLegacy",
+  "replaceProject",
+  "insertProject",
+  "insertVersion",
+  "patchVersionState",
+  "deleteProject",
+  "deleteVersionLegacy",
+  "insertTimer",
+  "deleteHistory",
+  "sendServerEvent",
+] as const;
+
 export const write = mutation({
-  args: {
-    kind: v.union(
-      v.literal("patchState"),
-      v.literal("patchName"),
-      v.literal("patchStateLegacy"),
-      v.literal("replaceProject"),
-      v.literal("insertProject"),
-      v.literal("insertVersion"),
-      v.literal("patchVersionState"),
-      v.literal("sendServerEvent"),
-    ),
-    projectId: v.id("projects"),
-  },
+  args: { kind: v.union(...kinds.map((kind) => v.literal(kind))), projectId: v.id("projects") },
   handler: async (ctx, { kind, projectId }) => {
     const db = ctx.db as unknown as Writer;
     const project = (await ctx.db.get("projects", projectId))!;
@@ -59,9 +63,22 @@ export const write = mutation({
         return;
       case "patchVersionState":
         return await db.patch("versions", building!, { state: { kind: "ready", model: "primary", builtAt: 1 } });
+      // Deleting a building version would leave its project building forever.
+      case "deleteProject":
+        return await db.delete("projects", projectId);
+      case "deleteVersionLegacy":
+        return await db.delete(building!);
+      // The library's own tables.
+      case "insertTimer":
+        await db.insert("machineTimers", { machine: "version", subject: building!, event: "TIMED_OUT", dueAt: 1 });
+        return;
+      case "deleteHistory": {
+        const first = await ctx.db.query("machineHistory").first();
+        return await db.delete("machineHistory", first!._id);
+      }
       // A public endpoint claiming the pipeline's report.
       case "sendServerEvent":
-        await version.send(ctx as never, building!, { type: "SUCCEEDED" });
+        await version.send(ctx, building!, { type: "SUCCEEDED" } as never);
         return;
     }
   },

@@ -1,24 +1,14 @@
-// Shared helpers for the machines rules: the ownership settings, walking the
-// AST, and asking TypeScript when the file has type information. Every rule
-// works without types. Types only let it see further: an ID's table, a
-// spread's fields, a union imported from another file.
+// Shared helpers for the machines rules: walking the AST, and asking
+// TypeScript when the file has type information. Every rule works without
+// types. Types let it see further: which tables hold a machine (read off the
+// app's DataModel), an ID's table, a spread's fields, a union imported from
+// another file.
 
-/**
- * @typedef {{
- *   id: string,
- *   module: string,
- *   export: string,
- *   table: string,
- *   field: string,
- *   owned: string[],
- * }} OwnedMachine
- * What each machine owns, from eslint-rules/ownership.json (`settings.machines`).
- */
+/** A machine's state field is named `state`, or `<name>State`. */
+export const isStateName = (name) => name === "state" || (typeof name === "string" && name.endsWith("State"));
 
-/** @returns {OwnedMachine[]} */
-export function machinesOf(context) {
-  return context.settings?.machines?.machines ?? [];
-}
+/** The machine library's own tables (convex/lib/machine.ts's machineTables): only the library writes them. */
+export const LIBRARY_TABLES = ["machineTimers", "machineHistory"];
 
 const WRAPPERS = new Set([
   "TSAsExpression",
@@ -134,9 +124,49 @@ export function typesOf(context) {
   const checker = services.program.getTypeChecker();
   return {
     checker,
+    program: services.program,
     typeAt: (node) => checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node)),
     typeOfSymbol: (symbol) => checker.getTypeOfSymbol(symbol),
   };
+}
+
+/**
+ * Each table's state fields, read off the app's DataModel: the nearest
+ * `_generated/dataModel.d.ts` above the linted file. A state field is named
+ * `state` or `<name>State` and holds a union of objects tagged with a string
+ * `kind`, which is what `defineMachine` and the catalog require. Null when
+ * there's no type information, or no data model to read.
+ */
+export function stateFieldsOf(types, filename) {
+  if (!types) return null;
+  const files = new Map(types.program.getSourceFiles().map((file) => [file.fileName, file]));
+  let dir = filename.slice(0, filename.lastIndexOf("/"));
+  let file;
+  while (dir && !(file = files.get(`${dir}/_generated/dataModel.d.ts`))) dir = dir.slice(0, dir.lastIndexOf("/"));
+  const module = file && types.checker.getSymbolAtLocation(file);
+  const dataModel = module && types.checker.getExportsOfModule(module).find((symbol) => symbol.name === "DataModel");
+  if (!dataModel) return null;
+  const owned = new Map();
+  const model = types.checker.getDeclaredTypeOfSymbol(dataModel);
+  for (const table of model.getProperties()) {
+    const document = types.typeOfSymbol(table).getProperty("document");
+    if (!document) continue;
+    const fields = types
+      .typeOfSymbol(document)
+      .getProperties()
+      .filter((field) => isStateName(field.name) && isTaggedUnion(types, types.typeOfSymbol(field)))
+      .map((field) => field.name);
+    if (fields.length) owned.set(table.name, fields);
+  }
+  return owned;
+}
+
+/** A union of objects each with a string-literal `kind` (or one such object). */
+function isTaggedUnion(types, type) {
+  return partsOf(type).every((part) => {
+    const kind = part.getProperty("kind");
+    return kind && types.typeOfSymbol(kind).isStringLiteral();
+  });
 }
 
 const partsOf = (type) => (type.isUnion() ? type.types : [type]);
@@ -176,7 +206,7 @@ export function looksLikeDb(types, node) {
   if (!types) return false;
   const type = types.checker.getNonNullableType(types.typeAt(node));
   if (type.flags & ANY_OR_UNKNOWN) return false;
-  return ["get", "query", "insert", "patch", "replace"].every((name) => !!type.getProperty(name));
+  return ["get", "query", "insert", "patch", "replace", "delete"].every((name) => !!type.getProperty(name));
 }
 
 /**

@@ -1,6 +1,5 @@
 import type { GenericSchema, SchemaDefinition } from "convex/server";
 import type { GenericValidator } from "convex/values";
-import type { OwnedMachine } from "./ownership";
 
 // The schema-level version of no-optional-on-machine-tables: it walks the
 // validators Convex checks every row against, not the code that builds
@@ -30,7 +29,7 @@ const isStateUnion = (validator: Validator) =>
   validator.members!.every((member) => member.kind === "object" && member.fields!.kind?.kind === "literal");
 
 /** Optional or nullable fields that belong to no state, on every table that holds a state union. */
-export function looseFields(schema: AnySchema, machines: OwnedMachine[]): Finding[] {
+export function looseFields(schema: AnySchema): Finding[] {
   const found: Finding[] = [];
 
   // A field in every member of a union, optional in all of them.
@@ -62,11 +61,12 @@ export function looseFields(schema: AnySchema, machines: OwnedMachine[]): Findin
     }
     if (doc.kind !== "object") continue;
     const fields = doc.fields!;
+    // A state union's field, with or without the optional that's refused below.
     const owners = new Map<string, string>();
-    for (const machine of machines)
-      if (machine.table === table && machine.field) owners.set(machine.field, `the ${machine.id} machine's state`);
-    for (const [name, validator] of Object.entries(fields))
-      if (!owners.has(name) && isStateUnion(validator)) owners.set(name, "a state union");
+    for (const [name, validator] of Object.entries(fields)) {
+      const inner = validator.isOptional === "optional" ? { ...validator, isOptional: "required" } : validator;
+      if (isStateUnion(inner as Validator)) owners.set(name, name === "state" || name.endsWith("State") ? "a machine's state" : "a state union");
+    }
     if (!owners.size) continue;
 
     const owner = [...owners].map(([name, what]) => `${what} (${table}.${name})`).join(" and ");

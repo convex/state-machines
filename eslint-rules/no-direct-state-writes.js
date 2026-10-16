@@ -1,11 +1,13 @@
 import {
   bindingOf,
+  isStateName,
   keyName,
+  LIBRARY_TABLES,
   literalsAt,
   looksLikeDb,
-  machinesOf,
   memberName,
   staticString,
+  stateFieldsOf,
   tablesOfId,
   textOf,
   typeHas,
@@ -14,23 +16,27 @@ import {
   variableOf,
 } from "./utils.js";
 
-// Only a machine changes its state. `ctx.db.insert`, `patch` and `replace`
-// that write a machine's state field are refused, wherever they are, except
-// where the config turns the rule off (the library). Machine modules aren't exempt:
-// an effect returns the next state's data and the library writes it, and
-// the runtime guard refuses an effect's own write. An insert or a replace on
-// a machine's table always writes its state, so either is refused outright.
+// Only a machine changes its state, and its rows go through it. A db write
+// that sets a machine's state field is refused, and so is an insert, replace
+// or delete on a machine's table (each skips the machine: its start, its
+// timers, its links), and any write to the library's own tables. Machine
+// modules aren't exempt: an effect returns the next state and the library
+// writes it, and the runtime guard refuses an effect's own write.
+//
+// Which tables hold a machine: with type information (convex/ is linted
+// with it), the app's DataModel says, by the union's shape. Without it, a
+// field named `state` or `<name>State` is taken to be one.
 //
 // What it follows: `ctx.db` and `db` however they're named, destructured or
 // aliased (`const write = ctx.db.patch`), casts, computed keys with a const
 // name, spreads, `Object.assign` and update objects filled in later, as far
-// as the file shows them. With type information it also reads an ID's table
+// as the file shows them. With types it also reads an ID's table
 // (`patch(projectId, ...)`) and the fields of anything spread or passed in.
 // What it can't see: a key or a value only known at runtime, spread
 // arguments, a helper that wraps the db, and writes from another function
 // (`ctx.runMutation`). The runtime guard has those.
 
-const WRITES = new Set(["insert", "patch", "replace"]);
+const WRITES = new Set(["insert", "patch", "replace", "delete"]);
 
 const isObjectAssign = (node) =>
   node?.type === "CallExpression" &&
@@ -43,26 +49,27 @@ const isObjectAssign = (node) =>
 export default {
   meta: {
     type: "problem",
-    docs: { description: "Only a machine writes its state: no db writes to a machine's state field." },
+    docs: { description: "Only a machine writes its state, and its rows go through it: no db writes to a machine's state, row or the library's tables." },
     schema: [],
     messages: {
       patch:
-        "This patch {{verb}} `{{key}}`{{via}}, {{what}} on {{table}}. Only the machine changes it: send it an event with `{{send}}` ({{module}}). If no event does what you need, add a transition to the machine.",
+        "This patch {{verb}} `{{key}}`{{via}}, a machine's state on {{table}}. Only its machine changes it: send it an event, `<machine>.send(ctx, id, event)`. If no event does what you need, add a transition to the machine.",
       insert:
-        "{{table}} rows hold {{whose}} state ({{owned}}), so they're created by {{create}} ({{module}}), which checks it starts in a start state and arms its timers. Don't insert them directly.",
+        "{{table}} rows hold a machine's state ({{owned}}), so they're born by an event: `<machine>.create(ctx, fields, event)` runs its start transition and arms its timers. Don't insert them directly.",
       replace:
-        "A replace on {{table}} rewrites {{whose}} state ({{owned}}). Patch the app's own fields instead, and change the state by sending an event with `{{send}}` ({{module}}).",
+        "A replace on {{table}} rewrites a machine's state ({{owned}}). Patch the app's own fields instead, and change the state by sending the machine an event.",
+      delete:
+        "{{table}} rows hold a machine's state ({{owned}}), and deleting one skips the machine: a pending timer, a refund or a link never happens. Send it to its deleted state, or use `<machine>.remove(ctx, id)`, which cancels its timers and records it.",
+      library: "{{table}} is the machine library's table: only the library writes it.",
       unknownTable:
-        "This {{method}} {{verb}} `{{key}}`{{via}}, which is {{owners}}. If that's the table, send the machine an event instead. If it isn't, name the table, `{{named}}`, so this rule can tell.",
+        "This {{method}} {{verb}} `{{key}}`{{via}}, which by its name is a machine's state. If that's so, send the machine an event instead. If it isn't, name the table, `{{named}}`, so this rule can tell.",
     },
   },
 
   create(context) {
-    const machines = machinesOf(context);
-    if (!machines.length) return {};
     const types = typesOf(context);
-    const byTable = new Map();
-    for (const machine of machines) byTable.set(machine.table, [...(byTable.get(machine.table) ?? []), machine]);
+    // Each table's state fields, from the app's types; null without them.
+    const owned = stateFieldsOf(types, context.filename);
 
     // `ctx.db`, `db`, `const db = ctx.db`, `const { db } = ctx`, `({ db }) =>`,
     // and anything typed as a db writer.
@@ -109,17 +116,21 @@ export default {
     // or (with types) in the type of whatever is spread or passed. Each is
     // reported where the call shows it: the property, the spread, or the
     // value passed.
+    // `keys` null: the table's fields aren't known, so any key named like a state field.
     function keysIn(value, keys) {
       const found = new Map();
       const add = (key, node, verb, via) => {
-        if (keys.has(key) && !found.has(key)) found.set(key, { key, node, verb, via });
+        if ((keys ? keys.has(key) : isStateName(key)) && !found.has(key)) found.set(key, { key, node, verb, via });
       };
       collect(value, { at: value, via: "", keys, add, depth: 0 });
       if (types)
-        for (const key of keys)
+        for (const key of typedKeys(value, keys))
           if (!found.has(key) && typeHas(types, value, key)) add(key, value, "can write", " (its type has it)");
       return [...found.values()];
     }
+    // The keys to look for in a value's type: the known ones, or its state-named properties.
+    const typedKeys = (node, keys) =>
+      keys ?? (types ? types.checker.getApparentType(types.typeAt(unwrap(node))).getProperties().map((p) => p.name).filter(isStateName) : []);
 
     function collect(node, { at, via, keys, add, depth }) {
       node = unwrap(node);
@@ -137,7 +148,7 @@ export default {
           const through = depth ? via : ` through \`${textOf(context, property)}\``;
           collect(property.argument, { ...deeper, at: here, via: through });
           if (types)
-            for (const key of keys)
+            for (const key of typedKeys(property.argument, keys))
               if (typeHas(types, unwrap(property.argument), key)) add(key, here, "can write", `${through} (its type has it)`);
         }
         return;
@@ -178,90 +189,38 @@ export default {
       }
     }
 
-    const sendOf = (machine) => `${machine.export}.send(ctx, id, event)`;
-    const what = (machine) => `the ${machine.id} machine's state`;
-    const ownedText = (list) => [...new Set(list.flatMap((machine) => machine.owned))].join(", ");
-    const whose = (list) =>
-      list.length === 1
-        ? `the ${list[0].id} machine's`
-        : `the ${list.map((machine) => machine.id).join(" and ")} machines'`;
-    const modules = (list) => [...new Set(list.map((machine) => machine.module))].join(", ");
-
     return {
       CallExpression(call) {
         const method = writeMethod(call);
         if (!method) return;
         const args = call.arguments;
         if (args.some((arg) => arg.type === "SpreadElement")) return;
-        // insert(table, value), patch/replace(table, id, value), or the
-        // older patch/replace(id, value).
-        const named = method === "insert" || args.length >= 3;
-        const value = method === "insert" ? args[1] : named ? args[2] : args[1];
-        const tableArg = named ? args[0] : null;
-        const tables = tableArg
-          ? (staticString(tableArg, context) !== null ? [staticString(tableArg, context)] : literalsAt(types, tableArg))
+        // insert(table, value), patch/replace(table, id, value), delete(table, id),
+        // or the older patch/replace(id, value) and delete(id).
+        const named = method === "insert" || args.length >= (method === "delete" ? 2 : 3);
+        const value = method === "insert" ? args[1] : method === "delete" ? null : named ? args[2] : args[1];
+        const tables = named
+          ? staticString(args[0], context) !== null
+            ? [staticString(args[0], context)]
+            : literalsAt(types, args[0])
           : tablesOfId(types, args[0]);
+        const report = (messageId, data, node = call) => context.report({ node, messageId, data });
 
-        if (tables) {
-          const owners = tables.flatMap((table) => byTable.get(table) ?? []);
-          if (!owners.length) return;
-          const table = owners[0].table;
-          const onTable = owners.filter((machine) => machine.table === table);
-          if (method === "insert" || method === "replace") {
-            context.report({
-              node: call,
-              messageId: method,
-              data: {
-                table,
-                whose: whose(onTable),
-                owned: ownedText(onTable),
-                create: onTable.map((machine) => `\`${machine.export}.create(ctx, fields)\``).join(" or "),
-                send: sendOf(onTable[0]),
-                module: modules(onTable),
-              },
-            });
-            return;
-          }
-          if (!value) return;
-          for (const { key, node, verb, via } of keysIn(value, new Set(owners.flatMap((machine) => machine.owned)))) {
-            const machine = owners.find((item) => item.owned.includes(key));
-            context.report({
-              node,
-              messageId: "patch",
-              data: {
-                verb,
-                via,
-                key,
-                what: what(machine),
-                table: machine.table,
-                send: sendOf(machine),
-                module: machine.module,
-              },
-            });
-          }
+        const library = tables?.find((table) => LIBRARY_TABLES.includes(table));
+        if (library) return report("library", { table: library });
+        // With types, the data model says which tables hold a machine. Without
+        // them, a key named like a state field is taken to be one.
+        const fields = tables && owned ? tables.flatMap((table) => owned.get(table) ?? []) : null;
+        if (fields && !fields.length) return;
+        const table = tables?.[0];
+        const written = value ? keysIn(value, fields ? new Set(fields) : null) : [];
+        if (method !== "patch") {
+          if (fields || written.length) report(method, { table: table ?? "this table", owned: (fields ?? written.map((item) => item.key)).join(", ") });
           return;
         }
-
-        // The table isn't known (an ID with no type information, or a
-        // table name in a variable): any machine's fields count.
-        if (!value) return;
-        for (const { key, node, verb, via } of keysIn(value, new Set(machines.flatMap((machine) => machine.owned)))) {
-          const owners = machines
-            .filter((machine) => machine.owned.includes(key))
-            .map((machine) => `${what(machine)} on ${machine.table} (${machine.module})`);
-          context.report({
-            node,
-            messageId: "unknownTable",
-            data: {
-              method,
-              verb,
-              via,
-              key,
-              owners: owners.join(", or "),
-              named: method === "insert" ? 'ctx.db.insert("<table>", value)' : `ctx.db.${method}("<table>", id, value)`,
-            },
-          });
-        }
+        for (const { key, node, verb, via } of written)
+          if (table) report("patch", { verb, via, key, table }, node);
+          else report("unknownTable", { method, verb, via, key, named: 'ctx.db.patch("<table>", id, value)' }, node);
       },
     };
   },

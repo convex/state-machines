@@ -3,8 +3,8 @@ import { syntaxTester, typed, typedTester } from "./testing.js";
 
 // The mistakes an agent makes in the schema when a state needs more data:
 // an optional or nullable field next to the machine's union, instead of a
-// field in that state's member. The settings are this app's ownership.json
-// (projects.state and versions.state).
+// field in that state's member. Without types, `state: versionState` is a
+// machine's state by its name; with them, by the union's type.
 
 // convex/schema.ts as it is.
 const schema = `import { defineSchema, defineTable } from "convex/server";
@@ -51,7 +51,7 @@ const optional = (path, how = "optional") => ({
   data: {
     path,
     how,
-    owner: "the version machine's state (versions.state)",
+    owner: "a machine's state (versions.state)",
     union: "versionState",
   },
 });
@@ -98,17 +98,12 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
     versionsWith(`errors: v.array(v.string()),`),
     versionsWith(`extra: v.any(),`),
     versionsWith(`flags: v.record(v.string(), v.boolean()),`),
-    // A union built by a helper isn't read without types.
-    `defineSchema({ orders: defineTable({ state: states(["open", "shipped"]), trackingCode: v.optional(v.string()) }) });`,
     // Two machines on one row (the lamps fixture).
     `defineSchema({ lamps: defineTable({ name: v.string(), powerState, colorState }) });`,
     // A union of objects without a kind literal isn't a state union.
     `defineSchema({ events: defineTable({ body: v.union(v.object({ text: v.string() }), v.object({ image: v.id("_storage") })), note: v.optional(v.string()) }) });`,
-    // Without types, a union imported from another file is only known
-    // through ownership.json, which doesn't list orders. With types it's
-    // caught (below).
-    `import { orderState } from "./orderStates";
-    defineSchema({ orders: defineTable({ customer: v.string(), state: orderState, trackingCode: v.optional(v.string()) }) });`,
+    // A field named `state` that the file shows isn't a union is the app's.
+    `defineSchema({ drafts: defineTable({ state: v.string(), publishedAt: v.optional(v.number()) }) });`,
   ],
   invalid: [
     // The agent's first instinct: a failed build's message, on every version.
@@ -148,7 +143,7 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
       errors: [
         {
           message:
-            "projects.currentVersion is optional, on a table that holds the project machine's state (projects.state). If one state has it, put it in that state's member of projectState; if several do, repeat it in each of their members with a shared spread; if every state does, make it a required field here. If it changes every few seconds (a driver's live location), give it a table of its own, keyed by this row's ID: here or in a state, every change rewrites the row the machine and its readers read. Only if it's app data that's optional in every state, keep it and say why: `// eslint-disable-next-line machines/no-optional-on-machine-tables -- <reason>`.",
+            "projects.currentVersion is optional, on a table that holds a machine's state (projects.state). If one state has it, put it in that state's member of projectState; if several do, repeat it in each of their members with a shared spread; if every state does, make it a required field here. If it changes every few seconds (a driver's live location), give it a table of its own, keyed by this row's ID: here or in a state, every change rewrites the row the machine and its readers read. Only if it's app data that's optional in every state, keep it and say why: `// eslint-disable-next-line machines/no-optional-on-machine-tables -- <reason>`.",
         },
       ],
     },
@@ -159,7 +154,7 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
       errors: [
         {
           message:
-            "projects.state holds the project machine's state, so it must be required: every row is in exactly one state. For 'not started yet', add a state to projectState in ./states instead.",
+            "projects.state holds a machine's state, so it must be required: every row is in exactly one state. For 'not started yet', add a state to projectState in ./states instead.",
         },
       ],
     },
@@ -172,10 +167,20 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
           location: v.optional(v.object({ lat: v.number(), lng: v.number(), at: v.number() })),
         }),
       });`,
-      errors: [{ messageId: "optional", data: { path: "deliveries.location", how: "optional", owner: "a state union (deliveries.state)", union: "deliveries.state" } }],
+      errors: [{ messageId: "optional", data: { path: "deliveries.location", how: "optional", owner: "a machine's state (deliveries.state)", union: "deliveries.state" } }],
     },
-    // A new table with its union written inline: not in ownership.json yet,
-    // but the union's shape says it holds states.
+    // A union a helper builds, or one imported from another file: without
+    // types, the field's name says it's a machine's state.
+    {
+      code: `defineSchema({ orders: defineTable({ state: states(["open", "shipped"]), trackingCode: v.optional(v.string()) }) });`,
+      errors: [{ messageId: "optional", data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orders.state" } }],
+    },
+    {
+      code: `import { orderState } from "./orderStates";
+        defineSchema({ orders: defineTable({ customer: v.string(), state: orderState, trackingCode: v.optional(v.string()) }) });`,
+      errors: [{ messageId: "optional", data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orderState in ./orderStates" } }],
+    },
+    // A new table with its union written inline: the union's shape says it holds states.
     {
       code: `defineSchema({
         orders: defineTable({
@@ -190,7 +195,7 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
       errors: [
         {
           messageId: "optional",
-          data: { path: "orders.trackingCode", how: "optional", owner: "a state union (orders.state)", union: "orders.state" },
+          data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orders.state" },
         },
       ],
     },
@@ -242,8 +247,7 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
   ],
 });
 
-// With types: a union imported from another module is a state union by its
-// type, even for a table ownership.json doesn't list yet.
+// With types: a union imported from another module is a state union by its type.
 const prelude = `import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { orderState } from "./states";`;
@@ -256,7 +260,7 @@ typedTester.run("no-optional-on-machine-tables, with types", rule, {
       errors: [
         {
           messageId: "optional",
-          data: { path: "orders.trackingCode", how: "optional", owner: "a state union (orders.state)", union: "orderState in ./states" },
+          data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orderState in ./states" },
         },
       ],
     },

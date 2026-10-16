@@ -3,7 +3,6 @@ import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 import fixtureSchema from "../convex/fixtures/schema.fixture";
 import appSchema from "../convex/schema";
-import { loadOwnership, type OwnedMachine } from "./ownership";
 import { looseFields } from "./schema-check";
 
 // The schema check (schema-check.ts) on the app's schema and the fixtures',
@@ -17,24 +16,20 @@ const advice =
 const allowed: Record<string, string> = {};
 
 describe("the schema check", () => {
-  test("the app's schema and the fixtures' have no loose fields next to a state union", async () => {
-    const { machines } = await loadOwnership();
-    const found = [...looseFields(appSchema, machines), ...looseFields(fixtureSchema, machines)];
+  test("the app's schema and the fixtures' have no loose fields next to a state union", () => {
+    const found = [...looseFields(appSchema), ...looseFields(fixtureSchema)];
     expect(found.filter((finding) => !(finding.path in allowed)), advice).toEqual([]);
     // An allowance for a field that's gone, or fixed, goes too.
     expect(Object.keys(allowed).filter((path) => !found.some((finding) => finding.path === path))).toEqual([]);
   });
 
   // The agent mistakes the lint rule's tests use, on real validators.
-  const machines: OwnedMachine[] = [
-    { id: "version", module: "convex/version.ts", export: "version", table: "versions", field: "state", owned: ["state"] },
-  ];
   const versionState = v.union(
     v.object({ kind: v.literal("building"), model: v.string() }),
     v.object({ kind: v.literal("failed"), model: v.string(), error: v.string() }),
   );
   const paths = (tables: Parameters<typeof defineSchema>[0]) =>
-    looseFields(defineSchema(tables), machines).map((finding) => finding.path);
+    looseFields(defineSchema(tables)).map((finding) => finding.path);
 
   test("finds a loose field next to the union, however it's written", () => {
     const maybeError = () => v.optional(v.string());

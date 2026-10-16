@@ -2,9 +2,10 @@ import rule from "./no-direct-state-writes.js";
 import { syntaxTester, typed, typedTester } from "./testing.js";
 
 // The mistakes an agent makes when it wants a project or a version in some
-// state and doesn't look for the machine: writing the state field, or a
-// whole row. The settings are this app's ownership.json: projects.state
-// (project) and versions.state (version).
+// state and doesn't look for the machine: writing the state field, a whole
+// row, or deleting one. Without types, a field named `state` or `<name>State`
+// is taken to be a machine's; with them, the fixture's data model says
+// (fixture/_generated/dataModel.d.ts: projects.state and versions.state).
 
 syntaxTester.run("no-direct-state-writes", rule, {
   valid: [
@@ -26,8 +27,11 @@ syntaxTester.run("no-direct-state-writes", rule, {
       },
     });`,
     `const effects = { useBuild: async (_ctx, { state }) => ({ current: state.building }) };`,
-    // Reading state is fine, and deleting a row isn't a state write.
+    // Reading state is fine. Without types a delete's table can't be told
+    // apart (it's caught with them, below).
     `if (row.state.kind === "ready") await ctx.db.delete("projects", row._id);`,
+    // Without types, a replace whose value the file doesn't show (caught with them).
+    `await ctx.db.replace("projects", id, { ...project, name: "Renamed" });`,
     // A table the rule can't name, with nothing a machine owns in it.
     `await ctx.db.patch(table, id, { updatedAt: Date.now() });`,
     `await ctx.db.patch(id, { name });`,
@@ -59,14 +63,7 @@ syntaxTester.run("no-direct-state-writes", rule, {
         {
           messageId: "unknownTable",
           line: 4,
-          data: {
-            method: "patch",
-            verb: "writes",
-            via: "",
-            key: "state",
-            owners: "the project machine's state on projects (convex/project.ts), or the version machine's state on versions (convex/version.ts)",
-            named: 'ctx.db.patch("<table>", id, value)',
-          },
+          data: { method: "patch", verb: "writes", via: "", key: "state", named: 'ctx.db.patch("<table>", id, value)' },
         },
       ],
     },
@@ -76,7 +73,7 @@ syntaxTester.run("no-direct-state-writes", rule, {
       errors: [
         {
           message:
-            "This patch writes `state`, the project machine's state on projects. Only the machine changes it: send it an event with `project.send(ctx, id, event)` (convex/project.ts). If no event does what you need, add a transition to the machine.",
+            "This patch writes `state`, a machine's state on projects. Only its machine changes it: send it an event, `<machine>.send(ctx, id, event)`. If no event does what you need, add a transition to the machine.",
         },
       ],
     },
@@ -89,12 +86,12 @@ syntaxTester.run("no-direct-state-writes", rule, {
     {
       code: `const state = { kind: "ready", current };
         await ctx.db.patch("projects", id, { state });`,
-      errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", table: "projects" } }],
     },
     {
       code: `const next = { state: { kind: "ready", current } };
         await ctx.db.patch("projects", id, { ...next, name });`,
-      errors: [{ messageId: "patch", data: { verb: "writes", via: " through `...next`", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "patch", data: { verb: "writes", via: " through `...next`", key: "state", table: "projects" } }],
     },
     {
       code: `await ctx.db.patch("projects", id, { state: { ...project.state, kind: "ready" } });`,
@@ -110,7 +107,7 @@ syntaxTester.run("no-direct-state-writes", rule, {
         if (args.name) update.name = args.name;
         if (args.versionId) update.state = { kind: "ready", current: args.versionId };
         await ctx.db.patch("projects", args.projectId, update);`,
-      errors: [{ messageId: "patch", data: { verb: "writes", via: " through `update`", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "patch", data: { verb: "writes", via: " through `update`", key: "state", table: "projects" } }],
     },
     // Computed keys.
     {
@@ -118,13 +115,13 @@ syntaxTester.run("no-direct-state-writes", rule, {
         await ctx.db.patch("projects", id, { [field]: next, ["name"]: name });`,
       errors: [{ messageId: "patch" }],
     },
-    // A replace or an insert on a machine's table always writes its state.
+    // A replace or an insert that writes a state field rewrites the machine's state.
     {
-      code: `await ctx.db.replace("projects", id, { ...project, name: "Renamed" });`,
+      code: `await ctx.db.replace("projects", id, { ...project, name: "Renamed", state: { kind: "noApp" } });`,
       errors: [
         {
           message:
-            "A replace on projects rewrites the project machine's state (state). Patch the app's own fields instead, and change the state by sending an event with `project.send(ctx, id, event)` (convex/project.ts).",
+            "A replace on projects rewrites a machine's state (state). Patch the app's own fields instead, and change the state by sending the machine an event.",
         },
       ],
     },
@@ -136,7 +133,7 @@ syntaxTester.run("no-direct-state-writes", rule, {
       errors: [
         {
           message:
-            "versions rows hold the version machine's state (state), so they're created by `version.create(ctx, fields)` (convex/version.ts), which checks it starts in a start state and arms its timers. Don't insert them directly.",
+            "versions rows hold a machine's state (state), so they're born by an event: `<machine>.create(ctx, fields, event)` runs its start transition and arms its timers. Don't insert them directly.",
         },
       ],
     },
@@ -160,7 +157,7 @@ syntaxTester.run("no-direct-state-writes", rule, {
       errors: [{ messageId: "patch" }],
     },
     {
-      code: `const writer = ctx.db as unknown as Writer; await writer.replace("projects", id, fields);`,
+      code: `const writer = ctx.db as unknown as Writer; await writer.replace("projects", id, { ...fields, state });`,
       errors: [{ messageId: "replace" }],
     },
     {
@@ -184,24 +181,24 @@ syntaxTester.run("no-direct-state-writes", rule, {
           for (const row of stuck) await ctx.db.patch(row._id, { state: { kind: "failed", model: row.state.model, error: "stuck", refunded: 0 } });
         },
       });`,
-      errors: [{ messageId: "unknownTable", line: 4, data: { method: "patch", verb: "writes", via: "", key: "state", owners: "the project machine's state on projects (convex/project.ts), or the version machine's state on versions (convex/version.ts)", named: 'ctx.db.patch("<table>", id, value)' } }],
+      errors: [{ messageId: "unknownTable", line: 4, data: { method: "patch", verb: "writes", via: "", key: "state", named: 'ctx.db.patch("<table>", id, value)' } }],
     },
     // A test helper that makes a project already built, instead of sending
     // CREATE and SUCCEEDED.
     {
       code: `const projectId = await ctx.db.insert("projects", { accountId, name: "Space cat game", nextNumber: 2, state: { kind: "ready", current: versionId } });`,
-      errors: [{ messageId: "insert", data: { table: "projects", whose: "the project machine's", owned: "state", create: "`project.create(ctx, fields)`", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "insert", data: { table: "projects", owned: "state" } }],
     },
     // Object.assign, into an update object or straight into the patch.
     {
       code: `const update = { name };
         Object.assign(update, { state: { kind: "noApp" } });
         await ctx.db.patch("projects", id, update);`,
-      errors: [{ messageId: "patch", line: 3, data: { verb: "writes", via: " through `update`", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "patch", line: 3, data: { verb: "writes", via: " through `update`", key: "state", table: "projects" } }],
     },
     {
       code: `await ctx.db.patch("projects", id, Object.assign({}, base, { state: next }));`,
-      errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", table: "projects" } }],
     },
     // A method taken off the db.
     {
@@ -209,12 +206,18 @@ syntaxTester.run("no-direct-state-writes", rule, {
       errors: [{ messageId: "patch" }],
     },
     {
-      code: `const write = ctx.db.replace; await write("projects", id, project);`,
+      code: `const write = ctx.db.replace; await write("projects", id, { ...project, state: next });`,
       errors: [{ messageId: "replace" }],
     },
+    // The library's own tables, by name: an agent "fixing" a stuck timer.
+    {
+      code: `await ctx.db.delete("machineTimers", timer._id);`,
+      errors: [{ message: "machineTimers is the machine library's table: only the library writes it." }],
+    },
+    { code: `await ctx.db.insert("machineHistory", { machine: "project", subject: id, event: "EDIT", from: "ready", to: "editing", by: "owner" });`, errors: [{ messageId: "library" }] },
     // A machine module isn't exempt: an effect gets the guarded db at
     // runtime, so writing another machine's state (or its own) would throw.
-    // Links go through the effect's own \`send\`, declared on the transition.
+    // Links are the transition's `sends`, which the library sends.
     {
       code: `export const version = defineMachine(rules, {
         effects: {
@@ -234,6 +237,8 @@ syntaxTester.run("no-direct-state-writes", rule, {
 const prelude = `
 import type { GenericDatabaseWriter } from "convex/server";
 import type { GenericId as Id } from "convex/values";
+import type { DataModel } from "./_generated/dataModel";
+void (0 as unknown as DataModel);
 declare const ctx: { db: GenericDatabaseWriter<any> };
 declare const projectId: Id<"projects">;
 declare const versionId: Id<"versions">;
@@ -244,6 +249,9 @@ typedTester.run("no-direct-state-writes, with types", rule, {
   valid: typed(prelude, [
     // The table comes from the ID's type, so the account's own fields are fine.
     `await ctx.db.patch(accountId, { credits: 50 });`,
+    `await ctx.db.delete("accounts", accountId);`,
+    // drafts.state is a plain string in the data model, not a machine's union.
+    `declare const draftId: Id<"drafts">; await ctx.db.patch("drafts", draftId, { state: "published" });`,
     `declare const rename: { name: string }; await ctx.db.patch(projectId, { ...rename });`,
     // Not a db: no insert, query or get.
     `declare const api: { patch(id: string, value: object): Promise<void> }; await api.patch("x", { state: 1 });`,
@@ -255,19 +263,19 @@ typedTester.run("no-direct-state-writes, with types", rule, {
     {
       code: `declare const current: Id<"versions">;
         await ctx.db.patch(projectId, { state: { kind: "ready", current } });`,
-      errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } }],
+      errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", table: "projects" } }],
     },
     // A typed update object, spread in or passed.
     {
       code: `declare const updates: Partial<Project>; await ctx.db.patch(projectId, { ...updates });`,
       errors: [
-        { messageId: "patch", data: { verb: "can write", via: " through `...updates` (its type has it)", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } },
+        { messageId: "patch", data: { verb: "can write", via: " through `...updates` (its type has it)", key: "state", table: "projects" } },
       ],
     },
     {
       code: `declare function finishBuild(): { state: { kind: "ready"; model: string; builtAt: number } };
         await ctx.db.patch(versionId, finishBuild());`,
-      errors: [{ messageId: "patch", data: { verb: "can write", via: " (its type has it)", key: "state", what: "the version machine's state", table: "versions", send: "version.send(ctx, id, event)", module: "convex/version.ts" } }],
+      errors: [{ messageId: "patch", data: { verb: "can write", via: " (its type has it)", key: "state", table: "versions" } }],
     },
     // A helper's parameter, by its type.
     {
@@ -275,7 +283,7 @@ typedTester.run("no-direct-state-writes, with types", rule, {
           await ctx.db.patch(id, fields);
         }`,
       errors: [
-        { messageId: "patch", data: { verb: "can write", via: " (its type has it)", key: "state", what: "the project machine's state", table: "projects", send: "project.send(ctx, id, event)", module: "convex/project.ts" } },
+        { messageId: "patch", data: { verb: "can write", via: " (its type has it)", key: "state", table: "projects" } },
       ],
     },
     // A db passed to a helper under any name, found by its type.
@@ -285,10 +293,22 @@ typedTester.run("no-direct-state-writes, with types", rule, {
         }`,
       errors: [{ messageId: "patch" }],
     },
-    // A replace through the older form, found by the ID's type.
+    // A replace through the older form, found by the ID's type, and one whose value the file doesn't show.
     {
       code: `declare const project: Project; await ctx.db.replace(projectId, { ...project, name: "Renamed" });`,
       errors: [{ messageId: "replace" }],
     },
+    { code: `declare const fields: Project; await ctx.db.replace("projects", projectId, fields);`, errors: [{ messageId: "replace" }] },
+    // Deleting a building version would leave its project building forever.
+    {
+      code: `await ctx.db.delete("versions", versionId);`,
+      errors: [
+        {
+          message:
+            "versions rows hold a machine's state (state), and deleting one skips the machine: a pending timer, a refund or a link never happens. Send it to its deleted state, or use `<machine>.remove(ctx, id)`, which cancels its timers and records it.",
+        },
+      ],
+    },
+    { code: `await ctx.db.delete(projectId);`, errors: [{ messageId: "delete", data: { table: "projects", owned: "state" } }] },
   ]),
 });

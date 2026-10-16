@@ -2,9 +2,8 @@ import { Linter } from "eslint";
 import tseslint from "typescript-eslint";
 import { describe, expect, test } from "vitest";
 import machines from "./index.js";
-import ownership from "./ownership.json" with { type: "json" };
 
-// The escape hatch end to end, with the three rules on as the root config
+// The escape hatch end to end, with the rules on as the root config
 // has them: a disable with a reason turns a machines rule off for that line,
 // and one without a reason, or a bare one, is an error itself.
 
@@ -14,7 +13,6 @@ const config = [
     files: ["**/*.ts"],
     languageOptions: { parser: tseslint.parser },
     plugins: { machines },
-    settings: { machines: ownership },
     rules: {
       "machines/no-optional-on-machine-tables": "error",
       "machines/no-direct-state-writes": "error",

@@ -1,11 +1,11 @@
-import { ConvexError, type GenericId } from "convex/values";
+import { defineSchema, defineTable } from "convex/server";
+import { ConvexError, v, type GenericId } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { components } from "./_generated/api";
-import { asPublic, asServer, color, guest, HEARTBEAT_MS, job, MAX_RUN_MS, power, room } from "./fixtures/machines.fixture";
-import { checkLinks } from "./lib/machine";
+import { color, guest, HEARTBEAT_MS, job, MAX_RUN_MS, ping, power, room, vault } from "./fixtures/machines.fixture";
+import schema from "./fixtures/schema.fixture";
+import { defineMachine, defineMachines, machineTables } from "./lib/machine";
 import { duration, stateDiagram } from "./lib/mermaid";
-import { project } from "./project";
-import { advance, initConvexTest } from "./test.setup";
+import { advance, initFixtureTest } from "./test.setup";
 
 // The library's features, on the fixture machines (fixtures/machines.fixture.ts).
 
@@ -23,280 +23,383 @@ async function codeOf(promise: Promise<unknown>) {
     return caught instanceof ConvexError ? (caught.data as { code: string }).code : String(caught);
   }
 }
+const thrown = (run: () => unknown) => {
+  try {
+    run();
+    return "";
+  } catch (error) {
+    return (error as Error).message;
+  }
+};
 
-type T = ReturnType<typeof initConvexTest>;
-const jobRow = (t: T, id: GenericId<"jobs">) => t.run(async (ctx) => (await ctx.db.get("jobs", id))!.state);
+type T = ReturnType<typeof initFixtureTest>;
+const MIA = { subject: "mia" };
+const jobState = (t: T, id: GenericId<"jobs">) => t.run(async (ctx) => (await ctx.db.get("jobs", id))!.state);
+const history = (t: T, machine: string, subject: string) =>
+  t.run((ctx) => ctx.db.query("machineHistory").withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject)).collect());
+const timers = (t: T, machine: string, subject: string) =>
+  t.run((ctx) => ctx.db.query("machineTimers").withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject)).collect());
+async function created<R>(result: Promise<R>) {
+  const done = (await result) as { status: string; id?: unknown };
+  if (done.status !== "done") throw new Error(`Not created: ${JSON.stringify(done)}`);
+  return done.id as R extends { id: infer Id } ? Id : never;
+}
 const startJob = async (t: T) => {
-  const id = await t.run((ctx) => job.create(ctx, { owner: "Mia", state: { kind: "queued" } }));
-  await t.run((ctx) => job.send(asServer(ctx), id, { type: "START" }));
+  const id = await created(t.withIdentity(MIA).run((ctx) => job.create(ctx, { owner: "mia" }, { type: "SUBMIT" })));
+  await t.run((ctx) => job.sendServer(ctx, id, { type: "START" }));
   return id;
 };
 
-describe("create", () => {
-  test("starts a row in any start state, with its data, and arms that state's timers", async () => {
-    const t = initConvexTest();
+describe("a row is born by an event", () => {
+  test("a guarded start picks the first state and its data, and arms that state's timers", async () => {
+    const t = initFixtureTest();
+    const asMia = t.withIdentity(MIA);
     const retryAt = Date.now() + 5_000;
-    const id = await t.run((ctx) => job.create(ctx, { owner: "Mia", state: { kind: "waiting", attempt: 1, retryAt } }));
-    expect(await jobRow(t, id)).toEqual({ kind: "waiting", attempt: 1, retryAt });
+    const later = await created(asMia.run((ctx) => job.create(ctx, { owner: "mia" }, { type: "SUBMIT", retryAt })));
+    const now = await created(asMia.run((ctx) => job.create(ctx, { owner: "mia" }, { type: "SUBMIT" })));
+    expect(await jobState(t, later)).toEqual({ kind: "waiting", attempt: 0, retryAt });
+    expect(await jobState(t, now)).toEqual({ kind: "queued" });
     await advance(t, 4_900);
-    expect((await jobRow(t, id)).kind).toBe("waiting");
+    expect((await jobState(t, later)).kind).toBe("waiting");
     await advance(t, 200);
-    expect(await jobRow(t, id)).toMatchObject({ kind: "running", attempt: 2 });
-    // A state that isn't a start is refused.
-    expect(
-      await codeOf(t.run((ctx) => job.create(ctx, { owner: "Mia", state: { kind: "done", attempt: 1 } } as never))),
-    ).toBe("NOT_A_START");
+    expect(await jobState(t, later)).toMatchObject({ kind: "running", attempt: 1 });
+    expect((await history(t, "job", later)).map(({ event, from, to, by }) => [event, from, to, by])).toEqual([
+      ["SUBMIT", "start", "waiting", "owner"],
+      ["RETRY", "waiting", "running", "timer"],
+    ]);
   });
 
-  test("two machines on one row: both start, and each steps on its own field", async () => {
-    const t = initConvexTest();
-    const lamp = await t.run((ctx) =>
-      power.create(ctx, { name: "Desk lamp", powerState: { kind: "off" }, colorState: { kind: "colored", hue: 30 } }),
-    );
+  test("the role's check runs on create too, with the fields the row would have", async () => {
+    const t = initFixtureTest();
+    expect(await t.withIdentity({ subject: "sam" }).run((ctx) => job.create(ctx, { owner: "mia" }, { type: "SUBMIT" }))).toEqual({
+      status: "rejected",
+      code: "not_allowed",
+      reasons: ["Only the job's owner can do that."],
+    });
+    expect(await t.run((ctx) => ctx.db.query("jobs").collect())).toEqual([]);
+    // Internal code skips it.
+    expect((await t.run((ctx) => job.createServer(ctx, { owner: "mia" }, { type: "SUBMIT" }))).status).toBe("done");
+  });
+
+  test("two machines on one row are born by the same event, and each steps on its own field", async () => {
+    const t = initFixtureTest();
+    const lamp = await created(t.run((ctx) => power.create(ctx, { name: "Desk lamp" }, { type: "INSTALL" })));
     const row = () => t.run(async (ctx) => (await ctx.db.get("lamps", lamp))!);
-    await t.run((ctx) => power.send(ctx, lamp, { type: "TURN_ON" }));
-    await t.run((ctx) => color.send(ctx, lamp, { type: "RESET" }));
-    expect(await row()).toMatchObject({ powerState: { kind: "on", since: expect.any(Number) }, colorState: { kind: "white" } });
-    await t.run((ctx) => power.send(ctx, lamp, { type: "TURN_OFF" }));
     expect(await row()).toMatchObject({ powerState: { kind: "off" }, colorState: { kind: "white" } });
-    // Each machine checks its own start states, on any create of the row.
-    expect(
-      await codeOf(
-        t.run((ctx) =>
-          color.create(ctx, { name: "Lamp", powerState: { kind: "on", since: 1 } as never, colorState: { kind: "white" } }),
-        ),
-      ),
-    ).toBe("NOT_A_START");
+    await t.run((ctx) => power.send(ctx, lamp, { type: "TURN_ON" }));
+    await t.run((ctx) => color.send(ctx, lamp, { type: "PAINT", hue: 30 }));
+    expect(await row()).toMatchObject({ powerState: { kind: "on", since: expect.any(Number) }, colorState: { kind: "colored", hue: 30 } });
+    await t.run((ctx) => color.send(ctx, lamp, { type: "RESET" }));
+    expect(await row()).toMatchObject({ powerState: { kind: "on" }, colorState: { kind: "white" } });
   });
 });
 
 describe("timers", () => {
   test("a due time in the state's data: each heartbeat moves it, and it fires when they stop", async () => {
-    const t = initConvexTest();
+    const t = initFixtureTest();
     const id = await startJob(t);
     for (let beat = 0; beat < 3; beat++) {
       await advance(t, HEARTBEAT_MS - 2_000);
-      await t.run((ctx) => job.send(asServer(ctx), id, { type: "HEARTBEAT", note: `beat ${beat}` }));
+      await t.run((ctx) => job.sendServer(ctx, id, { type: "HEARTBEAT", note: `beat ${beat}` }));
     }
-    expect((await jobRow(t, id)).kind).toBe("running");
+    expect((await jobState(t, id)).kind).toBe("running");
     await advance(t, HEARTBEAT_MS + 100);
     // STALLED fired, and its guarded choice backed off: attempt 1 waits 4 seconds.
-    expect(await jobRow(t, id)).toMatchObject({ kind: "waiting", attempt: 1 });
+    expect(await jobState(t, id)).toMatchObject({ kind: "waiting", attempt: 1 });
   });
 
   test("two timers in one state: the fixed one fires even while heartbeats hold the other off", async () => {
-    const t = initConvexTest();
+    const t = initFixtureTest();
     const id = await startJob(t);
     for (let elapsed = 0; elapsed < MAX_RUN_MS; elapsed += 5_000) {
-      await t.run((ctx) => job.send(asServer(ctx), id, { type: "HEARTBEAT", note: "busy" }));
+      await t.run((ctx) => job.sendServer(ctx, id, { type: "HEARTBEAT", note: "busy" }));
       await advance(t, 5_000);
     }
-    expect(await jobRow(t, id)).toEqual({ kind: "failed", attempt: 1, reason: "TOO_LONG" });
+    expect(await jobState(t, id)).toEqual({ kind: "failed", attempt: 1, reason: "TOO_LONG" });
     // Leaving `running` cancelled STALLED with it: nothing is pending.
-    const pending = await t.run((ctx) => ctx.runQuery(components.machineStore.timers.list, { machine: "job", subject: id }));
-    expect(pending).toEqual([]);
+    expect(await timers(t, "job", id)).toEqual([]);
   });
 
   test("a timer chooses through guards, and the backoff grows from the data", async () => {
-    const t = initConvexTest();
+    const t = initFixtureTest();
     const id = await startJob(t);
-    const seen: string[] = [];
-    for (let hop = 0; hop < 7; hop++) {
-      await advance(t, 20_000);
-      const state = await jobRow(t, id);
-      seen.push(`${state.kind} ${"attempt" in state ? state.attempt : 0}`);
-      if (state.kind === "failed") break;
-    }
+    for (let hop = 0; hop < 7 && (await jobState(t, id)).kind !== "failed"; hop++) await advance(t, 20_000);
     // Stalled, waits 4 s; runs again, stalls, waits 16 s; third stall fails: no retries left.
-    expect(seen.at(-1)).toBe("failed 3");
-    expect(await jobRow(t, id)).toEqual({ kind: "failed", attempt: 3, reason: "STALLED" });
+    expect(await jobState(t, id)).toEqual({ kind: "failed", attempt: 3, reason: "STALLED" });
   });
 
-  test("inspect shows the pending timers, and what each caller event would do", async () => {
-    const t = initConvexTest();
+  test("inspect shows the pending timers, with their job's state, and this caller's events", async () => {
+    const t = initFixtureTest();
     const id = await startJob(t);
-    const inspection = await t.run((ctx) => job.inspect(ctx, id));
+    const inspection = await t.withIdentity(MIA).run((ctx) => job.inspect(ctx, id));
     expect(inspection).toMatchObject({
       kind: "running",
       events: [
-        { event: "CANCEL", caller: "public", allowed: false, code: "not_accepted" },
-        { event: "START", caller: "server", allowed: false },
-        { event: "HEARTBEAT", caller: "server", allowed: "needs_input", to: null },
-        { event: "FINISH", caller: "server", allowed: true, to: "done" },
+        { event: "SUBMIT", allowed: false, code: "not_accepted" },
+        { event: "CANCEL", allowed: false, code: "not_accepted" },
       ],
     });
-    expect(inspection!.timers.map((timer) => [timer.event, timer.dueAt - Date.now(), timer.stuck])).toEqual(
+    expect(inspection!.timers.map((timer) => [timer.event, timer.dueAt - Date.now(), timer.job])).toEqual(
       expect.arrayContaining([
-        ["STALLED", HEARTBEAT_MS, false],
-        ["TOO_LONG", MAX_RUN_MS, false],
+        ["STALLED", HEARTBEAT_MS, "pending"],
+        ["TOO_LONG", MAX_RUN_MS, "pending"],
       ]),
     );
+    // Someone else's job: none of its events are theirs to send.
+    expect((await t.withIdentity({ subject: "sam" }).run((ctx) => job.inspect(ctx, id)))!.events).toEqual([]);
   });
 });
 
-describe("staying put", () => {
-  test("an effect returns only what changes, or spreads the old state: both keep the rest", async () => {
-    const t = initConvexTest();
+describe("effects return the whole next state", () => {
+  test("staying put returns the whole state; a partial, the wrong kind or an extra field is WRONG_STATE", async () => {
+    const t = initFixtureTest();
     const id = await startJob(t);
-    const before = await jobRow(t, id);
-    await t.run((ctx) => job.send(asServer(ctx), id, { type: "HEARTBEAT", note: "half way" }));
-    expect(await jobRow(t, id)).toEqual({ ...before, note: "half way" });
-    // `...state` carries `kind`, which the library owns, so it just works.
-    vi.spyOn(job.implementation.effects, "beat").mockImplementationOnce(async (_ctx, { state, event }) => ({
-      ...state,
-      note: event.note,
-    }));
-    await t.run((ctx) => job.send(asServer(ctx), id, { type: "HEARTBEAT", note: "nearly" }));
-    expect(await jobRow(t, id)).toEqual({ ...before, note: "nearly" });
+    const before = await jobState(t, id);
+    const beat = (note: string) => t.run((ctx) => job.sendServer(ctx, id, { type: "HEARTBEAT", note }));
+    await beat("half way");
+    expect(await jobState(t, id)).toEqual({ ...before, note: "half way" });
+    const effects = job.implementation.effects;
+    vi.spyOn(effects, "beat").mockImplementationOnce(async (_ctx, { event }) => ({ note: event.note }) as never);
+    expect(await codeOf(beat("partial"))).toBe("WRONG_STATE");
+    vi.spyOn(effects, "beat").mockImplementationOnce(async (_ctx, { state }) => ({ kind: "done", attempt: state.attempt }) as never);
+    expect(await codeOf(beat("wrong kind"))).toBe("WRONG_STATE");
+    vi.spyOn(effects, "beat").mockImplementationOnce(async (_ctx, { state }) => ({ ...state, reason: "extra" }) as never);
+    expect(await codeOf(beat("extra field"))).toBe("WRONG_STATE");
+    expect(await jobState(t, id)).toEqual({ ...before, note: "half way" });
   });
 });
 
 describe("who may send what", () => {
-  test("server events need the internal mutation's ctx; public events don't", async () => {
-    const t = initConvexTest();
-    const id = await t.run((ctx) => job.create(ctx, { owner: "Mia", state: { kind: "queued" } }));
-    expect(await codeOf(t.run((ctx) => job.send(asPublic(ctx) as never, id, { type: "START" })))).toBe("SERVER_EVENT");
-    expect(await codeOf(t.run((ctx) => job.send(ctx as never, id, { type: "START" })))).toBe("SERVER_EVENT");
-    expect((await jobRow(t, id)).kind).toBe("queued");
-    // Received events and timers' events can't be sent by anyone.
-    expect(await codeOf(t.run((ctx) => job.send(asServer(ctx), id, { type: "STALLED" } as never)))).toBe("INVALID_EVENT");
-    expect(await codeOf(t.run((ctx) => job.send(asPublic(ctx), id, { type: "CANCEL" })))).toBe("ok");
+  test("a role's events need its check; server events need sendServer; machines' and timers' events, neither", async () => {
+    const t = initFixtureTest();
+    const id = await created(t.withIdentity(MIA).run((ctx) => job.create(ctx, { owner: "mia" }, { type: "SUBMIT" })));
+    expect(await codeOf(t.run((ctx) => job.send(ctx, id, { type: "START" } as never)))).toBe("INVALID_EVENT");
+    expect(await codeOf(t.run((ctx) => job.sendServer(ctx, id, { type: "STALLED" } as never)))).toBe("INVALID_EVENT");
+    expect(await t.withIdentity({ subject: "sam" }).run((ctx) => job.send(ctx, id, { type: "CANCEL" }))).toMatchObject({ status: "rejected", code: "not_allowed" });
+    expect(await t.withIdentity(MIA).run((ctx) => job.send(ctx, id, { type: "CANCEL" }))).toMatchObject({ status: "done", to: "failed" });
+    expect((await history(t, "job", id)).at(-1)).toMatchObject({ event: "CANCEL", by: "owner" });
+    // From internal code, a role's event skips the check.
+    const other = await created(t.run((ctx) => job.createServer(ctx, { owner: "mia" }, { type: "SUBMIT" })));
+    expect(await t.run((ctx) => job.sendServer(ctx, other, { type: "CANCEL" }))).toMatchObject({ status: "done" });
+    expect((await history(t, "job", other)).at(-1)).toMatchObject({ event: "CANCEL", by: "server" });
   });
 
-  test("expectedState refuses a stale click", async () => {
-    const t = initConvexTest();
-    const id = await t.run((ctx) => job.create(ctx, { owner: "Mia", state: { kind: "queued" } }));
-    const seen = await jobRow(t, id);
-    await t.run((ctx) => job.send(asServer(ctx), id, { type: "START" }));
-    expect(await t.run((ctx) => job.send(ctx, id, { type: "CANCEL" }, { expectedState: seen }))).toEqual({ status: "stale" });
-    const now = await jobRow(t, id);
-    await t.run((ctx) => job.send(asServer(ctx), id, { type: "FINISH" }, { expectedState: now }));
-    expect((await jobRow(t, id)).kind).toBe("done");
+  test("expectedState compares Convex values: bytes, bigints and NaN", async () => {
+    const t = initFixtureTest();
+    const key = new Uint8Array([1, 2, 3]).buffer;
+    const state = { kind: "locked" as const, key, version: 1n as bigint, weight: NaN };
+    const id = await created(t.run((ctx) => vault.create(ctx, {}, { type: "CREATE", key, version: 1n, weight: NaN })));
+    const touch = (expectedState: typeof state) => t.run((ctx) => vault.send(ctx, id, { type: "TOUCH" }, { expectedState }));
+    expect(await touch(state)).toMatchObject({ status: "done" });
+    expect(await touch({ ...state, key: new Uint8Array([1, 2, 4]).buffer })).toEqual({ status: "stale" });
+    expect(await touch({ ...state, version: 2n })).toEqual({ status: "stale" });
+    expect(await touch({ ...state, weight: 0 })).toEqual({ status: "stale" });
+  });
+
+  test("a wrong table's ID, a malformed payload and a stored state the machine doesn't know are refused cleanly", async () => {
+    const t = initFixtureTest();
+    const id = await startJob(t);
+    const lamp = await created(t.run((ctx) => power.create(ctx, { name: "Lamp" }, { type: "INSTALL" })));
+    expect(await codeOf(t.run((ctx) => job.sendServer(ctx, lamp as never, { type: "FINISH" })))).toBe("NOT_FOUND");
+    expect(await codeOf(t.run((ctx) => job.sendServer(ctx, id, { type: "HEARTBEAT", note: 5 } as never)))).toBe("INVALID_EVENT");
+    // A row whose state isn't one of the machine's (schema validation off, or a bad import).
+    const lost = await t.run((ctx) =>
+      job.sendServer({ ...ctx, db: { ...ctx.db, normalizeId: ctx.db.normalizeId, get: async () => ({ _id: id, owner: "mia", state: { kind: "lost" } }) } }, id, { type: "FINISH" }).then(
+        () => "ok",
+        (error: ConvexError<{ code: string }>) => error.data.code,
+      ),
+    );
+    expect(lost).toBe("UNKNOWN_STATE");
   });
 });
 
 describe("links", () => {
   async function setup() {
-    const t = initConvexTest();
-    const roomId = await t.run((ctx) => room.create(ctx, { name: "Lobby", state: { kind: "open", inside: 3 } }));
-    const guests = await t.run(async (ctx) => {
-      const ids: GenericId<"guests">[] = [];
-      for (const name of ["Mia", "Sam", "Ali"])
-        ids.push(await guest.create(ctx, { roomId, name, state: { kind: "inside" } }));
-      return ids;
-    });
+    const t = initFixtureTest();
+    const roomId = await created(t.run((ctx) => room.create(ctx, { name: "Lobby" }, { type: "OPEN", inside: 3 })));
+    const guests: GenericId<"guests">[] = [];
+    for (const name of ["Mia", "Sam", "Ali"]) guests.push(await created(t.run((ctx) => guest.create(ctx, { roomId, name }, { type: "ARRIVE" }))));
     const roomState = () => t.run(async (ctx) => (await ctx.db.get("rooms", roomId))!.state);
-    const guestKinds = () =>
-      t.run(async (ctx) => Promise.all(guests.map(async (id) => (await ctx.db.get("guests", id))!.state.kind)));
-    const history = (machine: string, subject: string) =>
-      t.run(async (ctx) =>
-        (await ctx.runQuery(components.machineStore.history.list, { machine, subject, paginationOpts: { numItems: 50, cursor: null } })).page,
-      );
-    return { t, roomId, guests, roomState, guestKinds, history };
+    const guestKinds = () => t.run(async (ctx) => Promise.all(guests.map(async (id) => (await ctx.db.get("guests", id))!.state.kind)));
+    return { t, roomId, guests, roomState, guestKinds };
   }
 
-  test("a link carries a typed payload", async () => {
-    const { t, guests, roomState } = await setup();
+  test("`from` tells the receiver which row sent it, and history says so", async () => {
+    const { t, roomId, guests, roomState } = await setup();
     const result = await t.run((ctx) => guest.send(ctx, guests[0], { type: "LEAVE" }));
     expect(result).toMatchObject({ status: "done", sent: [{ machine: "room", event: "GUEST_LEFT", status: "done", to: "open" }] });
     expect(await roomState()).toEqual({ kind: "open", inside: 2, lastLeft: guests[0] });
+    expect((await history(t, "room", roomId)).at(-1)).toMatchObject({ event: "GUEST_LEFT", by: `guest:${guests[0]}` });
   });
 
-  test("a link fans out to rows a query found, and the ones that refuse don't roll the sender back", async () => {
-    const { t, roomId, guests, roomState, guestKinds, history } = await setup();
+  test("a fan-out to the rows a query found: the ones that refuse are ignored, and recorded in the sender's history", async () => {
+    const { t, roomId, guests, roomState, guestKinds } = await setup();
     await t.run((ctx) => guest.send(ctx, guests[0], { type: "LEAVE" }));
     const result = await t.run((ctx) => room.send(ctx, roomId, { type: "CLOSE" }));
     expect(result).toMatchObject({
       status: "done",
       to: "closed",
       sent: [
-        { id: guests[0], status: "rejected", reasons: ["left is final. Nothing more can happen."] },
+        { id: guests[0], status: "ignored", reasons: ["left is final. Nothing more can happen."] },
         { id: guests[1], status: "done", to: "sentHome" },
         { id: guests[2], status: "done", to: "sentHome" },
       ],
     });
     expect((await roomState()).kind).toBe("closed");
     expect(await guestKinds()).toEqual(["left", "sentHome", "sentHome"]);
-    // The refusal is on the record of the machine that refused it.
-    expect((await history("guest", guests[0]))[0]).toMatchObject({
-      event: "ROOM_CLOSED",
-      from: "left",
-      to: "left",
-      by: `room:${roomId}`,
-      refused: "left is final. Nothing more can happen.",
+    expect((await history(t, "room", roomId)).at(-1)).toMatchObject({
+      event: "CLOSE",
+      ignored: [`guest ${guests[0]} refused ROOM_CLOSED: left is final. Nothing more can happen.`],
     });
   });
 
-  test("a guest can leave a closed room: the room refuses the news, and the guest still leaves", async () => {
-    const { t, roomId, guests, guestKinds, history } = await setup();
-    await t.run((ctx) => room.send(ctx, roomId, { type: "CLOSE" }));
-    // Sent home already; a fresh guest arrives late and leaves.
-    const late = await t.run((ctx) => guest.create(ctx, { roomId, name: "Kim", state: { kind: "inside" } }));
-    const result = await t.run((ctx) => guest.send(ctx, late, { type: "LEAVE" }));
-    expect(result).toMatchObject({ status: "done", to: "left", sent: [{ machine: "room", status: "rejected" }] });
-    expect(await t.run(async (ctx) => (await ctx.db.get("guests", late))!.state.kind)).toBe("left");
-    expect((await history("room", roomId))[0]).toMatchObject({ event: "GUEST_LEFT", refused: expect.any(String) });
-    expect(await guestKinds()).toEqual(["sentHome", "sentHome", "sentHome"]);
-  });
-
-  test("links are declared: an effect can't send what its transition doesn't, or send directly", async () => {
-    const { t, roomId, guests } = await setup();
-    vi.spyOn(room.implementation.effects, "countOut").mockImplementationOnce(async (_ctx, { state, send }) => {
-      send(guest, guests[1], { type: "ROOM_CLOSED" }); // GUEST_LEFT declares no sends
-      return { inside: state.inside - 1 };
-    });
-    expect(await codeOf(t.run((ctx) => guest.send(ctx, guests[0], { type: "LEAVE" })))).toBe("UNDECLARED_SEND");
-    vi.spyOn(room.implementation.effects, "countOut").mockImplementationOnce(async (ctx, { state }) => {
-      await guest.send(ctx as never, guests[1], { type: "LEAVE" });
-      return { inside: state.inside - 1 };
-    });
-    expect(await codeOf(t.run((ctx) => guest.send(ctx, guests[0], { type: "LEAVE" })))).toBe("SEND_IN_EFFECT");
-    // Each failed attempt rolled back whole: the guest is still inside.
-    expect(await t.run(async (ctx) => (await ctx.db.get("guests", guests[0]))!.state.kind)).toBe("inside");
-    expect(await t.run(async (ctx) => (await ctx.db.get("rooms", roomId))!.state)).toEqual({ kind: "open", inside: 3 });
-  });
-
-  test("a link to a row that's gone is refused, and the sender stands", async () => {
+  test("a guest can leave a closed room, and a gone one: the room refuses, and the guest leaves anyway", async () => {
     const { t, roomId, guests, guestKinds } = await setup();
-    await t.run((ctx) => ctx.db.delete("rooms", roomId));
-    const result = await t.run((ctx) => guest.send(ctx, guests[0], { type: "LEAVE" }));
-    expect(result).toMatchObject({ status: "done", sent: [{ machine: "room", status: "rejected", reasons: [`No rooms row ${roomId}.`] }] });
-    expect(await guestKinds()).toEqual(["left", "inside", "inside"]);
+    await t.run((ctx) => room.send(ctx, roomId, { type: "CLOSE" }));
+    const late = await created(t.run((ctx) => guest.create(ctx, { roomId, name: "Kim" }, { type: "ARRIVE" })));
+    expect(await t.run((ctx) => guest.send(ctx, late, { type: "LEAVE" }))).toMatchObject({ status: "done", to: "left", sent: [{ machine: "room", status: "ignored" }] });
+    expect((await history(t, "guest", late)).at(-1)).toMatchObject({ event: "LEAVE", ignored: [expect.stringContaining("refused GUEST_LEFT")] });
+    expect(await guestKinds()).toEqual(["sentHome", "sentHome", "sentHome"]);
+    // A room that's been removed refuses the same way.
+    await t.run((ctx) => room.remove(ctx, roomId));
+    const last = await created(t.run((ctx) => guest.create(ctx, { roomId, name: "Lee" }, { type: "ARRIVE" })));
+    expect(await t.run((ctx) => guest.send(ctx, last, { type: "LEAVE" }))).toMatchObject({
+      status: "done",
+      sent: [{ machine: "room", status: "ignored", reasons: [`No rooms row ${roomId}.`] }],
+    });
   });
 
-  test("checkLinks finds links that don't line up", () => {
-    expect(checkLinks([room.manifest, guest.manifest])).toEqual([]);
-    const wrong = structuredClone(guest.manifest);
-    wrong.transitions.find((item) => item.event === "LEAVE")!.sends = ["room.GUEST_GONE"];
-    expect(checkLinks([room.manifest, wrong])).toEqual([
-      "room receives GUEST_LEFT from guest, which never sends it.",
-      "guest inside on LEAVE sends GUEST_GONE to room, which doesn't receive it from guest.",
-    ]);
-    expect(checkLinks([room.manifest])).toEqual([
-      'room open on CLOSE sends to "guest", which isn\'t defined.',
-      'room receives GUEST_LEFT from "guest", which isn\'t defined.',
-    ]);
+  test("a cycle that ends runs to its end, and each hop sees the last one's state", async () => {
+    const t = initFixtureTest();
+    const id = await created(t.run((ctx) => ping.create(ctx, {}, { type: "CREATE", stopAt: 5 })));
+    const result = await t.run((ctx) => ping.send(ctx, id, { type: "KICK" }));
+    expect(result.status === "done" && result.sent.map((item) => item.event)).toEqual(["HIT", "HIT", "HIT", "HIT", "HIT"]);
+    expect(await t.run(async (ctx) => (await ctx.db.get("pings", id))!.state)).toEqual({ kind: "counting", hits: 5, stopAt: 5 });
+  });
+
+  test("a runaway cycle throws LINK_DEPTH, and rolls every hop back", async () => {
+    const t = initFixtureTest();
+    const id = await created(t.run((ctx) => ping.create(ctx, {}, { type: "CREATE", stopAt: 1_000 })));
+    expect(await codeOf(t.run((ctx) => ping.send(ctx, id, { type: "KICK" })))).toBe("LINK_DEPTH");
+    expect(await t.run(async (ctx) => (await ctx.db.get("pings", id))!.state.hits)).toBe(0);
+  });
+
+  test("a fan-out within the budget is delivered; past it, LINK_BUDGET rolls it all back", async () => {
+    const t = initFixtureTest();
+    const make = (count: number) => t.run(async (ctx) => {
+      const ids = [];
+      for (let index = 0; index < count; index++) ids.push(await created(ping.create(ctx, {}, { type: "CREATE", stopAt: 1 })));
+      return ids;
+    });
+    const ids = await make(50);
+    const result = await t.run((ctx) => ping.send(ctx, ids[0], { type: "KICK_ALL" }));
+    expect(result.status === "done" && result.sent).toHaveLength(50);
+    await make(51);
+    expect(await codeOf(t.run((ctx) => ping.send(ctx, ids[0], { type: "KICK_ALL" })))).toBe("LINK_BUDGET");
+    expect(await t.run(async (ctx) => (await ctx.db.get("pings", ids[1]))!.state.hits)).toBe(1);
+  });
+
+  test("two sends on one ctx at once throw CONCURRENT_SEND: awaited in turn, both count", async () => {
+    const t = initFixtureTest();
+    const id = await created(t.run((ctx) => ping.create(ctx, {}, { type: "CREATE", stopAt: 1 })));
+    const hits = () => t.run(async (ctx) => (await ctx.db.get("pings", id))!.state.hits);
+    const settled = await t.run(async (ctx) =>
+      (await Promise.allSettled([ping.send(ctx, id, { type: "KICK" }), ping.send(ctx, id, { type: "KICK" })])).map((item) =>
+        item.status === "rejected" ? (item.reason as ConvexError<{ code: string }>).data.code : item.value.status,
+      ),
+    );
+    expect(settled).toEqual(["done", "CONCURRENT_SEND"]);
+    expect(await hits()).toBe(1);
+    await t.run(async (ctx) => {
+      await ping.send(ctx, id, { type: "KICK" });
+      await ping.send(ctx, id, { type: "KICK" });
+    });
+    expect(await hits()).toBe(3);
   });
 });
 
-test("a state in two groups is drawn once: the second group's transitions come from each of its states", () => {
-  const manifest = structuredClone(project.manifest);
-  manifest.groups.push({ name: "busy", label: "Something is building", states: ["building", "editing"] });
-  manifest.transitions.push({ from: "busy", group: true, event: "DELETE", to: "deleted", guards: [], sends: [], creates: [] });
-  const diagram = stateDiagram(manifest);
-  expect(diagram.match(/as editing/g)).toHaveLength(1);
-  expect(diagram).toContain("  state hasApp {");
-  expect(diagram).not.toContain("state busy {");
-  expect(diagram).toContain("  building --> deleted : DELETE (Something is building)");
-  expect(diagram).toContain("  editing --> deleted : DELETE (Something is building)");
+describe("remove", () => {
+  test("deletes the row, cancels its timers, and records it", async () => {
+    const t = initFixtureTest();
+    const id = await startJob(t);
+    expect(await timers(t, "job", id)).toHaveLength(2);
+    await t.run((ctx) => job.remove(ctx, id));
+    expect(await t.run((ctx) => ctx.db.get("jobs", id))).toBeNull();
+    expect(await timers(t, "job", id)).toEqual([]);
+    expect((await history(t, "job", id)).at(-1)).toMatchObject({ event: "remove", from: "running", to: "removed", by: "app" });
+    await advance(t, MAX_RUN_MS + 1_000);
+    expect(await history(t, "job", id)).toHaveLength(3);
+  });
+});
+
+describe("the checks at definition and in the catalog", () => {
+  const rest = [color, job, room, guest, ping, vault];
+
+  test("every state field has exactly one machine, and the library's tables are in the schema", () => {
+    expect(thrown(() => defineMachines(schema, rest))).toContain("lamps.powerState holds a state union, but no machine in the catalog is on it.");
+    // A second machine on power's field, with other rules.
+    const rival = defineMachine(
+      schema,
+      {
+        name: "rival",
+        table: "lamps",
+        field: "powerState",
+        callers: { anyone: "" },
+        events: { anyone: { INSTALL: {} } },
+        states: { start: { on: { INSTALL: { to: "off" } } }, off: {}, on: {} },
+      },
+      { callers: { anyone: () => true } },
+    );
+    expect(thrown(() => defineMachines(schema, [power, rival, ...rest]))).toContain("lamps.powerState belongs to power and rival: a state field has one machine.");
+    const { machineTimers: _, ...noTimers } = schema.tables;
+    expect(thrown(() => defineMachines(defineSchema(noTimers), [power, ...rest]))).toContain("The schema needs `...machineTables`: machineTimers is missing.");
+  });
+
+  test("reserved words can't be names, and a role can't share a machine's name", () => {
+    const tiny = defineSchema({ ...machineTables, things: defineTable({ state: v.union(v.object({ kind: v.literal("here") })) }) });
+    const define = (name: string, role: string, event: string) =>
+      thrown(() =>
+        defineMachine(
+          tiny,
+          { name, table: "things", callers: { [role]: "" }, events: { [role]: { [event]: {} } }, states: { start: { on: { [event]: { to: "here" } } }, here: {} } } as never,
+          { callers: { [role]: () => true } } as never,
+        ),
+      );
+    expect(define("server", "anyone", "MAKE")).toContain('"server" is reserved');
+    expect(define("thing", "timer", "MAKE")).toContain('"timer" is reserved');
+    expect(define("thing", "anyone", "remove")).toContain('"remove" is reserved');
+    expect(thrown(() => defineMachines(schema, [power, color, job, room, guest, ping, vault, defineMachine(
+      defineSchema({ ...schema.tables, things: defineTable({ state: v.union(v.object({ kind: v.literal("here") })) }) }),
+      { name: "thing", table: "things", callers: { guest: "" }, events: { guest: { MAKE: {} } }, states: { start: { on: { MAKE: { to: "here" } } }, here: {} } },
+      { callers: { guest: () => true } },
+    )]))).toContain('thing\'s role "guest" is also a machine\'s name.');
+  });
+
+  test("an `at` timer must name a required number field: an optional one is refused", () => {
+    const loose = defineSchema({
+      ...machineTables,
+      tasks: defineTable({ state: v.union(v.object({ kind: v.literal("waiting"), retryAt: v.optional(v.number()) }), v.object({ kind: v.literal("done") })) }),
+    });
+    const rules = {
+      name: "task",
+      table: "tasks",
+      callers: { anyone: "" },
+      events: { anyone: { MAKE: {} } },
+      states: { start: { on: { MAKE: { to: "waiting" } } }, waiting: { timers: { DUE: { at: "retryAt" } }, on: { DUE: { to: "done" } } }, done: {} },
+    };
+    expect(thrown(() => defineMachine(loose, rules as never, { callers: { anyone: () => true } } as never))).toContain(
+      `"waiting"'s timer DUE is at "retryAt", which isn't a required number field of its data.`,
+    );
+  });
+});
+
+test("the diagram draws how a row is born, and a refusal a link ignores", () => {
+  const diagram = stateDiagram(room.manifest);
+  expect(diagram).toContain("[*] --> open : OPEN (anyone) / open");
+  expect(diagram).toContain("open --> closed : CLOSE (anyone) / close, sends ROOM_CLOSED to guest (a refusal is ignored)");
+  expect(diagram).toContain("open --> open : GUEST_LEFT from guest / countOut");
 });
 
 test("durations read as people say them", () => {
-  expect([20_000, 1_209_600_000, 90_000, 3_600_000, 1_500].map(duration)).toEqual([
-    "20 seconds",
-    "14 days",
-    "90 seconds",
-    "1 hour",
-    "1500 ms",
-  ]);
+  expect([20_000, 1_209_600_000, 90_000, 3_600_000, 1_500].map(duration)).toEqual(["20 seconds", "14 days", "90 seconds", "1 hour", "1500 ms"]);
 });

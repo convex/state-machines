@@ -1,12 +1,15 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { machineTables } from "./lib/machine";
 import { projectState, versionState } from "./states";
 
-// Let's Build It. Each machine's states are the `state` field of its table
-// (convex/states.ts), and nothing else about the machine is on the row.
-// Credits are plain app data on `accounts`: no machine owns them, and
-// effects spend and refund them.
+// Let's Build It. Each machine's states are its table's `state` field
+// (convex/states.ts), and nothing else about a machine is on the row: its
+// timers and history are the library's two tables. Credits are plain app
+// data on `accounts`: effects spend and refund them.
 export default defineSchema({
+  ...machineTables,
+
   accounts: defineTable({
     name: v.string(),
     credits: v.number(),
@@ -33,5 +36,11 @@ export default defineSchema({
     state: versionState,
   })
     .index("by_project", ["projectId", "number"])
+    // A project's newest ready version before a number, without a scan (PROMOTE).
+    .index("by_project_state", ["projectId", "state.kind", "number"])
     .index("by_state", ["state.kind"]),
+
+  // The pipeline's reports, by the pipeline's own ID, so a retried report
+  // runs once (projects.report). Duplicates stop at the boundary.
+  reports: defineTable({ reportId: v.string() }).index("by_reportId", ["reportId"]),
 });

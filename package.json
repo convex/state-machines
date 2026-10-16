@@ -1,13 +1,12 @@
 {
-  "name": "convex-native-v3",
+  "name": "convex-native-v4",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "convex dev",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p convex && tsc --noEmit -p . && tsc --noEmit -p eslint-rules",
-    "lint": "tsx eslint-rules/ownership.ts --check && eslint . && vitest run --config eslint-rules/vitest.config.ts",
-    "lint:ownership": "tsx eslint-rules/ownership.ts",
+    "lint": "eslint . && vitest run --config eslint-rules/vitest.config.ts",
     "diagrams": "tsx scripts/diagrams.ts",
     "check": "npm run typecheck && npm test && npm run lint && tsx scripts/diagrams.ts --check"
   },
