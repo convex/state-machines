@@ -506,7 +506,8 @@ describe("who may send what", () => {
         effects: { make: async (_ctx, { event }) => ({ kind: "idle", n: 0, dueAt: event.dueAt, data: new ArrayBuffer(1) }), stop: async (_ctx, { state }) => ({ kind: "done", n: state.n }) },
       },
     );
-    const refused = "loner isn't in a catalog: add it to defineMachines (convex/machines.ts).";
+    // It names both causes: a machine left out, and a file that never loads the catalog (Fable, Muse).
+    const refused = "loner isn't in a catalog: add it to defineMachines, or import convex/machines (or convex/functions) in this file so the catalog loads.";
     expect(await codeOf(t.run((ctx) => loner.create(ctx, { name: "x" }, { type: "MAKE", dueAt: 1 })))).toContain(refused);
     expect(await codeOf(t.run((ctx) => loner.send(ctx, id, { type: "STOP" })))).toContain(refused);
     expect(await codeOf(t.run((ctx) => loner.inspect(ctx, id)))).toContain(refused);
@@ -646,6 +647,19 @@ describe("links", () => {
     expect(await t.run((ctx) => ctx.db.query("parts").collect())).toEqual([]);
     expect(await ledger(t)).toEqual([]);
     expect(await testerState(t, a)).toMatchObject({ n: 0 });
+  });
+
+  test("a delivery holds a link's depth and budget to the limits as it arrives, so no caller can lift them (Fable)", async () => {
+    const t = initFixtureTest();
+    const deliver = (args: ObjectType<typeof deliveryArgs>) => t.run(async (ctx) => machines.deliver(await internal(ctx), args));
+    // From depth -100 the TAP cycle would run its ten hops; from 0, its fifth is too deep.
+    const id = await created(t.run((ctx) => ping.create(ctx, {}, { type: "CREATE", stopAt: 10 })));
+    expect(await codeOf(deliver({ machine: "ping", id, event: "TAP", link: { machine: "ping", id, depth: -100, budget: 100 } }))).toBe("LINK_DEPTH");
+    // A budget above 100 is 100, and NaN is 0: an echo's 101 onward links are too many for either.
+    const [a, ...others] = await makeTesters(t, 102);
+    vi.spyOn(probe, "targets").mockImplementation(({ id }) => (id === a ? others : []));
+    for (const budget of [1e9, NaN])
+      expect(await codeOf(deliver({ machine: "tester", id: a, event: "ECHO", link: { machine: "tester", id: a, depth: 0, budget } })), `budget ${budget}`).toBe("LINK_BUDGET");
   });
 
   test("a rollback link's receiver steps inline: when it throws or refuses, the whole mutation fails, both steps or neither", async () => {

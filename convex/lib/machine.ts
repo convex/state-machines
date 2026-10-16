@@ -573,6 +573,8 @@ type LooseCode = {
 };
 // A step's links share its run's limits: at most MAX_LINK_DEPTH deep, and LINK_BUDGET in all.
 type Step = { id: string; depth: number; run: Run };
+// A delivered link's depth or budget, held to the limit: below 0, or NaN, is 0, so no caller can lift the limits.
+const within = (value: number, limit: number) => (value >= 0 ? Math.min(value, limit) : 0);
 function hop(step: Step, from: string, to: string, toId: string): [By, Step] {
   if (step.depth + 1 > MAX_LINK_DEPTH) fail("LINK_DEPTH", `Links went ${MAX_LINK_DEPTH} deep at ${to}: are two machines telling each other forever?`);
   if (--step.run.budget < 0) fail("LINK_BUDGET", `One step sent more than ${LINK_BUDGET} links. Fan out to fewer rows, or schedule the rest.`);
@@ -596,7 +598,8 @@ function runtimeOf(machine: unknown): Runtime {
 }
 type Catalog = { machines: Map<string, Runtime>; owned: Map<string, string[]>; deliver?: DeliveryRef };
 function catalogOf(run: Runtime): Catalog {
-  if (!run.catalog) throw new Error(`${run.name} isn't in a catalog: add it to defineMachines (convex/machines.ts).`);
+  if (!run.catalog)
+    throw new Error(`${run.name} isn't in a catalog: add it to defineMachines, or import convex/machines (or convex/functions) in this file so the catalog loads.`);
   return run.catalog;
 }
 const machinesOn = (run: Runtime) => [...catalogOf(run).machines.values()].filter((other) => other.table === run.table);
@@ -1071,7 +1074,8 @@ export function defineMachines<Schema extends AnySchema>(
             if (timer && timer.dueAt === args.dueAt) (shared.wrote = true), await db.delete(timer._id);
             const live = link || (timer?.dueAt === args.dueAt && db.normalizeId(run.table as never, args.id) && (await db.get(args.id as GenericId<string>)));
             const by: By = link ? { kind: "link", machine: link.machine, id: link.id } : { kind: "timer" };
-            const result = live ? await run.apply(c, args.id, { type: args.event }, by, { id: args.id, depth: link?.depth ?? 0, run: shared }) : undefined;
+            const depth = link ? within(link.depth, MAX_LINK_DEPTH) : 0;
+            const result = live ? await run.apply(c, args.id, { type: args.event }, by, { id: args.id, depth, run: shared }) : undefined;
             return { status: result?.status ?? "skipped", reasons: result?.status === "rejected" ? result.reasons : [], budget: shared.budget };
           } catch (error) {
             // A refusal goes back with the budget its branch left. A bug the step remembered can't pass for one.
@@ -1079,7 +1083,7 @@ export function defineMachines<Schema extends AnySchema>(
             throw link && refused(failure) ? new ConvexError({ ...(failure as ConvexError<{ code: string; message: string }>).data, budget: shared.budget }) : failure;
           }
         },
-        link?.budget,
+        link && within(link.budget, LINK_BUDGET),
       );
     },
     /** For an operator: schedules a pending timer's delivery again, at its due time (now, if that's past). */
