@@ -569,9 +569,9 @@ describe("links", () => {
     // a tells b1 and b2 (ignore); each tells 60 leaves (rollback), and then a tester that refuses.
     vi.spyOn(probe, "targets").mockImplementation(({ id }) => (id === a ? [b1, b2] : id === b1 || id === b2 ? [...leaves, done] : []));
     const echoes = vi.spyOn(probe, "echo");
-    // v6 lost what a refused branch spent: 122 echoes ran, and the step was done.
+    // v6 lost what a refused branch spent: 122 echoes ran, and the step was done. Now b1 and its 60 leaves, then b2 and the 37 the budget had left.
     expect(await codeOf(t.run((ctx) => tester.send(ctx, a, { type: "PING" })))).toBe("LINK_BUDGET");
-    expect(echoes.mock.calls.length).toBeLessThanOrEqual(100);
+    expect(echoes.mock.calls.length).toBe(99);
   });
 
   test("a rollback link's receiver steps inline: when it throws or refuses, the whole mutation fails, both steps or neither", async () => {

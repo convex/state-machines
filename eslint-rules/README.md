@@ -62,7 +62,7 @@ Without types it can't tell a delete's table, or a replace whose value it can't 
 
 ## What isn't a lint rule any more
 
-v4 had two more. `server-sends-in-internal` kept `sendServer` inside an `internalMutation` by the builder's name, so a destructured method or a public builder imported under the internal one's name got past it (Astra and Muse, round 2). Since v5 there's no `sendServer`: a `server` event needs the internal ctx's brand, which only the app's `internalMutation` builder (`machines.internal`) puts on a ctx. That's a type error at the call and `INTERNAL_ONLY` at runtime, however the call is spelled, so the rule went rather than stay as a weaker copy. `schema-check.ts` did the optional-field rule's job a second time, on the schema object; two definitions of one policy drift (Muse), and the lint rule is the gate.
+v4 had two more. `server-sends-in-internal` kept `sendServer` inside an `internalMutation` by the builder's name, so a destructured method or a public builder imported under the internal one's name got past it (Astra and Muse, round 2). Since v5 there's no `sendServer`: a `server` event needs the internal ctx's brand, which only the app's `internalMutation` builder puts on a ctx (since v7 the catalog makes that builder, and nothing else hands out what adds the brand). That's a type error at the call and `INTERNAL_ONLY` at runtime, from a destructured method or a renamed builder alike, so the rule went rather than stay as a weaker copy. `schema-check.ts` did the optional-field rule's job a second time, on the schema object; two definitions of one policy drift (Muse), and the lint rule is the gate.
 
 ## The escape hatch
 
