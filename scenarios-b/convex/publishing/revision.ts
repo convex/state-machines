@@ -10,14 +10,13 @@ import schema from "../schema";
 // The scheduled publish is the state's timer, due at `publishAt`: leaving
 // `scheduled` cancels it, and rescheduling moves it.
 //
-// REVISION_PUBLISHED keeps the default `onRefused`: a published revision
-// without a live post would be wrong. remove() doesn't cascade to children,
-// so the timer checks the parent first and discards an orphan instead. With
-// that local fallback disabled, its link rolls back forever, even on rearm
-// (publishing.test.ts). Ignoring the link would hide the broken invariant.
+// Manual publication rolls back if its post refuses. Timer chains cannot
+// roll back in v5, so scheduled publication ignores refusal and checks the
+// parent first, discarding an orphan. Forced purge does not cascade. Without
+// that local guard, an orphan could be called published (publishing.test.ts).
 
-const published = { to: "published", effect: "publish", sends: [{ machine: "post", event: "REVISION_PUBLISHED" }] } as const;
-const withdraw = { POST_ARCHIVED: { to: "discarded", effect: "discard", label: "Post archived" } } as const;
+const published = { to: "published", effect: "publish", sends: [{ machine: "post", event: "REVISION_PUBLISHED", onRefused: "rollback" }] } as const;
+const withdraw = { POST_ARCHIVED: { to: "discarded", effect: "discard" } } as const;
 
 export const revision = defineMachine(
   schema,
@@ -38,22 +37,26 @@ export const revision = defineMachine(
       post: { OPEN: {}, SUPERSEDED: {}, POST_ARCHIVED: {} },
     },
     guards: { inFuture: "The publish time has to be in the future.", postOpen: "The post was archived or removed." },
+    labels: {
+      OPEN: "Opened", SUBMIT: "Submit", REQUEST_CHANGES: "Request changes", PUBLISH: "Publish now", SCHEDULE: "Schedule", UNSCHEDULE: "Unschedule",
+      DISCARD: "Discard", POST_ARCHIVED: "Post archived", PUBLISH_DUE: "Time to publish", SUPERSEDED: "Replaced",
+    },
     states: {
-      start: { on: { OPEN: { to: "draft", label: "Opened" } } },
+      start: { on: { OPEN: { to: "draft" } } },
       draft: {
         label: "Draft",
         on: {
-          SUBMIT: { to: "in_review", effect: "submit", label: "Submit" },
-          DISCARD: { to: "discarded", effect: "discard", label: "Discard" },
+          SUBMIT: { to: "in_review", effect: "submit" },
+          DISCARD: { to: "discarded", effect: "discard" },
           ...withdraw,
         },
       },
       in_review: {
         label: "In review",
         on: {
-          REQUEST_CHANGES: { to: "draft", label: "Request changes" },
-          PUBLISH: { ...published, label: "Publish now" },
-          SCHEDULE: { to: "scheduled", guard: "inFuture", effect: "schedule", label: "Schedule" },
+          REQUEST_CHANGES: { to: "draft" },
+          PUBLISH: { ...published },
+          SCHEDULE: { to: "scheduled", guard: "inFuture", effect: "schedule" },
           ...withdraw,
         },
       },
@@ -62,19 +65,19 @@ export const revision = defineMachine(
         timers: { PUBLISH_DUE: { at: "publishAt" } },
         on: {
           // Stays scheduled, with the new time: the timer moves with it.
-          SCHEDULE: { guard: "inFuture", effect: "schedule", label: "Reschedule" },
-          UNSCHEDULE: { to: "in_review", effect: "submit", label: "Unschedule" },
-          PUBLISH: { ...published, label: "Publish now" },
+          SCHEDULE: { guard: "inFuture", effect: "schedule" },
+          UNSCHEDULE: { to: "in_review", effect: "submit" },
+          PUBLISH: { ...published },
           PUBLISH_DUE: [
-            { ...published, guard: "postOpen", label: "Time to publish" },
-            { to: "discarded", effect: "discard", label: "Post gone" },
+            { ...published, guard: "postOpen", sends: [{ machine: "post", event: "REVISION_PUBLISHED", onRefused: "ignore" }] },
+            { to: "discarded", effect: "discard" },
           ],
           ...withdraw,
         },
       },
       published: {
         label: "Published",
-        on: { SUPERSEDED: { to: "superseded", effect: "supersede", label: "Replaced" } },
+        on: { SUPERSEDED: { to: "superseded", effect: "supersede" } },
       },
       superseded: { label: "Superseded" },
       discarded: { label: "Discarded" },
@@ -98,7 +101,7 @@ export const revision = defineMachine(
       discard: async () => ({ kind: "discarded", discardedAt: Date.now() }),
     },
     links: {
-      "post.REVISION_PUBLISHED": { to: ({ row }) => row.postId, payload: ({ id }) => ({ revision: id }) },
+      "post.REVISION_PUBLISHED": { targets: ({ row }) => row.postId, payload: ({ id }) => ({ revision: id }) },
     },
   },
 );

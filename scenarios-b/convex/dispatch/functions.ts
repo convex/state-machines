@@ -13,18 +13,18 @@ export const addDriver = internalMutation({
   args: { name: v.string() },
   handler: async (ctx, { name }) => {
     const id = await ctx.db.insert("drivers", { name, available: true });
-    for (const item of await waiting(ctx.db)) await delivery.sendServer(ctx, item._id, { type: "OFFER" });
+    for (const item of await waiting(ctx.db)) await delivery.send(ctx, item._id, { type: "OFFER" });
     return id;
   },
 });
 
 // Create, then OFFER, whose guard finds a driver or leaves it waiting.
 export const createDelivery = internalMutation({
-  args: { order: v.string() },
-  handler: async (ctx, { order }) => {
-    const result = await delivery.createServer(ctx, { order }, { type: "CREATE" });
+  args: { order: v.string(), event: v.optional(delivery.startEvents.server) },
+  handler: async (ctx, { order, event }) => {
+    const result = await delivery.create(ctx, { order }, event ?? { type: "CREATE" });
     if (result.status !== "done") throw new Error(`Not created: ${JSON.stringify(result)}`);
-    await delivery.sendServer(ctx, result.id, { type: "OFFER" });
+    await delivery.send(ctx, result.id, { type: "OFFER" });
     return result.id;
   },
 });

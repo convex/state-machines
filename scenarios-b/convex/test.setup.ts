@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { vi } from "vitest";
 import schema from "./schema";
-import "./machines";
+import { machines } from "./machines";
 
 // Multiple dots in the file name, so the Convex bundler skips this file. No
 // component to register: the library's tables are in the app's schema.
@@ -63,7 +63,7 @@ export async function timersOf(t: Test, machine: string, subject: string) {
   const rows = await t.run((ctx) =>
     ctx.db
       .query("machineTimers")
-      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
+      .withIndex("by_subject", (q) => q.eq("subject", subject).eq("machine", machine))
       .collect(),
   );
   return rows.map(({ event, dueAt }) => ({ event, dueAt }));
@@ -74,8 +74,14 @@ export async function jobOf(t: Test, machine: string, subject: string, event: st
   return await t.run(async (ctx) => {
     const timer = await ctx.db
       .query("machineTimers")
-      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject).eq("event", event))
+      .withIndex("by_subject", (q) => q.eq("subject", subject).eq("machine", machine).eq("event", event))
       .unique();
     return timer ? (await ctx.db.system.get(timer.job))?.state.kind : "none";
   });
+}
+
+// For direct library tests only. Endpoint boundary tests use the actual
+// public/internal builders, so this helper cannot mask missing branding.
+export function internalCtx(ctx: Parameters<typeof machines.internal.input>[0]) {
+  return { ...ctx, ...machines.internal.input(ctx).ctx };
 }

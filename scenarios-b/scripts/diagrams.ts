@@ -7,7 +7,7 @@
 //   npx tsx scripts/diagrams.ts           rewrite both
 //   npx tsx scripts/diagrams.ts --check   fail if either is out of date, or the links don't line up
 import { readFileSync, writeFileSync } from "node:fs";
-import { checkLinks, type Manifest } from "../../convex/lib/machine";
+import type { Manifest } from "../../convex/lib/machine";
 import { linkedDiagram, stateDiagram } from "../../convex/lib/mermaid";
 import { machines } from "../convex/machines";
 const manifest = (name: string) => machines.manifests.find((item) => item.name === name)!;
@@ -21,11 +21,7 @@ const scenarios: { title: string; machines: Manifest[] }[] = [
   { title: "10. Delivery dispatch", machines: [manifest("delivery")] },
 ];
 
-const problems = checkLinks(scenarios.flatMap((scenario) => scenario.machines));
-if (problems.length) {
-  console.error(`The links between the machines don't line up:\n- ${problems.join("\n- ")}`);
-  process.exit(1);
-}
+// Loading the catalog validates all links, creates and timer chains.
 const fence = (code: string) => ["```mermaid", code, "```"].join("\n");
 // A booking telling a booking is a link too, but a linked view of one machine
 // would only point a state at its own box: its diagram's labels say it.

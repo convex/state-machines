@@ -19,7 +19,7 @@ import schema from "../schema";
 // the library finds the first in line once the step is saved. OFFER's guards
 // decide, and a refusal is a real outcome, so each send says
 // `onRefused: "ignore"`: with the slot's capacity lowered, a place that came
-// free isn't free, and the default would roll the cancel back, or leave a
+// free isn't free, and rollback would undo the cancel, or leave a
 // lapsing hold's timer failing for good (booking.test.ts).
 
 export const HOLD_MS = 10 * 60_000;
@@ -28,7 +28,7 @@ export const OFFER_MS = 15 * 60_000;
 export const TAKES_A_PLACE = ["held", "offered", "confirmed", "checked_in"] as const;
 
 const offer = { machine: "booking", event: "OFFER", onRefused: "ignore" } as const;
-const cancel = { to: "cancelled", effect: "cancel", sends: [offer], label: "Cancel" } as const;
+const cancel = { to: "cancelled", effect: "cancel", sends: [offer] } as const;
 
 export const booking = defineMachine(
   schema,
@@ -53,13 +53,17 @@ export const booking = defineMachine(
       firstInLine: "Someone joined the waitlist before this booking.",
       slotStarted: "The slot hasn't started yet.",
     },
+    labels: {
+      REQUEST: "Request a place", CANCEL: "Cancel", PAY: "Pay", CHECK_IN: "Check in", COMPLETE: "Complete", NO_SHOW: "Mark a no-show",
+      OFFER: "Offered a place", HOLD_LAPSED: "Hold runs out", OFFER_LAPSED: "Offer runs out",
+    },
     states: {
       start: {
         on: {
           // The first transition whose guards pass wins.
           REQUEST: [
-            { to: "held", guard: ["placeFree", "nobodyWaiting"], label: "Hold a place" },
-            { to: "waitlisted", effect: "joinWaitlist", label: "Join the waitlist" },
+            { to: "held", guard: ["placeFree", "nobodyWaiting"] },
+            { to: "waitlisted", effect: "joinWaitlist" },
           ],
         },
       },
@@ -67,8 +71,8 @@ export const booking = defineMachine(
         label: "Held",
         timers: { HOLD_LAPSED: { after: HOLD_MS } },
         on: {
-          PAY: { to: "confirmed", effect: "confirm", label: "Pay" },
-          HOLD_LAPSED: { to: "expired", effect: "lapse", sends: [offer], label: "Hold runs out" },
+          PAY: { to: "confirmed", effect: "confirm" },
+          HOLD_LAPSED: { to: "expired", effect: "lapse", sends: [offer] },
           CANCEL: cancel,
         },
       },
@@ -77,31 +81,31 @@ export const booking = defineMachine(
         on: {
           // Only a booking sends it, and the link picked this one. The guards
           // say the same again, so a sender's mistake can't overbook or jump the line.
-          OFFER: { to: "offered", guard: ["placeFree", "firstInLine"], effect: "offerPlace", label: "Offered a place" },
+          OFFER: { to: "offered", guard: ["placeFree", "firstInLine"], effect: "offerPlace" },
           // Leaving the line frees nothing, so it tells nobody.
-          CANCEL: { to: "cancelled", effect: "cancel", label: "Cancel" },
+          CANCEL: { to: "cancelled", effect: "cancel" },
         },
       },
       offered: {
         label: "Offered a place",
         timers: { OFFER_LAPSED: { after: OFFER_MS } },
         on: {
-          PAY: { to: "confirmed", effect: "confirm", label: "Accept and pay" },
-          OFFER_LAPSED: { to: "expired", effect: "lapse", sends: [offer], label: "Offer runs out" },
+          PAY: { to: "confirmed", effect: "confirm" },
+          OFFER_LAPSED: { to: "expired", effect: "lapse", sends: [offer] },
           CANCEL: cancel,
         },
       },
       confirmed: {
         label: "Confirmed",
         on: {
-          CHECK_IN: { to: "checked_in", effect: "checkIn", label: "Check in" },
-          NO_SHOW: { to: "no_show", guard: "slotStarted", effect: "markNoShow", label: "Mark a no-show" },
+          CHECK_IN: { to: "checked_in", effect: "checkIn" },
+          NO_SHOW: { to: "no_show", guard: "slotStarted", effect: "markNoShow" },
           CANCEL: cancel,
         },
       },
       checked_in: {
         label: "Checked in",
-        on: { COMPLETE: { to: "completed", effect: "complete", label: "Complete" } },
+        on: { COMPLETE: { to: "completed", effect: "complete" } },
       },
       completed: { label: "Completed" },
       no_show: { label: "No-show" },
@@ -111,7 +115,7 @@ export const booking = defineMachine(
   },
   {
     callers: {
-      customer: async (ctx, row) => (await ctx.auth.getUserIdentity())?.subject === row.customer,
+      customer: async (ctx, { row }) => (await ctx.auth.getUserIdentity())?.subject === row.customer,
       desk: async (ctx) => (await ctx.auth.getUserIdentity())?.role === "desk",
     },
     guards: {
@@ -146,7 +150,7 @@ export const booking = defineMachine(
     // Runs once the step is saved, so the line it reads no longer has this
     // booking's place in it. v3's effect read the line before its own row was saved.
     links: {
-      "booking.OFFER": { to: async ({ db, row }) => (await firstWaitlisted(db, row.slotId))?._id ?? [] },
+      "booking.OFFER": { targets: async ({ db, row }) => (await firstWaitlisted(db, row.slotId))?._id ?? [] },
     },
   },
 );

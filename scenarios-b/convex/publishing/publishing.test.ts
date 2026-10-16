@@ -2,7 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, codeOf, historyOf, initConvexTest, jobOf, timersOf } from "../test.setup";
+import { advance, codeOf, historyOf, initConvexTest, internalCtx, timersOf } from "../test.setup";
 import { post } from "./post";
 import { revision } from "./revision";
 
@@ -45,6 +45,15 @@ async function published() {
 }
 
 describe("a post", () => {
+  test("unused step history is off, diagnostics survive, and the operator can prune", async () => {
+    const p = await setup();
+    expect(await historyOf(p.t, "post", p.postId)).toEqual([]);
+    expect(await historyOf(p.t, "revision", p.first)).toHaveLength(1);
+    const pruned = await p.t.mutation(internal.machines.pruneHistory, { before: Date.now() + 1_000 });
+    expect(pruned).toEqual({ deleted: 1, more: false });
+    expect(await historyOf(p.t, "revision", p.first)).toEqual([]);
+  });
+
   test("goes live when its first revision is reviewed and published", async () => {
     const p = await setup();
     expect(await p.revisionRow(p.first)).toMatchObject({ number: 1, body: "First draft.", state: { kind: "draft" } });
@@ -53,7 +62,7 @@ describe("a post", () => {
     expect((await p.revisionRow(p.first)).state).toEqual({ kind: "in_review", submittedAt: Date.now() });
     const result = await p.toRevision(p.first, PUBLISH);
     // One step, two machines: the revision told the post.
-    expect(result).toMatchObject({ to: "published", sent: [{ machine: "post", event: "REVISION_PUBLISHED", to: "published" }] });
+    expect(result).toMatchObject({ to: "published" });
     expect(await p.stage()).toEqual({ kind: "published", live: p.first, publishedAt: Date.now() });
   });
 
@@ -102,9 +111,9 @@ describe("a post", () => {
   test("a revision is born only by the post's EDIT, so noOpenRevision can't be skipped", async () => {
     const p = await setup();
     // v3: any endpoint's `revision.create` opened a second draft. OPEN comes
-    // only from the post, so neither `create` nor `createServer` can send it.
+    // only from the post, so even an internal `create` cannot send it.
     const fields = { postId: p.postId, number: 9, title: "Sneaky", body: "" };
-    expect(await codeOf(p.t.run((ctx) => revision.createServer(ctx, fields, { type: "OPEN" } as never)))).toBe("INVALID_EVENT");
+    expect(await codeOf(p.t.run((ctx) => revision.create(ctx, fields, { type: "OPEN" } as never)))).toBe("INVALID_EVENT");
     expect(await p.t.run((ctx) => ctx.db.query("revisions").collect())).toHaveLength(1);
   });
 });
@@ -154,7 +163,6 @@ describe("a scheduled publish", () => {
     expect(await p.toPost({ type: "ARCHIVE" })).toMatchObject({
       status: "done",
       to: "archived",
-      sent: [{ machine: "revision", id: second, event: "POST_ARCHIVED", status: "done", to: "discarded" }],
     });
     expect(await timersOf(p.t, "revision", second)).toEqual([]);
     expect(await p.toRevision(second, PUBLISH)).toMatchObject({ status: "rejected", reasons: ["Discarded is final. Nothing more can happen."] });
@@ -162,52 +170,63 @@ describe("a scheduled publish", () => {
     expect(await p.kinds(p.first, second)).toEqual(["published", "discarded"]);
   });
 
+  test("purge is internal, requires a final state unless forced, and does not cascade", async () => {
+    const p = await setup();
+    const publicPurge = makeFunctionReference<"mutation", { id: Id<"posts"> }>("writes.fixture:publicPurge");
+    const purgePost = makeFunctionReference<"mutation", { id: Id<"posts">; force?: boolean }>("writes.fixture:purgePost");
+    expect(await codeOf(p.t.mutation(publicPurge, { id: p.postId }))).toBe("INTERNAL_ONLY");
+    expect(await codeOf(p.t.mutation(purgePost, { id: p.postId }))).toBe("NOT_FINAL");
+    await p.toPost({ type: "ARCHIVE" });
+    await p.t.mutation(purgePost, { id: p.postId });
+    expect(await p.t.run((ctx) => ctx.db.get("posts", p.postId))).toBeNull();
+    expect(await p.kinds(p.first)).toEqual(["discarded"]);
+    // Post history is disabled, but purge diagnostics are always written.
+    expect(await historyOf(p.t, "post", p.postId)).toMatchObject([{ kind: "purged" }]);
+  });
+
   test("the orphan fallback discards a scheduled revision when its post was removed", async () => {
     const p = await published();
     const second = await p.edit();
     await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
-    await p.t.run((ctx) => post.remove(ctx, p.postId));
+    await p.t.run((ctx) => post.purge(internalCtx(ctx), p.postId, { force: true }));
     await advance(p.t, DAY);
     expect(await p.kinds(second)).toEqual(["discarded"]);
     expect(await timersOf(p.t, "revision", second)).toEqual([]);
     expect((await historyOf(p.t, "revision", second))[0]).toMatchObject({ event: "PUBLISH_DUE", to: "discarded", by: "timer" });
   });
 
-  test("without the orphan fallback, a refused publish link rolls its timer back and rearming fails again", async () => {
+  test("a thrown timer effect is still failed work, visible to the operator and repairable by rearm", async () => {
+    const p = await setup();
+    await p.steps(p.first, SUBMIT, schedule(Date.now() + DAY));
+    const publish = vi.spyOn(revision.implementation.effects, "publish").mockRejectedValueOnce(new Error("Publisher unavailable."));
+    await advance(p.t, DAY + 1_000);
+    expect(await p.kinds(p.first)).toEqual(["scheduled"]);
+    const overdue = await p.t.query(internal.machines.overdueTimers, {});
+    expect(overdue).toMatchObject([{ machine: "revision", id: p.first, event: "PUBLISH_DUE", jobState: "failed" }]);
+    expect((await p.t.query(api.publishing.functions.revisionSteps, { revisionId: p.first }))!.timers).toMatchObject([{ jobState: "failed" }]);
+    publish.mockRestore();
+    await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: p.first, event: "PUBLISH_DUE" });
+    await advance(p.t, 1_000);
+    expect(await p.kinds(p.first)).toEqual(["published"]);
+    expect(await p.t.query(internal.machines.overdueTimers, {})).toEqual([]);
+  });
+
+  test("v5 forbids timer rollback: without the parent guard an orphan publishes and records the ignored link", async () => {
     const p = await published();
     const second = await p.edit();
     await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
-    // remove() cancels the post's own timers, and nothing of its revisions'.
-    await p.t.run((ctx) => post.remove(ctx, p.postId));
-    // Reproduce the plain v4 port before the local missing-parent fallback.
-    const fallback = vi.spyOn(revision.implementation.guards, "postOpen").mockResolvedValue(true);
-
-    // At the time, the revision's step sends REVISION_PUBLISHED to a post
-    // that isn't there. The default `onRefused` throws LINK_REFUSED, so the
-    // step rolls back: still scheduled, the timer pending, its job failed.
+    await p.t.run((ctx) => post.purge(internalCtx(ctx), p.postId, { force: true }));
+    // This is the limit of ignore, not the normal path. The real guard
+    // discards an orphan. A broken guard lets it publish without a post.
+    vi.spyOn(revision.implementation.guards, "postOpen").mockResolvedValueOnce(true);
     await advance(p.t, DAY + 1_000);
-    expect(await p.kinds(second)).toEqual(["scheduled"]);
-    expect(await jobOf(p.t, "revision", second, "PUBLISH_DUE")).toBe("failed");
-    expect((await p.t.query(api.publishing.functions.revisionSteps, { revisionId: second }))!.timers).toMatchObject([
-      { event: "PUBLISH_DUE", job: "failed" },
-    ]);
-    // An operator rearms it, and it fails the same way: the refusal is
-    // deterministic, so no rearm can deliver it.
-    await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: second, event: "PUBLISH_DUE" });
-    await advance(p.t, 1_000);
-    expect(await jobOf(p.t, "revision", second, "PUBLISH_DUE")).toBe("failed");
-    // Nor can anyone publish it by hand, or take it out of `scheduled` and discard it.
-    expect(await codeOf(p.toRevision(second, PUBLISH))).toBe("LINK_REFUSED");
-    expect(await p.toRevision(second, { type: "DISCARD" })).toMatchObject({ status: "rejected", code: "not_accepted" });
-    expect(await p.kinds(second)).toEqual(["scheduled"]);
-    // Rearming alone can't repair a deterministic refusal. Restore the app's
-    // fallback, then rearm: the orphan is discarded and the timer is gone.
-    fallback.mockRestore();
-    await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: second, event: "PUBLISH_DUE" });
-    await advance(p.t, 1_000);
-    expect(await p.kinds(second)).toEqual(["discarded"]);
+    expect(await p.kinds(second)).toEqual(["published"]);
     expect(await timersOf(p.t, "revision", second)).toEqual([]);
+    expect((await historyOf(p.t, "revision", second))[0]).toMatchObject({
+      kind: "ignored", event: "PUBLISH_DUE", reasons: [expect.stringContaining("No posts row")],
+    });
   });
+
 });
 
 describe("the write guard", () => {

@@ -1,5 +1,6 @@
+import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { advance, codeOf, initConvexTest, timersOf } from "../test.setup";
+import { advance, codeOf, initConvexTest, internalCtx, timersOf } from "../test.setup";
 import { LINK_MS } from "./kyc";
 import { access, onboarding } from "./parallel";
 
@@ -24,7 +25,7 @@ async function setup() {
   const row = async () => (await t.run((ctx) => ctx.db.get("members", id)))!;
   const user = (event: UserEvent) => t.withIdentity(USER).run((ctx) => onboarding.send(ctx, id, event));
   // The provider's results are server events, as in kyc.ts.
-  const provider = (event: ProviderEvent) => t.run((ctx) => onboarding.sendServer(ctx, id, event));
+  const provider = (event: ProviderEvent) => t.run((ctx) => onboarding.send(internalCtx(ctx), id, event));
   const admin = t.withIdentity(ADMIN);
   const suspend = () => admin.run((ctx) => access.send(ctx, id, { type: "SUSPEND", reason: "Chargeback" }));
   const lift = () => admin.run((ctx) => access.send(ctx, id, { type: "LIFT" }));
@@ -73,7 +74,10 @@ describe("suspension as a second machine on the row", () => {
 
     await m.suspend();
     // No user can send the result, suspended or not.
-    expect(await codeOf(m.user({ type: "IDENTITY_APPROVED", inquiryId: pending.inquiryId } as never))).toBe("INVALID_EVENT");
+    expect(await codeOf(m.user({ type: "IDENTITY_APPROVED", inquiryId: pending.inquiryId } as never))).toBe("INTERNAL_ONLY");
+    const approve = makeFunctionReference<"mutation", { id: typeof m.id; inquiryId: string }>("writes.fixture:approveMember");
+    expect(await codeOf(m.t.withIdentity(USER).mutation(approve, { id: m.id, inquiryId: pending.inquiryId }))).toBe("INTERNAL_ONLY");
+    expect((await m.row()).onboardingState.kind).toBe("identity_pending");
     // No `suspended` copy of identity_pending's transitions, and no second index.
     expect((await m.provider({ type: "IDENTITY_APPROVED", inquiryId: pending.inquiryId })).status).toBe("done");
     expect((await m.row()).onboardingState.kind).toBe("verified");

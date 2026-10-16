@@ -9,10 +9,10 @@ import { kyc } from "./kyc";
 
 // A user is born by SIGN_UP, with the identity's subject.
 export const signUp = mutation({
-  args: { email: v.string() },
-  handler: async (ctx, { email }) => {
+  args: { email: v.string(), event: v.optional(kyc.startEvents.user) },
+  handler: async (ctx, { email, event }) => {
     const subject = (await ctx.auth.getUserIdentity())?.subject ?? "";
-    return await kyc.create(ctx, { email, subject }, { type: "SIGN_UP" });
+    return await kyc.create(ctx, { email, subject }, event ?? { type: "SIGN_UP" });
   },
 });
 
@@ -41,7 +41,7 @@ export const identityResult = internalMutation({
       outcome === "approved"
         ? ({ type: "IDENTITY_APPROVED", inquiryId } as const)
         : ({ type: "IDENTITY_DECLINED", inquiryId, reason: reason ?? "Not given." } as const);
-    return await kyc.sendServer(ctx, user._id, event);
+    return await kyc.send(ctx, user._id, event);
   },
 });
 

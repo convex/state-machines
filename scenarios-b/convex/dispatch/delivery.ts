@@ -9,17 +9,17 @@ import schema from "../schema";
 // A timeout and a decline take the same guarded list: offer to the next
 // free driver, or wait. Drivers' availability is ordinary app data.
 //
-// v4 doesn't re-enter on `to: "offered"`, so an `after` timer would fire
-// only for the first driver. Keep an explicit deadline and use `at` instead.
-// The driver's app can also show that deadline as its countdown.
+// v5 restarts `after` on re-entry. Keep the explicit `at` deadline because
+// the driver's app can show that deadline as its countdown.
 
 export const OFFER_MS = 30_000;
-const freed = [{ machine: "delivery", event: "DRIVER_FREE" }] as const;
+const freed = [{ machine: "delivery", event: "DRIVER_FREE", onRefused: "ignore" }] as const;
 
 export const delivery = defineMachine(
   schema,
   {
     name: "delivery",
+    history: false,
     table: "deliveries",
     callers: { driver: "Only the driver holding this delivery can do that." },
     events: {
@@ -29,44 +29,48 @@ export const delivery = defineMachine(
       delivery: { DRIVER_FREE: {} },
     },
     guards: { driverFree: "No driver is free who hasn't already passed on it." },
+    labels: {
+      CREATE: "Create", OFFER: "Offer", DRIVER_FREE: "A driver comes free", ACCEPT: "Accept", DECLINE: "Decline", NO_ANSWER: "No answer",
+      PICK_UP: "Pick up", DELIVER: "Deliver", FAIL: "Cannot deliver", RETURN: "Back at the shop",
+    },
     states: {
-      start: { on: { CREATE: { to: "ready_for_pickup", effect: "ready", label: "Create" } } },
+      start: { on: { CREATE: { to: "ready_for_pickup", effect: "ready" } } },
       ready_for_pickup: {
         label: "Ready for pickup",
         on: {
-          OFFER: { to: "offered", guard: "driverFree", effect: "offerToNext", label: "Offer" },
-          DRIVER_FREE: { to: "offered", guard: "driverFree", effect: "offerToNext", label: "A driver comes free" },
+          OFFER: { to: "offered", guard: "driverFree", effect: "offerToNext" },
+          DRIVER_FREE: { to: "offered", guard: "driverFree", effect: "offerToNext" },
         },
       },
       offered: {
         label: "Offered to a driver",
         timers: { NO_ANSWER: { at: "expiresAt" } },
         on: {
-          ACCEPT: { to: "assigned", effect: "assign", label: "Accept" },
+          ACCEPT: { to: "assigned", effect: "assign" },
           DECLINE: [
-            { to: "offered", guard: "driverFree", effect: "offerToNext", label: "Decline" },
-            { to: "ready_for_pickup", effect: "passOn", label: "Decline" },
+            { to: "offered", guard: "driverFree", effect: "offerToNext" },
+            { to: "ready_for_pickup", effect: "passOn" },
           ],
           NO_ANSWER: [
-            { to: "offered", guard: "driverFree", effect: "offerToNext", label: "No answer" },
-            { to: "ready_for_pickup", effect: "passOn", label: "No answer" },
+            { to: "offered", guard: "driverFree", effect: "offerToNext" },
+            { to: "ready_for_pickup", effect: "passOn" },
           ],
         },
       },
       assigned: {
         label: "Assigned",
-        on: { PICK_UP: { to: "picked_up", effect: "pickUp", label: "Pick up" } },
+        on: { PICK_UP: { to: "picked_up", effect: "pickUp" } },
       },
       picked_up: {
         label: "Picked up",
         on: {
-          DELIVER: { to: "delivered", effect: "deliver", sends: freed, label: "Deliver" },
-          FAIL: { to: "failed_delivery", effect: "fail", label: "Can't deliver" },
+          DELIVER: { to: "delivered", effect: "deliver", sends: freed },
+          FAIL: { to: "failed_delivery", effect: "fail" },
         },
       },
       failed_delivery: {
         label: "Delivery failed",
-        on: { RETURN: { to: "returned", effect: "giveBack", sends: freed, label: "Back at the shop" } },
+        on: { RETURN: { to: "returned", effect: "giveBack", sends: freed } },
       },
       delivered: { label: "Delivered" },
       returned: { label: "Returned" },
@@ -74,12 +78,9 @@ export const delivery = defineMachine(
   },
   {
     callers: {
-      // CallerFn only types the fields supplied at birth, but send/inspect
-      // supply the full row. Narrow that extra _id, then read a typed row.
-      // A driver can't create this machine, so a start has no driver role.
-      driver: async (ctx, row) => {
-        if (!("_id" in row) || typeof row._id !== "string") return false;
-        const id = ctx.db.normalizeId("deliveries", row._id);
+      // Callers get the subject ID, but row is still typed as birth fields.
+      // Read the current state once to check who holds this delivery.
+      driver: async (ctx, { id }) => {
         const current = id && (await ctx.db.get("deliveries", id));
         return !!current && "driver" in current.state && (await ctx.auth.getUserIdentity())?.subject === current.state.driver;
       },
@@ -116,7 +117,7 @@ export const delivery = defineMachine(
       // The driver is already free and this delivery is saved. If there's
       // no eligible waiting order the declaration sends to nobody.
       "delivery.DRIVER_FREE": {
-        to: async ({ db, state }) =>
+        targets: async ({ db, state }) =>
           (await waiting(db)).find((item) => item.state.kind === "ready_for_pickup" && !item.state.passedOn.includes(state.driver))?._id ?? [],
       },
     },

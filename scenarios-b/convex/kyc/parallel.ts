@@ -17,12 +17,13 @@ import { isAdmin, LINK_MS, MAX_RESENDS, newToken } from "./kyc";
 // only here to compare.
 
 // Both machines' `user` role: the identity is the member's.
-const user = async (ctx: { auth: Auth }, row: { subject: string }) => (await ctx.auth.getUserIdentity())?.subject === row.subject;
+const user = async (ctx: { auth: Auth }, { row }: { row: { subject: string } }) => (await ctx.auth.getUserIdentity())?.subject === row.subject;
 
 export const onboarding = defineMachine(
   schema,
   {
     name: "onboarding",
+    history: false,
     table: "members",
     field: "onboardingState",
     callers: { user: "Only the user themselves can do that." },
@@ -39,8 +40,9 @@ export const onboarding = defineMachine(
       canResend: `The link was already sent ${MAX_RESENDS + 1} times.`,
       sameInquiry: "That result is for another inquiry.",
     },
+    labels: { SIGN_UP: "Sign up", LINK_EXPIRED: "Link expires" },
     states: {
-      start: { on: { SIGN_UP: { to: "email_unverified", effect: "sendFirstLink", label: "Sign up" } } },
+      start: { on: { SIGN_UP: { to: "email_unverified", effect: "sendFirstLink" } } },
       email_unverified: {
         label: "Email not verified",
         // Runs on while suspended: a suspension doesn't stop the link expiring.
@@ -48,7 +50,7 @@ export const onboarding = defineMachine(
         on: {
           VERIFY_EMAIL: { to: "email_verified", guard: ["active", "tokenMatches"], effect: "verifyEmail" },
           RESEND: { to: "email_unverified", guard: ["active", "canResend"], effect: "sendLink" },
-          LINK_EXPIRED: { to: "link_expired", effect: "expireLink", label: "Link expires" },
+          LINK_EXPIRED: { to: "link_expired", effect: "expireLink" },
         },
       },
       link_expired: {
@@ -97,15 +99,17 @@ export const access = defineMachine(
   schema,
   {
     name: "access",
+    history: false,
     table: "members",
     field: "accessState",
     callers: { user: "Only the user themselves can do that.", admin: "Only an admin can do that." },
     events: { user: { SIGN_UP: {} }, admin: { SUSPEND: { reason: v.string() }, LIFT: {} } },
+    labels: { SIGN_UP: "Sign up", SUSPEND: "Suspend", LIFT: "Lift" },
     states: {
       start: { on: { SIGN_UP: { to: "active" } } },
-      active: { label: "Active", on: { SUSPEND: { to: "suspended", effect: "suspend", label: "Suspend" } } },
+      active: { label: "Active", on: { SUSPEND: { to: "suspended", effect: "suspend" } } },
       // One way back, whatever onboarding is doing.
-      suspended: { label: "Suspended", on: { LIFT: { to: "active", label: "Lift" } } },
+      suspended: { label: "Suspended", on: { LIFT: { to: "active" } } },
     },
   },
   {

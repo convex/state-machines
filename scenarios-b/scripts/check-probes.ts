@@ -15,8 +15,10 @@ try {
     writeFileSync(temporary, original.slice(0, marker.index) + marker[0].replace("@ts-expect-error", "directive removed") + original.slice(marker.index! + marker[0].length));
     const result = spawnSync(process.execPath, [tsc, "--noEmit", "-p", "convex"], { cwd: root, encoding: "utf8" });
     const errors = (result.stdout ?? "").split("\n").filter((line) => line.includes("probe.audit.ts(") && line.includes("error TS"));
-    if (result.status === 0 || !errors.length) throw new Error(`Probe ${index + 1} did not trigger its expected error: ${result.stderr ?? ""}`);
-    console.log(`Probe ${index + 1}: ${errors[0].match(/error TS\d+/)?.[0]}`);
+    const expectedLine = original.slice(0, marker.index).split("\n").length + 1;
+    const intended = errors.find((line) => line.includes(`probe.audit.ts(${expectedLine},`));
+    if (result.status === 0 || !intended) throw new Error(`Probe ${index + 1} did not trigger its expected error: ${result.stderr ?? ""}`);
+    console.log(`Probe ${index + 1}, line ${expectedLine}: ${intended.slice(intended.indexOf("error TS"))}`);
   }
   console.log(`All ${markers.length} expected-error probes independently triggered compiler errors.`);
 } finally {

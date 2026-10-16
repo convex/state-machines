@@ -1,5 +1,4 @@
 import { ConvexError, v } from "convex/values";
-import type { SendResult } from "../../../convex/lib/machine";
 import type { Id } from "../_generated/dataModel";
 import { query } from "../_generated/server";
 import { mutation, type MutationCtx } from "../functions";
@@ -12,11 +11,12 @@ import { revision } from "./revision";
 // start transition can't create a row. Then the draft gets its body, which
 // is app data. Three calls where v3 had two plain creates.
 export const createPost = mutation({
-  args: { title: v.string(), slug: v.string(), body: v.string() },
-  handler: async (ctx, { title, slug, body }) => {
-    const created = await post.create(ctx, { title, slug }, { type: "CREATE" });
+  args: { title: v.string(), slug: v.string(), body: v.string(), event: v.optional(post.startEvents.anyone) },
+  handler: async (ctx, { title, slug, body, event }) => {
+    const created = await post.create(ctx, { title, slug }, event ?? { type: "CREATE" });
     if (created.status !== "done") throw new Error(`The post wasn't created: ${JSON.stringify(created)}`);
-    const revisionId = started(await post.send(ctx, created.id, { type: "EDIT" }))!;
+    await post.send(ctx, created.id, { type: "EDIT" });
+    const revisionId = await started(ctx, created.id);
     await writeDraft(ctx, revisionId, title, body);
     return { postId: created.id, revisionId };
   },
@@ -40,7 +40,7 @@ export const sendToPost = mutation({
   args: { postId: v.id("posts"), event: post.events.anyone },
   handler: async (ctx, { postId, event }) => {
     const result = await post.send(ctx, postId, event);
-    return { ...result, revisionId: started(result) };
+    return { ...result, revisionId: result.status === "done" && event.type === "EDIT" ? await started(ctx, postId) : undefined };
   },
 });
 
@@ -54,6 +54,8 @@ export const revisionSteps = query({
   handler: async (ctx, { revisionId }) => await revision.inspect(ctx, revisionId),
 });
 
-function started(result: SendResult) {
-  return result.status === "done" ? (result.created.find((item) => item.machine === "revision")?.id as Id<"revisions"> | undefined) : undefined;
+// EDIT creates one revision. Read it from the existing post/number index,
+// since v5's result no longer carries the children it created.
+async function started(ctx: MutationCtx, postId: Id<"posts">) {
+  return (await ctx.db.query("revisions").withIndex("by_post", (q) => q.eq("postId", postId)).order("desc").first())!._id;
 }

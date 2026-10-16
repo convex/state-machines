@@ -1,4 +1,4 @@
-import { defineMachine, type EffectFn } from "../../convex/lib/machine";
+import { defineMachine, type EffectFn, type InternalCtx } from "../../convex/lib/machine";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { booking } from "./booking/booking";
 import { delivery } from "./dispatch/delivery";
@@ -17,6 +17,7 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ?
 const assert = <T extends true>() => undefined as unknown as T;
 type Effect<M extends { "~types": { rules: unknown } }, N extends string> = EffectFn<DataModel, M["~types"]["rules"], N>;
 declare const ctx: MutationCtx;
+declare const internalCtx: MutationCtx & InternalCtx;
 declare const bookingId: Id<"bookings">;
 declare const matchId: Id<"matches">;
 declare const playerId: Id<"players">;
@@ -26,7 +27,7 @@ declare const deliveryId: Id<"deliveries">;
 
 assert<Equal<Extract<Doc<"bookings">["state"], { joinedAt: number }>["kind"], "waitlisted">>();
 assert<Equal<Extract<Doc<"bookings">["state"], { timer: unknown }>, never>>();
-assert<Equal<(typeof booking)["events"]["customer"]["type"]["type"], "REQUEST" | "CANCEL">>();
+assert<Equal<(typeof booking)["events"]["customer"]["type"]["type"], "CANCEL">>();
 assert<Equal<Extract<Doc<"matches">["state"], { host: unknown }>["kind"], "waiting" | "countdown">>();
 assert<Equal<Extract<(typeof kyc)["events"]["user"]["type"], { type: "IDENTITY_APPROVED" }>, never>>();
 
@@ -41,14 +42,14 @@ export async function bookingShortcuts(slotId: Id<"slots">) {
   await booking.create(ctx, { slotId, customer: "Mia" });
   // @ts-expect-error PAY is the provider's, not a role's
   await booking.send(ctx, bookingId, { type: "PAY", paymentId: "fake" });
-  await booking.sendServer(ctx, bookingId, { type: "PAY", paymentId: "pay_1" });
+  await booking.send(internalCtx, bookingId, { type: "PAY", paymentId: "pay_1" });
   // @ts-expect-error a server can't impersonate a booking's link
-  await booking.sendServer(ctx, bookingId, { type: "OFFER" });
+  await booking.send(ctx, bookingId, { type: "OFFER" });
   // @ts-expect-error nor a timer
-  await booking.sendServer(ctx, bookingId, { type: "HOLD_LAPSED" });
+  await booking.send(ctx, bookingId, { type: "HOLD_LAPSED" });
   // @ts-expect-error request receipts were removed
   await booking.send(ctx, bookingId, { type: "CANCEL" }, { requestId: "retry" });
-  // @ts-expect-error use remove(), which cancels timers and records deletion
+  // @ts-expect-error use internal purge(), which cancels timers and records deletion
   await ctx.db.delete("bookings", bookingId);
   // @ts-expect-error the library alone writes its bookkeeping
   await ctx.db.patch("machineTimers", "" as Id<"machineTimers">, { dueAt: 0 });
@@ -94,9 +95,9 @@ export async function lobbyShortcuts() {
   // @ts-expect-error a player's state belongs to its machine
   await ctx.db.patch("players", playerId, { state: { kind: "ready" } });
   // @ts-expect-error WON comes only from the match's link
-  await player.sendServer(ctx, playerId, { type: "WON" });
+  await player.send(ctx, playerId, { type: "WON" });
   // @ts-expect-error no endpoint can bypass JOIN's capacity guard by creating a player
-  await player.createServer(ctx, { matchId, name: "Gatecrasher" }, { type: "SEAT" });
+  await player.create(ctx, { matchId, name: "Gatecrasher" }, { type: "SEAT" });
 }
 // v3 accepted both; v4 requires a whole state even for stay/move effects.
 // @ts-expect-error staying put returns the state, not nothing
@@ -112,7 +113,7 @@ export async function publishingShortcuts() {
   // App data can still be edited after publication: the endpoint enforces this.
   await ctx.db.patch("revisions", revisionId, { body: "Edited after publishing." });
   // @ts-expect-error no caller can send a timer's event
-  await revision.sendServer(ctx, revisionId, { type: "PUBLISH_DUE" });
+  await revision.send(ctx, revisionId, { type: "PUBLISH_DUE" });
 }
 export const goLive: Effect<typeof post, "goLive"> = async (_ctx, { state, event }) => {
   // @ts-expect-error published has live, not lastLive
@@ -125,17 +126,17 @@ export async function kycShortcuts(resume: Extract<Doc<"users">["state"], { kind
   await ctx.db.patch("users", userId, { state: resume });
   // @ts-expect-error a user can't approve themselves through send
   await kyc.send(ctx, userId, { type: "IDENTITY_APPROVED", inquiryId: "inq_1" });
-  // This compiles on any mutation ctx. Internal endpoint visibility plus the
-  // sendServer lint rule, not a capability type, protects the boundary now.
-  await kyc.sendServer(ctx, userId, { type: "IDENTITY_APPROVED", inquiryId: "inq_1" });
+  const { send } = kyc;
+  // @ts-expect-error destructuring send cannot bypass the internal capability
+  await send(ctx, userId, { type: "IDENTITY_APPROVED", inquiryId: "inq_1" });
 }
 // Still compiles: a shared effect's return is the union of its targets. v4
 // catches the wrong branch's kind at runtime instead of relabelling it.
 export const resumeAnything: Effect<typeof kyc, "resume"> = async () => ({ kind: "rejected", inquiryId: "inq", reason: "x", appealed: false });
-// New gap: declared links' to/payload aren't typed by the receiver. Both
-// compile, and INVALID_EVENT or LINK_REFUSED catches the mistake at runtime.
+// Remaining gap: targets/payload aren't typed by the receiver. Both compile;
+// LINK_TARGET and INVALID_EVENT catch the mistakes at runtime.
 export const wrongTarget: (typeof player)["implementation"]["links"]["match.PLAYER_LEFT"] = {
-  to: () => playerId,
+  targets: () => playerId,
   payload: () => ({ player: matchId }),
 };
 
@@ -145,7 +146,52 @@ export async function dispatchShortcuts() {
   // @ts-expect-error position has its own table
   await ctx.db.patch("deliveries", deliveryId, { location: { lat: 0, lng: 0, at: 0 } });
   // @ts-expect-error DRIVER_FREE comes only from a delivery's link
-  await delivery.sendServer(ctx, deliveryId, { type: "DRIVER_FREE" });
+  await delivery.send(ctx, deliveryId, { type: "DRIVER_FREE" });
   // @ts-expect-error offering isn't a driver's event
   await delivery.send(ctx, deliveryId, { type: "OFFER" });
 }
+
+export async function v5Boundaries() {
+  // @ts-expect-error REQUEST is a birth event, not a row event
+  await booking.send(ctx, bookingId, { type: "REQUEST" });
+  // @ts-expect-error purge requires the internal brand
+  await booking.purge(ctx, bookingId);
+  await booking.purge(internalCtx, bookingId);
+}
+// @ts-expect-error another state's fields cannot leak through a spread
+export const leakedDeadline: Effect<typeof revision, "publish"> = async () => ({ ...{ publishAt: 0 }, kind: "published", publishedAt: 0 });
+
+defineMachine(schema, {
+  ...bookingBase,
+  states: {
+    start: { on: { REQUEST: { to: "held" } } },
+    ...bookingEnds,
+    held: { on: {
+      // @ts-expect-error every link must choose a refusal policy
+      REQUEST: { sends: [{ machine: "booking", event: "OFFER" }] },
+    } },
+  },
+}, { callers: { customer: () => true }, guards: { placeFree: () => true }, links: { "booking.OFFER": { targets: () => [] } } });
+
+defineMachine(schema, {
+  ...bookingBase,
+  states: {
+    start: { on: { REQUEST: { to: "held" } } },
+    ...bookingEnds,
+    held: { timers: { EXPIRE: { after: 1 } }, on: {
+      // @ts-expect-error a timer cannot roll back on receiver refusal
+      EXPIRE: { sends: [{ machine: "booking", event: "OFFER", onRefused: "rollback" }] },
+    } },
+  },
+}, { callers: { customer: () => true }, guards: { placeFree: () => true }, links: { "booking.OFFER": { targets: () => [] } } });
+
+defineMachine(schema, {
+  ...bookingBase,
+  states: {
+    start: { on: {
+      // @ts-expect-error a start cannot create children even with a declared birth event
+      REQUEST: { to: "held", creates: { machine: "player", event: "SEAT" } },
+    } },
+    ...bookingEnds,
+  },
+}, { callers: { customer: () => true }, guards: { placeFree: () => true } });

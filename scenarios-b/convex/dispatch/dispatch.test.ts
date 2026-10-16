@@ -84,7 +84,6 @@ describe("dispatch", () => {
     // The step that frees Dee tells the oldest delivery waiting.
     expect(await d.as(dee, pizza, { type: "DELIVER" })).toMatchObject({
       to: "delivered",
-      sent: [{ machine: "delivery", id: curry, event: "DRIVER_FREE", status: "done", to: "offered" }],
     });
     expect(await d.state(curry)).toMatchObject({ kind: "offered", driver: dee });
 

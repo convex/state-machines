@@ -30,19 +30,19 @@ stateDiagram-v2
   cancelled : refunded, cancelledAt
   state "Expired" as expired
   expired : lapsed
-  [*] --> held : REQUEST (customer) [placeFree, nobodyWaiting]
-  [*] --> waitlisted : REQUEST (customer) / joinWaitlist
+  [*] --> held : REQUEST (customer) [1. placeFree, nobodyWaiting]
+  [*] --> waitlisted : REQUEST (customer) [else] / joinWaitlist
   held --> confirmed : PAY (server) / confirm
-  held --> expired : HOLD_LAPSED after 10 minutes / lapse, sends OFFER to booking (a refusal is ignored)
-  held --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (a refusal is ignored)
+  held --> expired : HOLD_LAPSED after 10 minutes / lapse, sends OFFER to booking (ignore)
+  held --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (ignore)
   waitlisted --> offered : OFFER from booking [placeFree, firstInLine] / offerPlace
   waitlisted --> cancelled : CANCEL (customer) / cancel
   offered --> confirmed : PAY (server) / confirm
-  offered --> expired : OFFER_LAPSED after 15 minutes / lapse, sends OFFER to booking (a refusal is ignored)
-  offered --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (a refusal is ignored)
+  offered --> expired : OFFER_LAPSED after 15 minutes / lapse, sends OFFER to booking (ignore)
+  offered --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (ignore)
   confirmed --> checked_in : CHECK_IN (desk) / checkIn
   confirmed --> no_show : NO_SHOW (desk) [slotStarted] / markNoShow
-  confirmed --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (a refusal is ignored)
+  confirmed --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (ignore)
   checked_in --> completed : COMPLETE (desk) / complete
   completed --> [*]
   no_show --> [*]
@@ -55,43 +55,13 @@ stateDiagram-v2
 The machines, and the declared links between them (dotted).
 
 ```mermaid
-flowchart TB
-  subgraph match["match machine, on matches.state"]
-    direction LR
-    match_empty["Empty"]
-    match_waiting["Waiting for players"]
-    match_countdown["Counting down"]
-    match_in_progress["In progress"]
-    match_finished(["Finished"])
-    match_abandoned(["Abandoned"])
-    match_start(( )) --> match_empty
-    match_empty --> match_waiting
-    match_waiting --> match_countdown
-    match_waiting --> match_abandoned
-    match_countdown --> match_in_progress
-    match_countdown --> match_abandoned
-    match_countdown --> match_waiting
-    match_in_progress --> match_finished
-  end
-  subgraph player["player machine, on players.state"]
-    direction LR
-    player_joined["Joined"]
-    player_ready["Ready"]
-    player_playing["Playing"]
-    player_won(["Won"])
-    player_left(["Left"])
-    player_start(( )) --> player_joined
-    player_joined --> player_ready
-    player_joined --> player_left
-    player_ready --> player_playing
-    player_ready --> player_left
-    player_playing --> player_won
-    player_playing --> player_left
-  end
-  match_waiting -.->|creates a player| player_joined
-  match_in_progress -.->|sends MATCH_STARTED| player
-  match_finished -.->|sends WON| player
-  player_left -.->|sends PLAYER_LEFT| match
+flowchart LR
+  match["match<br/>matches.state"]
+  player["player<br/>players.state"]
+  match -->|"creates by SEAT"| player
+  match -.->|"MATCH_STARTED (ignore)"| player
+  match -.->|"WON (rollback)"| player
+  player -.->|"PLAYER_LEFT (ignore)"| match
 ```
 
 ### `match`, on `matches.state`
@@ -113,16 +83,16 @@ stateDiagram-v2
   state "Abandoned" as abandoned
   abandoned : abandonedAt
   [*] --> empty : CREATE (anyone)
-  empty --> waiting : JOIN (anyone) / seatHost, creates a player
-  waiting --> waiting : JOIN (anyone) [hasRoom] / seatPlayer, creates a player
-  waiting --> countdown : START (anyone) [isHost, enoughPlayers, everyoneReady] / startCountdown
-  waiting --> abandoned : PLAYER_LEFT from player [nobodyLeft] / abandon
-  waiting --> waiting : PLAYER_LEFT from player / passHost
-  countdown --> in_progress : GO after 10 seconds / startMatch, sends MATCH_STARTED to player
-  countdown --> abandoned : PLAYER_LEFT from player [nobodyLeft] / abandon
-  countdown --> waiting : PLAYER_LEFT from player / passHost
-  in_progress --> finished : PLAYER_LEFT from player [oneLeft] / finish, sends WON to player
-  in_progress --> in_progress : PLAYER_LEFT from player
+  empty --> waiting : JOIN (anyone) / seatHost, creates a player by SEAT
+  waiting --> waiting : JOIN (anyone) [hasRoom] / seatPlayer, creates a player by SEAT
+  waiting --> countdown : START (host) [enoughPlayers, everyoneReady] / startCountdown
+  waiting --> abandoned : PLAYER_LEFT from player [1. nobodyLeft] / abandon
+  waiting --> waiting : PLAYER_LEFT from player [else] / passHost
+  countdown --> in_progress : GO after 10 seconds / startMatch, sends MATCH_STARTED to player (ignore)
+  countdown --> abandoned : PLAYER_LEFT from player [1. nobodyLeft] / abandon
+  countdown --> waiting : PLAYER_LEFT from player [else] / passHost
+  in_progress --> finished : PLAYER_LEFT from player [1. oneLeft] / finish, sends WON to player (rollback)
+  in_progress --> in_progress : PLAYER_LEFT from player [else]
   finished --> [*]
   abandoned --> [*]
 ```
@@ -143,11 +113,11 @@ stateDiagram-v2
   left : leftAt
   [*] --> joined : SEAT from match
   joined --> ready : READY (anyone)
-  joined --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (a refusal is ignored)
+  joined --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (ignore)
   ready --> playing : MATCH_STARTED from match
-  ready --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (a refusal is ignored)
+  ready --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (ignore)
   playing --> won : WON from match / win
-  playing --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (a refusal is ignored)
+  playing --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (ignore)
   won --> [*]
   left --> [*]
 ```
@@ -157,47 +127,14 @@ stateDiagram-v2
 The machines, and the declared links between them (dotted).
 
 ```mermaid
-flowchart TB
-  subgraph post["post machine, on posts.state"]
-    direction LR
-    post_draft["Never published"]
-    post_published["Published"]
-    post_unpublished["Unpublished"]
-    post_archived(["Archived"])
-    post_start(( )) --> post_draft
-    post_draft --> post_published
-    post_draft --> post_archived
-    post_published --> post_published
-    post_published --> post_unpublished
-    post_published --> post_archived
-    post_unpublished --> post_published
-    post_unpublished --> post_archived
-  end
-  subgraph revision["revision machine, on revisions.state"]
-    direction LR
-    revision_draft["Draft"]
-    revision_in_review["In review"]
-    revision_scheduled["Scheduled"]
-    revision_published["Published"]
-    revision_superseded(["Superseded"])
-    revision_discarded(["Discarded"])
-    revision_start(( )) --> revision_draft
-    revision_draft --> revision_in_review
-    revision_draft --> revision_discarded
-    revision_in_review --> revision_draft
-    revision_in_review --> revision_published
-    revision_in_review --> revision_scheduled
-    revision_in_review --> revision_discarded
-    revision_scheduled --> revision_in_review
-    revision_scheduled --> revision_published
-    revision_scheduled --> revision_discarded
-    revision_published --> revision_superseded
-  end
-  post_draft -.->|creates a revision| revision_draft
-  post_archived -.->|sends POST_ARCHIVED| revision
-  post_published -.->|sends SUPERSEDED| revision
-  post_published -.->|creates a revision| revision_draft
-  revision_published -.->|sends REVISION_PUBLISHED| post
+flowchart LR
+  post["post<br/>posts.state"]
+  revision["revision<br/>revisions.state"]
+  post -->|"creates by OPEN"| revision
+  post -.->|"POST_ARCHIVED (ignore)"| revision
+  post -.->|"SUPERSEDED (ignore)"| revision
+  revision -.->|"REVISION_PUBLISHED (rollback)"| post
+  revision -.->|"REVISION_PUBLISHED (ignore)"| post
 ```
 
 ### `post`, on `posts.state`
@@ -216,15 +153,15 @@ stateDiagram-v2
   archived : archivedAt
   [*] --> draft : CREATE (anyone)
   draft --> published : REVISION_PUBLISHED from revision / goLive
-  draft --> draft : EDIT (anyone) [noOpenRevision] / startOver, creates a revision
-  draft --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision
-  published --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision
-  published --> published : EDIT (anyone) [noOpenRevision] / openRevision, creates a revision
+  draft --> draft : EDIT (anyone) [noOpenRevision] / startOver, creates a revision by OPEN
+  draft --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision (ignore)
+  published --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision (ignore)
+  published --> published : EDIT (anyone) [noOpenRevision] / openRevision, creates a revision by OPEN
   published --> unpublished : UNPUBLISH (anyone) / unpublish
-  published --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision
-  unpublished --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision
+  published --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision (ignore)
+  unpublished --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision (ignore)
   unpublished --> published : REPUBLISH (anyone) / republish
-  unpublished --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision
+  unpublished --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision (ignore)
   archived --> [*]
 ```
 
@@ -251,14 +188,14 @@ stateDiagram-v2
   draft --> discarded : DISCARD (anyone) / discard
   draft --> discarded : POST_ARCHIVED from post / discard
   in_review --> draft : REQUEST_CHANGES (anyone)
-  in_review --> published : PUBLISH (anyone) / publish, sends REVISION_PUBLISHED to post
+  in_review --> published : PUBLISH (anyone) / publish, sends REVISION_PUBLISHED to post (rollback)
   in_review --> scheduled : SCHEDULE (anyone) [inFuture] / schedule
   in_review --> discarded : POST_ARCHIVED from post / discard
   scheduled --> scheduled : SCHEDULE (anyone) [inFuture] / schedule
   scheduled --> in_review : UNSCHEDULE (anyone) / submit
-  scheduled --> published : PUBLISH (anyone) / publish, sends REVISION_PUBLISHED to post
-  scheduled --> published : PUBLISH_DUE at publishAt [postOpen] / publish, sends REVISION_PUBLISHED to post
-  scheduled --> discarded : PUBLISH_DUE at publishAt / discard
+  scheduled --> published : PUBLISH (anyone) / publish, sends REVISION_PUBLISHED to post (rollback)
+  scheduled --> published : PUBLISH_DUE at publishAt [1. postOpen] / publish, sends REVISION_PUBLISHED to post (ignore)
+  scheduled --> discarded : PUBLISH_DUE at publishAt [else] / discard
   scheduled --> discarded : POST_ARCHIVED from post / discard
   published --> superseded : SUPERSEDED from post / supersede
   superseded --> [*]
@@ -308,13 +245,13 @@ stateDiagram-v2
   appeal --> verified : UPHOLD_APPEAL (admin) / upholdAppeal
   appeal --> rejected : DENY_APPEAL (admin) / denyAppeal
   appeal --> suspended : SUSPEND (admin) / suspend
-  suspended --> email_unverified : LIFT (admin) [was_email_unverified] / resume
-  suspended --> link_expired : LIFT (admin) [was_link_expired] / resume
-  suspended --> email_verified : LIFT (admin) [was_email_verified] / resume
-  suspended --> identity_pending : LIFT (admin) [was_identity_pending] / resume
-  suspended --> verified : LIFT (admin) [was_verified] / resume
-  suspended --> rejected : LIFT (admin) [was_rejected] / resume
-  suspended --> appeal : LIFT (admin) [was_appeal] / resume
+  suspended --> email_unverified : LIFT (admin) [1. was_email_unverified] / resume
+  suspended --> link_expired : LIFT (admin) [2. was_link_expired] / resume
+  suspended --> email_verified : LIFT (admin) [3. was_email_verified] / resume
+  suspended --> identity_pending : LIFT (admin) [4. was_identity_pending] / resume
+  suspended --> verified : LIFT (admin) [5. was_verified] / resume
+  suspended --> rejected : LIFT (admin) [6. was_rejected] / resume
+  suspended --> appeal : LIFT (admin) [7. was_appeal] / resume
   suspended --> suspended : IDENTITY_APPROVED (server) [resumesPending] / resultMeanwhile
   suspended --> suspended : IDENTITY_DECLINED (server) [resumesPending] / resultMeanwhile
 ```
@@ -394,14 +331,14 @@ stateDiagram-v2
   ready_for_pickup --> offered : OFFER (server) [driverFree] / offerToNext
   ready_for_pickup --> offered : DRIVER_FREE from delivery [driverFree] / offerToNext
   offered --> assigned : ACCEPT (driver) / assign
-  offered --> offered : DECLINE (driver) [driverFree] / offerToNext
-  offered --> ready_for_pickup : DECLINE (driver) / passOn
-  offered --> offered : NO_ANSWER at expiresAt [driverFree] / offerToNext
-  offered --> ready_for_pickup : NO_ANSWER at expiresAt / passOn
+  offered --> offered : DECLINE (driver) [1. driverFree] / offerToNext
+  offered --> ready_for_pickup : DECLINE (driver) [else] / passOn
+  offered --> offered : NO_ANSWER at expiresAt [1. driverFree] / offerToNext
+  offered --> ready_for_pickup : NO_ANSWER at expiresAt [else] / passOn
   assigned --> picked_up : PICK_UP (driver) / pickUp
-  picked_up --> delivered : DELIVER (driver) / deliver, sends DRIVER_FREE to delivery
+  picked_up --> delivered : DELIVER (driver) / deliver, sends DRIVER_FREE to delivery (ignore)
   picked_up --> failed_delivery : FAIL (driver) / fail
-  failed_delivery --> returned : RETURN (driver) / giveBack, sends DRIVER_FREE to delivery
+  failed_delivery --> returned : RETURN (driver) / giveBack, sends DRIVER_FREE to delivery (ignore)
   delivered --> [*]
   returned --> [*]
 ```

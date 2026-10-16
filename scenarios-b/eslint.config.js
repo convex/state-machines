@@ -2,8 +2,7 @@ import tseslint from "typescript-eslint";
 import machines from "../eslint-rules/index.js";
 
 // Standalone lint: the root deliberately excludes both scenario folders.
-// Endpoint visibility and sendServer need these checks since v4 doesn't
-// distinguish public/internal ctx in its types.
+// The v5 brand protects server events; these rules protect schema and writes.
 export default [
   { ignores: ["**/_generated/**", "**/node_modules/**", "**/.convex/**"] },
   {
@@ -13,7 +12,6 @@ export default [
     rules: {
       "machines/no-optional-on-machine-tables": "error",
       "machines/no-direct-state-writes": "error",
-      "machines/server-sends-in-internal": "error",
       "machines/require-disable-reason": "error",
     },
   },
@@ -31,6 +29,6 @@ export default [
   // and compile-time probes; the fixture is the runtime escape-hatch probe.
   {
     files: ["convex/**/*.test.ts", "convex/scenarios.check.ts", "convex/*.fixture.ts"],
-    rules: { "machines/no-direct-state-writes": "off", "machines/server-sends-in-internal": "off" },
+    rules: { "machines/no-direct-state-writes": "off" },
   },
 ];

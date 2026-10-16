@@ -8,10 +8,10 @@ import type { Resumable } from "./states";
 // resendable), then their identity with an outside provider, whose webhook
 // says verified or rejected; a rejection can be appealed once.
 //
-// The provider's results are server events: only `sendServer` sends them,
-// and the lint rule keeps that inside internalMutations, so a user can't
-// approve themselves. The user's events need the `user` role and an admin's
-// the `admin` role, checked before any guard: v3's `isAdmin` guard sat on 12
+// The provider's results are server events: send needs the branded ctx of
+// an internalMutation, so a public mutation cannot approve its own user.
+// User events need the `user` role and admin events need the `admin` role,
+// checked before any guard: v3's `isAdmin` guard sat on 12
 // transitions, and anyone could send a user's events.
 //
 // An admin can suspend from any state, and lifting returns to the state it
@@ -19,8 +19,8 @@ import type { Resumable } from "./states";
 // and a transition has one fixed target, so this is still a pattern:
 //
 //   - `suspended` keeps the state it interrupted, as `resume` (states.ts).
-//     SUSPEND is written on each of the seven states (v4 has no groups), and
-//     its effect copies the state.
+//     Each of the seven states spreads the SUSPEND fragment, with `as const`.
+//     Its effect copies the state.
 //   - LIFT is one guarded branch per state it can go back to, each with a
 //     `was_*` guard to pick it: a guard isn't told which branch it guards.
 //     One effect serves all seven, and the library checks it returned the
@@ -36,13 +36,14 @@ export const MAX_RESENDS = 3;
 
 type ResumableKind = Resumable["kind"];
 // Back to where it was.
-const lift = <K extends ResumableKind>(kind: K) => ({ to: kind, guard: `was_${kind}`, effect: "resume", label: "Lift" }) as const;
-const suspend = { SUSPEND: { to: "suspended", effect: "suspend", label: "Suspend" } } as const;
+const lift = <K extends ResumableKind>(kind: K) => ({ to: kind, guard: `was_${kind}`, effect: "resume" }) as const;
+const suspend = { SUSPEND: { to: "suspended", effect: "suspend" } } as const;
 
 export const kyc = defineMachine(
   schema,
   {
     name: "kyc",
+    history: false,
     table: "users",
     callers: {
       user: "Only the user themselves can do that.",
@@ -72,45 +73,50 @@ export const kyc = defineMachine(
       was_appeal: "It wasn't under appeal.",
       resumesPending: "It wasn't waiting for that identity check.",
     },
+    labels: {
+      SIGN_UP: "Sign up", VERIFY_EMAIL: "Click the link", RESEND: "Resend", START_IDENTITY: "Check identity", APPEAL: "Appeal", SUSPEND: "Suspend",
+      LIFT: "Lift", UPHOLD_APPEAL: "Uphold", DENY_APPEAL: "Deny", IDENTITY_APPROVED: "Approved", IDENTITY_DECLINED: "Declined",
+      LINK_EXPIRED: "Link expires",
+    },
     states: {
-      start: { on: { SIGN_UP: { to: "email_unverified", effect: "sendFirstLink", label: "Sign up" } } },
+      start: { on: { SIGN_UP: { to: "email_unverified", effect: "sendFirstLink" } } },
       email_unverified: {
         label: "Email not verified",
         timers: { LINK_EXPIRED: { at: "expiresAt" } },
         on: {
-          VERIFY_EMAIL: { to: "email_verified", guard: "tokenMatches", effect: "verifyEmail", label: "Click the link" },
-          // A fresh deadline moves the timer: v4 does not re-enter the same kind.
-          RESEND: { to: "email_unverified", guard: "canResend", effect: "sendLink", label: "Resend" },
-          LINK_EXPIRED: { to: "link_expired", effect: "expireLink", label: "Link expires" },
+          VERIFY_EMAIL: { to: "email_verified", guard: "tokenMatches", effect: "verifyEmail" },
+          // Keep the fresh deadline as data for the email-link countdown.
+          RESEND: { to: "email_unverified", guard: "canResend", effect: "sendLink" },
+          LINK_EXPIRED: { to: "link_expired", effect: "expireLink" },
           ...suspend,
         },
       },
       link_expired: {
         label: "Link expired",
-        on: { RESEND: { to: "email_unverified", guard: "canResend", effect: "sendLink", label: "Resend" }, ...suspend },
+        on: { RESEND: { to: "email_unverified", guard: "canResend", effect: "sendLink" }, ...suspend },
       },
       email_verified: {
         label: "Email verified",
-        on: { START_IDENTITY: { to: "identity_pending", effect: "startIdentity", label: "Check identity" }, ...suspend },
+        on: { START_IDENTITY: { to: "identity_pending", effect: "startIdentity" }, ...suspend },
       },
       identity_pending: {
         label: "Identity check pending",
         on: {
-          IDENTITY_APPROVED: { to: "verified", guard: "sameInquiry", effect: "approve", label: "Approved" },
-          IDENTITY_DECLINED: { to: "rejected", guard: "sameInquiry", effect: "decline", label: "Declined" },
+          IDENTITY_APPROVED: { to: "verified", guard: "sameInquiry", effect: "approve" },
+          IDENTITY_DECLINED: { to: "rejected", guard: "sameInquiry", effect: "decline" },
           ...suspend,
         },
       },
       verified: { label: "Verified", on: { ...suspend } },
       rejected: {
         label: "Rejected",
-        on: { APPEAL: { to: "appeal", guard: "canAppeal", effect: "appeal", label: "Appeal" }, ...suspend },
+        on: { APPEAL: { to: "appeal", guard: "canAppeal", effect: "appeal" }, ...suspend },
       },
       appeal: {
         label: "Appeal",
         on: {
-          UPHOLD_APPEAL: { to: "verified", effect: "upholdAppeal", label: "Uphold" },
-          DENY_APPEAL: { to: "rejected", effect: "denyAppeal", label: "Deny" },
+          UPHOLD_APPEAL: { to: "verified", effect: "upholdAppeal" },
+          DENY_APPEAL: { to: "rejected", effect: "denyAppeal" },
           ...suspend,
         },
       },
@@ -127,15 +133,15 @@ export const kyc = defineMachine(
             lift("appeal"),
           ],
           // Stays suspended; the state it goes back to moves on.
-          IDENTITY_APPROVED: { guard: "resumesPending", effect: "resultMeanwhile", label: "Approved meanwhile" },
-          IDENTITY_DECLINED: { guard: "resumesPending", effect: "resultMeanwhile", label: "Declined meanwhile" },
+          IDENTITY_APPROVED: { guard: "resumesPending", effect: "resultMeanwhile" },
+          IDENTITY_DECLINED: { guard: "resumesPending", effect: "resultMeanwhile" },
         },
       },
     },
   },
   {
     callers: {
-      user: async (ctx, row) => (await ctx.auth.getUserIdentity())?.subject === row.subject,
+      user: async (ctx, { row }) => (await ctx.auth.getUserIdentity())?.subject === row.subject,
       admin: (ctx) => isAdmin(ctx),
     },
     guards: {

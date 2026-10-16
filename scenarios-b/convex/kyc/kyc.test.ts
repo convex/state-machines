@@ -68,12 +68,20 @@ describe("email", () => {
     expect(await k.state()).toEqual({ kind: "email_verified", verifiedAt: Date.now() });
   });
 
+  test("inspect validates payloads and answers guards that do not need input", async () => {
+    const k = await setup();
+    const steps = (await k.asUser.query(api.kyc.functions.nextSteps, { userId: k.userId }))!.events;
+    expect(steps.find((step) => step.event === "VERIFY_EMAIL")).toMatchObject({ allowed: "needs_input" });
+    expect(steps.find((step) => step.event === "RESEND")).toMatchObject({ allowed: true });
+    expect(await codeOf(k.asUser.run((ctx) => kyc.inspect(ctx, k.userId, [{ type: "VERIFY_EMAIL", token: 17 } as never])))).toBe("INVALID_EVENT");
+  });
+
   test("a link works for 15 minutes, and a resend starts a new 15 with a new link", async () => {
     const k = await setup();
     const old = await k.token();
     await advance(k.t, 10 * 60_000);
     await k.sendAll({ type: "RESEND" });
-    // The explicit deadline moves on resend, even though v4 does not re-enter the same kind.
+    // The explicit deadline moves on resend, and remains useful countdown data in v5.
     expect(await k.state()).toMatchObject({ resends: 1 });
     expect(await k.timers()).toEqual([{ event: "LINK_EXPIRED", dueAt: Date.now() + LINK_MS }]);
     expect((await k.send({ type: "VERIFY_EMAIL", token: old })).status).toBe("rejected");
@@ -125,13 +133,22 @@ describe("identity", () => {
     // The endpoint's validator is the user's and the admin's events, which don't include it...
     expect(await codeOf(k.send({ type: "IDENTITY_APPROVED", inquiryId } as never))).toMatch(/Validator error/);
     // ...`send` refuses a server event from anyone (and won't compile: scenarios.check.ts)...
-    expect(await codeOf(k.asUser.run((ctx) => kyc.send(ctx, k.userId, { type: "IDENTITY_APPROVED", inquiryId } as never)))).toBe("INVALID_EVENT");
+    expect(await codeOf(k.asUser.run((ctx) => kyc.send(ctx, k.userId, { type: "IDENTITY_APPROVED", inquiryId } as never)))).toBe("INTERNAL_ONLY");
     // ...and inspect lists only the caller's role's events, so no page offers it.
     const steps = (await k.asUser.query(api.kyc.functions.nextSteps, { userId: k.userId }))!;
-    expect(steps.events.map((step) => step.event)).toEqual(["SIGN_UP", "VERIFY_EMAIL", "RESEND", "START_IDENTITY", "APPEAL"]);
+    expect(steps.events.map((step) => step.event)).toEqual(["VERIFY_EMAIL", "RESEND", "START_IDENTITY", "APPEAL"]);
     expect((await k.state()).kind).toBe("identity_pending");
-    // What's left is `sendServer` in a public mutation: it compiles and runs.
-    // Only the lint rule refuses it (lint.test.ts).
+    const approve = makeFunctionReference<"mutation", { id: typeof k.userId; inquiryId: string }>("writes.fixture:approveUser");
+    expect(await codeOf(k.asUser.mutation(approve, { id: k.userId, inquiryId }))).toBe("INTERNAL_ONLY");
+    expect((await k.state()).kind).toBe("identity_pending");
+
+  });
+
+  test("the internal brand never bypasses an admin's role check", async () => {
+    const k = await setup();
+    const suspend = makeFunctionReference<"mutation", { id: typeof k.userId }>("writes.fixture:suspendFromInternal");
+    expect(await k.t.mutation(suspend, { id: k.userId })).toMatchObject({ status: "rejected", code: "not_allowed" });
+    expect((await k.state()).kind).toBe("email_unverified");
   });
 
   test("a rejection can be appealed once, and only an admin decides", async () => {

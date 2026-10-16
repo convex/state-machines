@@ -92,7 +92,7 @@ describe("a booking", () => {
     // The endpoint's validator is the customer's events.
     expect(await codeOf(b.send(mia, { type: "PAY", paymentId: "made_up" } as never))).toMatch(/Validator error/);
     // And `send` itself refuses it, whoever calls it.
-    expect(await codeOf(b.as("Mia").run((ctx) => booking.send(ctx, mia, { type: "PAY", paymentId: "made_up" } as never)))).toBe("INVALID_EVENT");
+    expect(await codeOf(b.as("Mia").run((ctx) => booking.send(ctx, mia, { type: "PAY", paymentId: "made_up" } as never)))).toBe("INTERNAL_ONLY");
     expect((await b.state(mia)).kind).toBe("held");
   });
 
@@ -159,17 +159,16 @@ describe("capacity and the waitlist", () => {
     expect(await b.kinds(ann, bo)).toEqual(["waitlisted", "waitlisted"]);
 
     const cancelled = await b.send(mia, { type: "CANCEL" });
-    // One step, two bookings: the link is in the result, and in the diagram.
+    // One step, two bookings: the link is in the history and the diagram.
     expect(cancelled).toMatchObject({
       status: "done",
       to: "cancelled",
-      sent: [{ machine: "booking", id: ann, event: "OFFER", status: "done", to: "offered" }],
     });
     expect(await b.state(mia)).toEqual({ kind: "cancelled", refunded: 40, cancelledAt: Date.now() });
     expect(await b.state(ann)).toEqual({ kind: "offered", offeredAt: Date.now() });
     expect((await b.state(bo)).kind).toBe("waitlisted");
     const steps = await b.t.query(api.booking.functions.nextSteps, { bookingId: ann });
-    expect(steps!.timers).toEqual([{ event: "OFFER_LAPSED", dueAt: Date.now() + OFFER_MS, job: "pending" }]);
+    expect(steps!.timers).toEqual([{ event: "OFFER_LAPSED", dueAt: Date.now() + OFFER_MS, jobState: "pending" }]);
     expect((await historyOf(b.t, "booking", ann))[0]).toMatchObject({ event: "OFFER", by: `booking:${mia}` });
 
     // Ann takes it.
@@ -203,7 +202,7 @@ describe("capacity and the waitlist", () => {
     const bo = await b.request("Bo");
     // No caller can send it: not the endpoint, not `send`, and not the server.
     expect(await codeOf(b.send(bo, { type: "OFFER" } as never))).toMatch(/Validator error/);
-    expect(await codeOf(b.t.run((ctx) => booking.sendServer(ctx, bo, { type: "OFFER" } as never)))).toBe("INVALID_EVENT");
+    expect(await codeOf(b.t.run((ctx) => booking.send(ctx, bo, { type: "OFFER" } as never)))).toBe("INVALID_EVENT");
     // The link is the transition's own, sent by the library: a plain `send`
     // can't skip it, as v2's follow-up could be skipped.
     await b.as("Mia").run((ctx) => booking.send(ctx, mia, { type: "CANCEL" }));
@@ -219,14 +218,13 @@ describe("capacity and the waitlist", () => {
     vi.spyOn(booking.implementation.guards, "firstInLine").mockImplementationOnce(async () => false);
     expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({
       status: "done",
-      sent: [{ machine: "booking", id: ann, status: "ignored", reasons: ["Someone joined the waitlist before this booking."] }],
     });
     // The place is free and Ann is still waiting, as in v3, but now it's on
     // the record whether or not anyone asked for history. Nothing offers it again.
     expect(await b.kinds(mia, ann)).toEqual(["cancelled", "waitlisted"]);
     expect((await historyOf(b.t, "booking", mia))[0]).toMatchObject({
       event: "CANCEL",
-      ignored: [`booking ${ann} refused OFFER: Someone joined the waitlist before this booking.`],
+      kind: "ignored", reasons: [`booking ${ann} refused OFFER: Someone joined the waitlist before this booking.`],
     });
   });
 
@@ -241,16 +239,16 @@ describe("capacity and the waitlist", () => {
 
     // Mia's hold lapses. The place it frees isn't free at the new capacity,
     // so Bo's placeFree refuses OFFER. That's a real outcome, not a bug: with
-    // the default `onRefused`, the timer's step would throw LINK_REFUSED and
+    // a rollback `onRefused`, the timer's step would throw LINK_REFUSED and
     // roll back, the hold would stay `held` with a failed job, and rearming
-    // it would refuse again. The publishing tests show that happening.
+    // it would refuse again. v5 now refuses that timer policy at definition time.
     await advance(b.t, HOLD_MS);
     expect(await b.kinds(mia, ann, bo)).toEqual(["expired", "confirmed", "waitlisted"]);
     expect(await jobOf(b.t, "booking", mia, "HOLD_LAPSED")).toBe("none");
     expect((await historyOf(b.t, "booking", mia))[0]).toMatchObject({
       event: "HOLD_LAPSED",
       by: "timer",
-      ignored: [`booking ${bo} refused OFFER: The slot is full.`],
+      kind: "ignored", reasons: [`booking ${bo} refused OFFER: The slot is full.`],
     });
   });
 
@@ -260,7 +258,7 @@ describe("capacity and the waitlist", () => {
     const ann = await b.request("Ann");
     const bo = await b.request("Bo");
     // Leaving the line sends nothing: only a place-taking state's CANCEL declares the link.
-    expect(await b.send(ann, { type: "CANCEL" })).toMatchObject({ status: "done", sent: [] });
+    expect(await b.send(ann, { type: "CANCEL" })).toMatchObject({ status: "done" });
     expect(await b.state(ann)).toEqual({ kind: "cancelled", refunded: 0, cancelledAt: Date.now() });
     expect(await b.kinds(mia, bo)).toEqual(["held", "waitlisted"]);
     await b.send(mia, { type: "CANCEL" });
@@ -275,10 +273,9 @@ describe("what inspect and the write guard say", () => {
     const steps = async (identity: { subject: string; role?: string }) =>
       (await b.t.withIdentity(identity).query(api.booking.functions.nextSteps, { bookingId: mia }))!;
     const asMia = await steps({ subject: "Mia" });
-    expect(asMia.timers).toEqual([{ event: "HOLD_LAPSED", dueAt: Date.now() + HOLD_MS, job: "pending" }]);
+    expect(asMia.timers).toEqual([{ event: "HOLD_LAPSED", dueAt: Date.now() + HOLD_MS, jobState: "pending" }]);
     // Mia's buttons are the customer's: no PAY (the server's), no OFFER (a booking's), no desk events.
     expect(asMia.events.map((step) => [step.event, step.allowed])).toEqual([
-      ["REQUEST", false],
       ["CANCEL", true],
     ]);
     const atDesk = await steps(DESK);

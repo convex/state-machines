@@ -14,3 +14,47 @@ export const patch = mutation({
     await (ctx.db as unknown as Writer).patch(table, id, value);
   },
 });
+
+// Deliberately mistaken public endpoints. Their ctx never carries the
+// internal brand, even when a cast hides the type error.
+import { internalMutation } from "./functions";
+import { kyc } from "./kyc/kyc";
+import { onboarding } from "./kyc/parallel";
+import { player } from "./lobby/player";
+import { post } from "./publishing/post";
+
+export const approveUser = mutation({
+  args: { id: v.id("users"), inquiryId: v.string() },
+  handler: (ctx, { id, inquiryId }) => {
+    const { send } = kyc;
+    return send(ctx, id, { type: "IDENTITY_APPROVED", inquiryId } as never);
+  },
+});
+export const approveMember = mutation({
+  args: { id: v.id("members"), inquiryId: v.string() },
+  handler: (ctx, { id, inquiryId }) => onboarding.send(ctx, id, { type: "IDENTITY_APPROVED", inquiryId } as never),
+});
+export const publicPurge = mutation({
+  args: { id: v.id("posts") },
+  handler: (ctx, { id }) => post.purge(ctx as never, id, { force: true }),
+});
+export const purgePost = internalMutation({
+  args: { id: v.id("posts"), force: v.optional(v.boolean()) },
+  handler: (ctx, { id, force }) => post.purge(ctx, id, { force }),
+});
+export const suspendFromInternal = internalMutation({
+  args: { id: v.id("users") },
+  handler: (ctx, { id }) => kyc.send(ctx, id, { type: "SUSPEND", reason: "Internal code still needs the admin role." }),
+});
+export const caughtLeave = mutation({
+  args: { id: v.id("players") },
+  handler: async (ctx, { id }) => {
+    try {
+      await player.send(ctx, id, { type: "LEAVE" });
+    } catch {
+      // Before v5, swallowing this could commit the player's half-step.
+    }
+    await ctx.db.patch("players", id, { name: "Partial commit" });
+    return "caught";
+  },
+});
