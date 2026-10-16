@@ -2,9 +2,8 @@
 import { convexTest } from "convex-test";
 import { vi } from "vitest";
 import schema from "./schema";
-import { internalMutation, type MutationCtx } from "./functions";
-import type { GenericMutationCtx } from "convex/server";
-import type { DataModel } from "./_generated/dataModel";
+import type { MutationCtx } from "./functions";
+import { machines } from "./machines";
 import type { InternalCtx } from "../../convex/lib/machine";
 
 // Multiple dots in the file name, so the Convex bundler skips this file.
@@ -65,12 +64,19 @@ export const historyOf = (t: Test, machine: string, subject: string) =>
       .collect(),
   );
 
+/** Runs through the catalog's internal builder, including its error rethrow. */
+export async function throughInternal<Ctx extends object, R>(
+  catalog: { internalMutation: unknown },
+  ctx: Ctx,
+  handler: (ctx: Ctx & InternalCtx) => Promise<R>,
+) {
+  // Convex exposes _handler at runtime; its published type omits this test hook.
+  const fn = (catalog.internalMutation as (fn: object) => { _handler: (ctx: Ctx, args: object) => Promise<R> })({ args: {}, handler });
+  return await fn._handler(ctx, {});
+}
+export const asInternal = <Ctx extends object>(catalog: { internalMutation: unknown }, ctx: Ctx) =>
+  throughInternal(catalog, ctx, async (inner) => inner);
+
 /** Exercise the real internal builder, including its error rethrow. */
 export const internalRun = <R>(t: Pick<Test, "mutation">, handler: (ctx: MutationCtx & InternalCtx) => Promise<R>) =>
-  t.mutation((ctx) => {
-    // Convex exposes _handler at runtime; its published type omits this test hook.
-    const registered = internalMutation({ args: {}, handler }) as unknown as {
-      _handler: (ctx: GenericMutationCtx<DataModel>, args: {}) => Promise<R>;
-    };
-    return registered._handler(ctx, {});
-  });
+  t.mutation((ctx) => throughInternal(machines, ctx, (inner) => handler(inner as unknown as MutationCtx & InternalCtx)));

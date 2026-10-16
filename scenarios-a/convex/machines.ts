@@ -1,8 +1,7 @@
-import { customMutation } from "convex-helpers/server/customFunctions";
 import { v } from "convex/values";
 import { defineMachines, deliveryArgs, type Machines } from "../../convex/lib/machine";
 import { internal } from "./_generated/api";
-import { internalMutation as rawInternalMutation } from "./_generated/server";
+import { internalMutation, mutation } from "./_generated/server";
 import { approval } from "./approval/approval";
 import { review } from "./approval/review";
 import { job } from "./job/job";
@@ -20,21 +19,20 @@ import { firstResponse, lifecycle, resolution } from "./ticket/ticket";
 export const machines: Machines<typeof schema> = defineMachines(
   schema,
   [payment, fulfillment, subscription, review, approval, lifecycle, firstResponse, resolution, job],
-  { deliver: internal.machines.deliver },
+  { mutation, internalMutation, deliver: internal.machines.deliver },
 );
 
 // Timers and isolated ignore links share one branded delivery mutation.
 // Timers get one delivery each: if its step throws, the job
 // shows as failed (overdueTimers says so), and the timer stays pending until an
 // operator rearms it.
-const internalMutation = customMutation(rawInternalMutation, machines.internal);
-export const deliver = internalMutation({ args: deliveryArgs, handler: machines.deliver });
+export const deliver = machines.internalMutation({ args: deliveryArgs, handler: machines.deliver });
 
-export const rearmTimer = internalMutation({
+export const rearmTimer = machines.internalMutation({
   args: { machine: v.string(), id: v.string(), event: v.string() },
   handler: machines.rearmTimer,
 });
 
 // Operator recovery and bounded retention, separate from provider inboxes.
-export const overdueTimers = internalMutation({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
-export const pruneHistory = internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });
+export const overdueTimers = machines.internalMutation({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
+export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

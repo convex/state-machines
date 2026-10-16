@@ -2,6 +2,7 @@ import { codeOf } from "./test.code";
 import { convexTest } from "convex-test";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ConvexError } from "convex/values";
 import { defineMachine } from "../../convex/lib/machine";
 import { api, internal } from "./_generated/api";
 import { machines } from "./machines";
@@ -29,42 +30,60 @@ async function orderSetup() {
   return { t, ana, productId, id };
 }
 
-test("an ignored receiver's thrown bug rolls back its writes and scheduled job, while expiry and restocking commit", async () => {
+test("an ignored receiver's bug fails expiry, preserving stock, state, history and the pending timer until rearmed", async () => {
   const s = await orderSetup();
-  const before = await historyOf(s.t, "fulfillment", s.id);
-  vi.spyOn(codeOf(fulfillment).effects, "cancel").mockImplementation(async (ctx) => {
+  const before = await s.t.run(async (ctx) => ({
+    row: await ctx.db.get("orders", s.id),
+    history: await ctx.db.query("machineHistory").collect(),
+    timers: await ctx.db.query("machineTimers").collect(),
+  }));
+  const broken = vi.spyOn(codeOf(fulfillment).effects, "cancel").mockImplementation(async (ctx) => {
     await ctx.db.insert("notifications", { to: "operator", text: "Receiver wrote" });
     await ctx.scheduler.runAfter(0, internal.machines.pruneHistory, { before: 0 });
     throw new Error("Fulfillment cancellation bug");
   });
   await advance(s.t, WINDOW_MS + 1_000);
-  expect(await s.t.run((ctx) => ctx.db.get("products", s.productId))).toMatchObject({ stock: 5 });
-  expect(await s.t.run((ctx) => ctx.db.get("orders", s.id))).toMatchObject({
-    paymentState: { kind: "voided" },
-    fulfillmentState: { kind: "unfulfilled" },
-  });
+  expect(await s.t.run((ctx) => ctx.db.get("products", s.productId))).toMatchObject({ stock: 4 });
+  expect(await s.t.run((ctx) => ctx.db.get("orders", s.id))).toEqual(before.row);
   expect(await s.t.run((ctx) => ctx.db.query("notifications").collect())).toEqual([]);
   const jobs = await s.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-  expect(jobs).toHaveLength(1); // Only the original expiry delivery survived.
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0].state.kind).toBe("failed");
   expect(jobs).not.toContainEqual(expect.objectContaining({ name: "machines:pruneHistory" }));
-  expect(await historyOf(s.t, "fulfillment", s.id)).toEqual(before);
-  expect((await historyOf(s.t, "payment", s.id)).at(-1)).toMatchObject({
-    kind: "ignored",
-    reasons: [expect.stringContaining("Fulfillment cancellation bug")],
+  expect(await s.t.run((ctx) => ctx.db.query("machineHistory").collect())).toEqual(before.history);
+  expect(await s.t.run((ctx) => ctx.db.query("machineTimers").collect())).toEqual(before.timers);
+  expect(await s.t.mutation(internal.machines.overdueTimers, {})).toMatchObject([{ machine: "payment", event: "NEVER_PAID", jobState: "failed" }]);
+  broken.mockRestore();
+  await s.t.mutation(internal.machines.rearmTimer, { machine: "payment", id: s.id, event: "NEVER_PAID" });
+  await advance(s.t, 1_000);
+  expect(await s.t.run((ctx) => ctx.db.get("orders", s.id))).toMatchObject({
+    paymentState: { kind: "voided" },
+    fulfillmentState: { kind: "cancelled" },
   });
+  expect(await s.t.run((ctx) => ctx.db.get("products", s.productId))).toMatchObject({ stock: 5 });
   expect(await timersOf(s.t, "payment", s.id)).toEqual([]);
 });
 
-test("SOLVE returns done even when an ignored SLA receiver has a programming bug and later breaches", async () => {
+test("SOLVE fails when an ignored SLA receiver has a bug, undoing even the earlier successful first-response link", async () => {
   const t = initConvexTest();
   const cara = t.withIdentity({ subject: "cara" });
   const agent = t.withIdentity({ subject: "alex", roles: ["agent"] });
   const id = await created(cara.mutation(api.ticket.tickets.open, { subject: "Billing", priority: "urgent" }));
-  const before = await timersOf(t, "resolution", id);
-  vi.spyOn(codeOf(resolution).effects, "meet").mockImplementation(async (ctx) => {
+  const before = await t.run(async (ctx) => ({
+    row: await ctx.db.get("tickets", id),
+    history: await ctx.db.query("machineHistory").collect(),
+    timers: await ctx.db.query("machineTimers").collect(),
+  }));
+  const broken = vi.spyOn(codeOf(resolution).effects, "meet").mockImplementation(async (ctx) => {
     await ctx.db.insert("notifications", { to: "operator", text: "SLA wrote" });
     throw new Error("SLA receiver bug");
   });
+  expect(await errorOf(agent.mutation(api.ticket.tickets.agent, { ticketId: id, event: { type: "SOLVE" } }))).toContain("SLA receiver bug");
+  expect(await t.run((ctx) => ctx.db.get("tickets", id))).toEqual(before.row);
+  expect(await t.run((ctx) => ctx.db.query("machineTimers").collect())).toEqual(before.timers);
+  expect(await t.run((ctx) => ctx.db.query("machineHistory").collect())).toEqual(before.history);
+  expect(await t.run((ctx) => ctx.db.query("notifications").collect())).toEqual([]);
+  broken.mockRestore();
   expect(await agent.mutation(api.ticket.tickets.agent, { ticketId: id, event: { type: "SOLVE" } })).toMatchObject({
     status: "done",
     to: "solved",
@@ -73,16 +92,9 @@ test("SOLVE returns done even when an ignored SLA receiver has a programming bug
   expect(await t.run((ctx) => ctx.db.get("tickets", id))).toMatchObject({
     lifecycleState: { kind: "solved" },
     firstResponseState: { kind: "met" },
-    resolutionState: { kind: "running" },
+    resolutionState: { kind: "met" },
   });
-  expect(await timersOf(t, "resolution", id)).toEqual(before);
-  expect(await t.run((ctx) => ctx.db.query("notifications").collect())).toEqual([]);
-  expect((await historyOf(t, "lifecycle", id)).at(-1)).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("SLA receiver bug")] });
-  await advance(t, 4 * 60 * 60 * 1000 + 1_000);
-  expect(await t.run((ctx) => ctx.db.get("tickets", id))).toMatchObject({
-    lifecycleState: { kind: "solved" },
-    resolutionState: { kind: "breached" },
-  });
+  expect(await timersOf(t, "resolution", id)).toEqual([]);
 });
 
 test("a rollback link still propagates a receiver bug and undoes the sender", async () => {
@@ -188,7 +200,7 @@ test("reassigning an escalated approval returns to pending with a fresh at deadl
   expect(await timersOf(t, "approval", id)).toMatchObject([{ dueAt: Date.now() + ESCALATE_AFTER_MS }]);
 });
 
-test("v6 refuses self re-entry, payloads on machine events, empty on and invalid after delays at definition", () => {
+test("definitions refuse self re-entry, machine payloads, empty on or transition lists and invalid after delays", () => {
   const unchecked = defineMachine as unknown as (schema: unknown, rules: unknown, code: unknown) => unknown;
   const rules = {
     name: "probe",
@@ -208,6 +220,7 @@ test("v6 refuses self re-entry, payloads on machine events, empty on and invalid
     unchecked(probeSchema, { ...rules, events: { server: { CREATE: {} }, other: { KEEP: { reason: { kind: "string" } } } } }, code),
   ).toThrow("no payload");
   expect(() => unchecked(probeSchema, { ...rules, states: { ...rules.states, done: { on: {} } } }, code)).toThrow("on: {}");
+  expect(() => unchecked(probeSchema, { ...rules, states: { ...rules.states, running: { on: { KEEP: [] } } } }, code)).toThrow("empty");
   for (const after of [0, -1, Infinity, NaN])
     expect(() =>
       unchecked(probeSchema, { ...rules, states: { ...rules.states, running: { timers: { TICK: { after } }, on: { KEEP: {}, TICK: {} } } } }, code),
@@ -257,3 +270,39 @@ test("an effect cannot swallow a failed child's birth and commit half a review r
   expect(await t.run((ctx) => ctx.db.query("notifications").collect())).toEqual([]);
   expect(await t.run((ctx) => ctx.db.query("machineTimers").collect())).toEqual([]);
 });
+
+test("send reports the source's final state after an ignored receiver links back", async () => {
+  const t = convexTest(isolationSchema, modules);
+  await t.mutation(makeFunctionReference<"mutation">("isolationProbe.fixture:create"), {});
+  expect(await t.mutation(makeFunctionReference<"mutation">("isolationProbe.fixture:go"), {})).toEqual({
+    status: "done",
+    from: "running",
+    to: "done",
+    created: {},
+  });
+  expect(await t.run((ctx) => ctx.db.query("sources").unique())).toMatchObject({ state: { kind: "done" } });
+});
+
+for (const code of ["LINK_DEPTH", "LINK_BUDGET"])
+  test(`an ignored SLA receiver's ${code} fails SOLVE rather than recording an ignored delivery`, async () => {
+    const t = initConvexTest();
+    const cara = t.withIdentity({ subject: "cara" });
+    const agent = t.withIdentity({ subject: "alex", roles: ["agent"] });
+    const id = await created(cara.mutation(api.ticket.tickets.open, { subject: "Billing", priority: "urgent" }));
+    const before = await t.run(async (ctx) => ({
+      row: await ctx.db.get("tickets", id),
+      history: await ctx.db.query("machineHistory").collect(),
+      timers: await ctx.db.query("machineTimers").collect(),
+    }));
+    // Inject the library's structured error at the real receiver boundary.
+    // The root suite covers reaching the actual depth and budget limits.
+    vi.spyOn(codeOf(resolution).effects, "meet").mockRejectedValue(new ConvexError({ code, message: "Injected receiver limit" }));
+    expect(await errorOf(agent.mutation(api.ticket.tickets.agent, { ticketId: id, event: { type: "SOLVE" } }))).toMatchObject({ code });
+    expect(
+      await t.run(async (ctx) => ({
+        row: await ctx.db.get("tickets", id),
+        history: await ctx.db.query("machineHistory").collect(),
+        timers: await ctx.db.query("machineTimers").collect(),
+      })),
+    ).toEqual(before);
+  });

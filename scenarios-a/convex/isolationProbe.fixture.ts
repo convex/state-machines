@@ -1,8 +1,7 @@
 // An isolated timer -> ignore -> rollback chain. v5 refused this catalog;
 // v6 lets the receiver's failed agreement roll back on its own.
-import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference } from "convex/server";
+import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { v } from "convex/values";
-import { customMutation } from "convex-helpers/server/customFunctions";
 import { defineMachine, defineMachines, deliveryArgs, machineTables } from "../../convex/lib/machine";
 
 const state = v.union(v.object({ kind: v.literal("running") }), v.object({ kind: v.literal("done") }));
@@ -17,14 +16,15 @@ const source = defineMachine(
   {
     name: "source",
     table: "sources",
-    events: { server: { CREATE: {} }, receiver: { BACK: {} } },
+    events: { server: { CREATE: {}, GO: {} }, receiver: { BACK: {} } },
     states: {
       start: { on: { CREATE: { to: "running" } } },
       running: {
         timers: { TICK: { after: 1_000 } },
         on: {
           TICK: { to: "done", effect: "finish", sends: [{ machine: "receiver", event: "HOP", onRefused: "ignore" }] },
-          BACK: {},
+          GO: { sends: [{ machine: "receiver", event: "HOP", onRefused: "ignore" }] },
+          BACK: { to: "done" },
         },
       },
       done: {},
@@ -62,9 +62,16 @@ const receiver = defineMachine(
     links: { "source.BACK": async ({ db }) => (await db.query("sources").collect()).map((row) => row._id) },
   },
 );
-const delivery = makeFunctionReference<"mutation">("isolationProbe.fixture:deliver");
-const catalog = defineMachines(isolationSchema, [source, receiver], { deliver: delivery });
-const internal = customMutation(internalMutationGeneric, catalog.internal);
+const delivery = makeFunctionReference<"mutation">("isolationProbe.fixture:deliver") as unknown as import("convex/server").FunctionReference<
+  "mutation",
+  "internal"
+>;
+const catalog = defineMachines(isolationSchema, [source, receiver], {
+  mutation: mutationGeneric,
+  internalMutation: internalMutationGeneric,
+  deliver: delivery,
+});
+const internal = catalog.internalMutation;
 export const deliver = internal({ args: deliveryArgs, handler: catalog.deliver });
 export const create = internal({
   args: {},
@@ -72,4 +79,10 @@ export const create = internal({
     await source.create(ctx, {}, { type: "CREATE" });
     await receiver.create(ctx, {}, { type: "CREATE" });
   },
+});
+
+// Unlike TICK, GO stays running until the receiver links back to finish it.
+export const go = internal({
+  args: {},
+  handler: async (ctx) => await source.send(ctx, (await ctx.db.query("sources").unique())!._id, { type: "GO" }),
 });

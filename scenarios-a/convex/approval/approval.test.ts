@@ -115,6 +115,38 @@ describe("the join", () => {
     });
   });
 
+  test("a close-round receiver bug fails the rejection and undoes earlier successful fan-out deliveries", async () => {
+    const s = await setup();
+    const before = await s.t.run(async (ctx) => ({
+      document: await ctx.db.get("documents", s.documentId),
+      approvals: await ctx.db.query("approvals").collect(),
+      timers: await ctx.db.query("machineTimers").collect(),
+      history: await ctx.db.query("machineHistory").collect(),
+      notifications: await ctx.db.query("notifications").collect(),
+    }));
+    const close = codeOf(approval).effects.close;
+    const broken = vi.spyOn(codeOf(approval).effects, "close").mockImplementation(async (ctx, args) => {
+      if (args.row.approverId === "cat") {
+        await ctx.db.insert("notifications", { to: "operator", text: "Close-round wrote" });
+        throw new Error("Close-round receiver bug");
+      }
+      return close(ctx, args);
+    });
+    expect(await errorOf(s.reject("ben", "Needs work"))).toContain("Close-round receiver bug");
+    expect(
+      await s.t.run(async (ctx) => ({
+        document: await ctx.db.get("documents", s.documentId),
+        approvals: await ctx.db.query("approvals").collect(),
+        timers: await ctx.db.query("machineTimers").collect(),
+        history: await ctx.db.query("machineHistory").collect(),
+        notifications: await ctx.db.query("notifications").collect(),
+      })),
+    ).toEqual(before);
+    broken.mockRestore();
+    expect(await s.reject("ben", "Needs work")).toMatchObject({ status: "done", to: "rejected" });
+    expect((await s.approvals()).map((row) => row.state.kind)).toEqual(["cancelled", "rejected", "cancelled"]);
+  });
+
   test("resubmitting after a rejection starts a new round; the old round's decisions don't count", async () => {
     const s = await setup(["ana", "ben"]);
     await s.approve("ana");

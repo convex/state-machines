@@ -1,7 +1,6 @@
 // A separate test schema for timer contracts, not a deployed app table.
 import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { v } from "convex/values";
-import { customMutation } from "convex-helpers/server/customFunctions";
 import { defineMachine, defineMachines, machineTables, deliveryArgs } from "../../convex/lib/machine";
 
 export const probeSchema = defineSchema({
@@ -47,13 +46,17 @@ const fireRef = makeFunctionReference<
     event: string;
     dueAt: number;
   }
->("timerProbe.fixture:fire");
-export const probeCatalog = defineMachines(probeSchema, [counter], { deliver: fireRef });
-const internal = customMutation(internalMutationGeneric, probeCatalog.internal);
+>("timerProbe.fixture:fire") as unknown as import("convex/server").FunctionReference<"mutation", "internal">;
+export const probeCatalog = defineMachines(probeSchema, [counter], {
+  mutation: mutationGeneric,
+  internalMutation: internalMutationGeneric,
+  deliver: fireRef,
+});
+const internal = probeCatalog.internalMutation;
 export const fire = internal({ args: deliveryArgs, handler: probeCatalog.deliver });
 export const create = internal({ args: {}, handler: async (ctx) => await counter.create(ctx, {}, { type: "CREATE" }) });
 export const keep = internal({ args: { id: v.id("counters") }, handler: async (ctx, { id }) => await counter.send(ctx, id, { type: "KEEP" }) });
 export const purge = internal({ args: { id: v.id("counters") }, handler: async (ctx, { id }) => await counter.purge(ctx, id, { force: true }) });
 
-const publicMutation = customMutation(mutationGeneric, probeCatalog.guard);
+const publicMutation = probeCatalog.mutation;
 export const publicCreate = publicMutation({ args: {}, handler: async (ctx) => await counter.create(ctx, {}, { type: "CREATE" } as never) });

@@ -1,5 +1,5 @@
 import { codeOf } from "./test.code";
-import { defineSchema, defineTable, makeFunctionReference } from "convex/server";
+import { defineSchema, internalMutationGeneric, mutationGeneric, defineTable, makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 import { defineMachine, defineMachines, machineTables } from "../../convex/lib/machine";
 import { convexTest } from "convex-test";
@@ -123,9 +123,7 @@ test("staying in the state preserves existing after timers and leaves refused ti
   vi.advanceTimersByTime(500);
   await t.mutation(probeKeep, { id });
   const timers = await t.run((ctx) => ctx.db.query("machineTimers").collect());
-  expect(timers.map((timer) => [timer.event, timer.dueAt - Date.now()]).sort()).toEqual([
-    ["TICK", 500],
-  ]);
+  expect(timers.map((timer) => [timer.event, timer.dueAt - Date.now()]).sort()).toEqual([["TICK", 500]]);
   await t.mutation(probePurge, { id });
 });
 
@@ -215,9 +213,14 @@ test("the catalog accepts rollback below an isolated timer receiver", () => {
     },
     { links: { "source.BACK": () => [] } },
   );
-  expect(() => defineMachines(schema, [source, receiver], { deliver: probeFire })).not.toThrow();
+  expect(() =>
+    defineMachines(schema, [source, receiver], {
+      mutation: mutationGeneric,
+      internalMutation: internalMutationGeneric,
+      deliver: probeFire as unknown as import("convex/server").FunctionReference<"mutation", "internal">,
+    }),
+  ).not.toThrow();
 });
-
 
 test("server start events also require the internal brand", async () => {
   const t = convexTest(probeSchema, modules);
