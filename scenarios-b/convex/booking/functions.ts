@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { compareValues, v } from "convex/values";
 import { query } from "../_generated/server";
 import { internalMutation, mutation } from "../functions";
 import { booking } from "./booking";
@@ -23,7 +23,11 @@ export const request = mutation({
 // A customer's row event is CANCEL; REQUEST is only for birth.
 export const send = mutation({
   args: { bookingId: v.id("bookings"), event: booking.events.customer, expectedState: v.optional(bookingState) },
-  handler: async (ctx, { bookingId, event, expectedState }) => await booking.send(ctx, bookingId, event, { expectedState }),
+  handler: async (ctx, { bookingId, event, expectedState }) => {
+    // Keep the app's stale-screen check now that v6 no longer supplies one.
+    if (expectedState && compareValues((await ctx.db.get("bookings", bookingId))?.state ?? null, expectedState) !== 0) return { status: "stale" as const };
+    return await booking.send(ctx, bookingId, event);
+  },
 });
 
 // The front desk's.

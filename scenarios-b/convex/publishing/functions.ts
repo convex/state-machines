@@ -15,8 +15,9 @@ export const createPost = mutation({
   handler: async (ctx, { title, slug, body, event }) => {
     const created = await post.create(ctx, { title, slug }, event ?? { type: "CREATE" });
     if (created.status !== "done") throw new Error(`The post wasn't created: ${JSON.stringify(created)}`);
-    await post.send(ctx, created.id, { type: "EDIT" });
-    const revisionId = await started(ctx, created.id);
+    const edited = await post.send(ctx, created.id, { type: "EDIT" });
+    if (edited.status !== "done" || !edited.created.revisions?.[0]) throw new Error("The first revision was not opened.");
+    const revisionId = edited.created.revisions[0];
     await writeDraft(ctx, revisionId, title, body);
     return { postId: created.id, revisionId };
   },
@@ -40,7 +41,7 @@ export const sendToPost = mutation({
   args: { postId: v.id("posts"), event: post.events.anyone },
   handler: async (ctx, { postId, event }) => {
     const result = await post.send(ctx, postId, event);
-    return { ...result, revisionId: result.status === "done" && event.type === "EDIT" ? await started(ctx, postId) : undefined };
+    return { ...result, revisionId: result.status === "done" && event.type === "EDIT" ? result.created.revisions![0] : undefined };
   },
 });
 
@@ -53,9 +54,3 @@ export const revisionSteps = query({
   args: { revisionId: v.id("revisions") },
   handler: async (ctx, { revisionId }) => await revision.inspect(ctx, revisionId),
 });
-
-// EDIT creates one revision. Read it from the existing post/number index,
-// since v5's result no longer carries the children it created.
-async function started(ctx: MutationCtx, postId: Id<"posts">) {
-  return (await ctx.db.query("revisions").withIndex("by_post", (q) => q.eq("postId", postId)).order("desc").first())!._id;
-}

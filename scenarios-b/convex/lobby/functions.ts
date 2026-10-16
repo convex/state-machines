@@ -1,7 +1,6 @@
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
 import { query } from "../_generated/server";
-import { mutation, type MutationCtx } from "../functions";
+import { mutation } from "../functions";
 import { match } from "./match";
 import { player } from "./player";
 
@@ -15,8 +14,9 @@ export const createMatch = mutation({
   handler: async (ctx, { host, event, ...fields }) => {
     const created = await match.create(ctx, fields, event ?? { type: "CREATE" });
     if (created.status !== "done") throw new Error(`The match wasn't created: ${JSON.stringify(created)}`);
-    await match.send(ctx, created.id, { type: "JOIN", name: host });
-    return { matchId: created.id, playerId: await newPlayer(ctx, created.id) };
+    const joined = await match.send(ctx, created.id, { type: "JOIN", name: host });
+    if (joined.status !== "done" || !joined.created.players?.[0]) throw new Error("The host was not seated.");
+    return { matchId: created.id, playerId: joined.created.players[0] };
   },
 });
 
@@ -24,7 +24,7 @@ export const join = mutation({
   args: { matchId: v.id("matches"), name: v.string() },
   handler: async (ctx, { matchId, name }) => {
     const result = await match.send(ctx, matchId, { type: "JOIN", name });
-    return result.status === "done" ? { ...result, playerId: await newPlayer(ctx, matchId) } : result;
+    return result.status === "done" ? { ...result, playerId: result.created.players![0] } : result;
   },
 });
 
@@ -48,9 +48,3 @@ export const nextSteps = query({
   args: { matchId: v.id("matches") },
   handler: async (ctx, { matchId }) => await match.inspect(ctx, matchId),
 });
-
-// v5 returns no created IDs. JOIN creates exactly one player; the newest
-// indexed child in this transaction is the one this caller just joined as.
-async function newPlayer(ctx: MutationCtx, matchId: Id<"matches">) {
-  return (await ctx.db.query("players").withIndex("by_match", (q) => q.eq("matchId", matchId)).order("desc").first())!._id;
-}

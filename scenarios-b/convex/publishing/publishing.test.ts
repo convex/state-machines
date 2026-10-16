@@ -1,3 +1,4 @@
+import { callbacks } from "../../capture.setup";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
@@ -165,7 +166,7 @@ describe("a scheduled publish", () => {
       to: "archived",
     });
     expect(await timersOf(p.t, "revision", second)).toEqual([]);
-    expect(await p.toRevision(second, PUBLISH)).toMatchObject({ status: "rejected", reasons: ["Discarded is final. Nothing more can happen."] });
+    expect(await p.toRevision(second, PUBLISH)).toMatchObject({ status: "rejected", reasons: ["discarded is final. Nothing more can happen."] });
     await advance(p.t, 2 * DAY);
     expect(await p.kinds(p.first, second)).toEqual(["published", "discarded"]);
   });
@@ -198,27 +199,56 @@ describe("a scheduled publish", () => {
   test("a thrown timer effect is still failed work, visible to the operator and repairable by rearm", async () => {
     const p = await setup();
     await p.steps(p.first, SUBMIT, schedule(Date.now() + DAY));
-    const publish = vi.spyOn(revision.implementation.effects, "publish").mockRejectedValueOnce(new Error("Publisher unavailable."));
+    const publish = vi.spyOn(callbacks(revision).effects, "publish").mockRejectedValueOnce(new Error("Publisher unavailable."));
     await advance(p.t, DAY + 1_000);
     expect(await p.kinds(p.first)).toEqual(["scheduled"]);
-    const overdue = await p.t.query(internal.machines.overdueTimers, {});
+    const overdue = await p.t.mutation(internal.machines.overdueTimers, {});
     expect(overdue).toMatchObject([{ machine: "revision", id: p.first, event: "PUBLISH_DUE", jobState: "failed" }]);
-    expect((await p.t.query(api.publishing.functions.revisionSteps, { revisionId: p.first }))!.timers).toMatchObject([{ jobState: "failed" }]);
+    expect((await p.t.query(api.publishing.functions.revisionSteps, { revisionId: p.first }))!.timers).toEqual([{ event: "PUBLISH_DUE", dueAt: Date.now() - 1_000 }]);
     publish.mockRestore();
     await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: p.first, event: "PUBLISH_DUE" });
     await advance(p.t, 1_000);
     expect(await p.kinds(p.first)).toEqual(["published"]);
-    expect(await p.t.query(internal.machines.overdueTimers, {})).toEqual([]);
+    expect(await p.t.mutation(internal.machines.overdueTimers, {})).toEqual([]);
   });
 
-  test("v5 forbids timer rollback: without the parent guard an orphan publishes and records the ignored link", async () => {
+  test("manual publication rolls back with a broken supersession below its post", async () => {
+    const p = await published();
+    const second = await p.edit();
+    await p.steps(second, SUBMIT);
+    vi.spyOn(callbacks(revision).effects, "supersede").mockRejectedValueOnce(new Error("Supersession broke."));
+    expect(await codeOf(p.toRevision(second, PUBLISH))).toBe("Supersession broke.");
+    expect(await p.kinds(p.first, second)).toEqual(["published", "in_review"]);
+    expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: p.first });
+  });
+
+  test("scheduled publication isolates a broken supersession, including its writes", async () => {
+    const p = await published();
+    const second = await p.edit();
+    await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
+    const original = await p.revisionRow(p.first);
+    vi.spyOn(callbacks(revision).effects, "supersede").mockImplementationOnce(async (ctx, { id }) => {
+      await ctx.db.patch("revisions", id, { body: "Partial supersession" });
+      throw new Error("Supersession broke.");
+    });
+    await advance(p.t, DAY);
+    // v6 permits post -> old revision rollback below the timer's ignore.
+    // That whole receiver transaction fails, but the timed revision stands.
+    expect(await p.kinds(p.first, second)).toEqual(["published", "published"]);
+    expect((await p.revisionRow(p.first)).body).toBe(original.body);
+    expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: p.first });
+    expect(await timersOf(p.t, "revision", second)).toEqual([]);
+    expect((await historyOf(p.t, "revision", second))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("Supersession broke.")] });
+  });
+
+  test("v6 isolation still needs the orphan guard: without the parent guard an orphan publishes and records the ignored link", async () => {
     const p = await published();
     const second = await p.edit();
     await p.steps(second, SUBMIT, schedule(Date.now() + DAY));
     await p.t.run((ctx) => post.purge(internalCtx(ctx), p.postId, { force: true }));
     // This is the limit of ignore, not the normal path. The real guard
     // discards an orphan. A broken guard lets it publish without a post.
-    vi.spyOn(revision.implementation.guards, "postOpen").mockResolvedValueOnce(true);
+    vi.spyOn(callbacks(revision).guards, "postOpen").mockResolvedValueOnce(true);
     await advance(p.t, DAY + 1_000);
     expect(await p.kinds(second)).toEqual(["published"]);
     expect(await timersOf(p.t, "revision", second)).toEqual([]);

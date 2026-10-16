@@ -1,12 +1,15 @@
-import { defineMachine, type EffectFn, type InternalCtx } from "../../convex/lib/machine";
-import type { DataModel, Doc, Id } from "./_generated/dataModel";
+import type { Code } from "../capture.setup";
+import type { Infer } from "convex/values";
+import { defineMachine, type InternalCtx } from "../../convex/lib/machine";
+import type { Doc, Id } from "./_generated/dataModel";
 import { booking } from "./booking/booking";
 import { delivery } from "./dispatch/delivery";
 import type { MutationCtx } from "./functions";
 import { kyc } from "./kyc/kyc";
+import { machines } from "./machines";
 import { match } from "./lobby/match";
 import { player } from "./lobby/player";
-import type { post } from "./publishing/post";
+import { post } from "./publishing/post";
 import { revision } from "./publishing/revision";
 import schema from "./schema";
 
@@ -15,7 +18,8 @@ import schema from "./schema";
 // deliberately compile, and have runtime checks in the scenario tests.
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>() => undefined as unknown as T;
-type Effect<M extends { "~types": { rules: unknown } }, N extends string> = EffectFn<DataModel, M["~types"]["rules"], N>;
+type Scenario = typeof booking | typeof match | typeof player | typeof post | typeof revision | typeof kyc;
+type Effect<M extends Scenario, N extends string> = Code<M> extends { effects: infer E } ? E[N & keyof E] : never;
 declare const ctx: MutationCtx;
 declare const internalCtx: MutationCtx & InternalCtx;
 declare const bookingId: Id<"bookings">;
@@ -115,10 +119,10 @@ export async function publishingShortcuts() {
   // @ts-expect-error no caller can send a timer's event
   await revision.send(ctx, revisionId, { type: "PUBLISH_DUE" });
 }
-export const goLive: Effect<typeof post, "goLive"> = async (_ctx, { state, event }) => {
+export const goLive: Effect<typeof post, "goLive"> = async (ctx, { state, from }) => {
   // @ts-expect-error published has live, not lastLive
   if (state.kind === "published") void state.lastLive;
-  return { kind: "published", live: event.revision, publishedAt: 0 };
+  return { kind: "published", live: (await ctx.db.get("revisions", ctx.db.normalizeId("revisions", from.id)!))!._id, publishedAt: 0 };
 };
 
 export async function kycShortcuts(resume: Extract<Doc<"users">["state"], { kind: "suspended" }>["resume"]) {
@@ -133,12 +137,8 @@ export async function kycShortcuts(resume: Extract<Doc<"users">["state"], { kind
 // Still compiles: a shared effect's return is the union of its targets. v4
 // catches the wrong branch's kind at runtime instead of relabelling it.
 export const resumeAnything: Effect<typeof kyc, "resume"> = async () => ({ kind: "rejected", inquiryId: "inq", reason: "x", appealed: false });
-// Remaining gap: targets/payload aren't typed by the receiver. Both compile;
-// LINK_TARGET and INVALID_EVENT catch the mistakes at runtime.
-export const wrongTarget: (typeof player)["implementation"]["links"]["match.PLAYER_LEFT"] = {
-  targets: () => playerId,
-  payload: () => ({ player: matchId }),
-};
+// IDs are typed, but not by receiver: a player's ID still compiles here.
+export const wrongTarget: Code<typeof player>["links"]["match.PLAYER_LEFT"] = () => playerId;
 
 export async function dispatchShortcuts() {
   // @ts-expect-error assigning a driver by writing state
@@ -171,7 +171,7 @@ defineMachine(schema, {
       REQUEST: { sends: [{ machine: "booking", event: "OFFER" }] },
     } },
   },
-}, { callers: { customer: () => true }, guards: { placeFree: () => true }, links: { "booking.OFFER": { targets: () => [] } } });
+}, { callers: { customer: () => true }, guards: { placeFree: () => true }, links: { "booking.OFFER": () => [] } });
 
 defineMachine(schema, {
   ...bookingBase,
@@ -183,7 +183,7 @@ defineMachine(schema, {
       EXPIRE: { sends: [{ machine: "booking", event: "OFFER", onRefused: "rollback" }] },
     } },
   },
-}, { callers: { customer: () => true }, guards: { placeFree: () => true }, links: { "booking.OFFER": { targets: () => [] } } });
+}, { callers: { customer: () => true }, guards: { placeFree: () => true }, links: { "booking.OFFER": () => [] } });
 
 defineMachine(schema, {
   ...bookingBase,
@@ -193,5 +193,42 @@ defineMachine(schema, {
       REQUEST: { to: "held", creates: { machine: "player", event: "SEAT" } },
     } },
     ...bookingEnds,
+  },
+}, { callers: { customer: () => true }, guards: { placeFree: () => true } });
+
+// v6's public result validators retain typed child IDs.
+assert<Equal<Infer<typeof match.results.send>, Awaited<ReturnType<typeof match.send>>>>();
+assert<Equal<NonNullable<Extract<Awaited<ReturnType<typeof match.send>>, { status: "done" }>["created"]["players"]>, Id<"players">[]>>();
+// @ts-expect-error an ordinary string is not a row ID
+export const untypedTarget: Code<typeof player>["links"]["match.PLAYER_LEFT"] = () => "player";
+export const frozenState: Effect<typeof booking, "cancel"> = async (_ctx, { state }) => {
+  // @ts-expect-error callback inputs are readonly
+  state.kind = "held";
+  return { kind: "cancelled", refunded: 0, cancelledAt: 0 };
+};
+export const nestedFunctions: Effect<typeof booking, "cancel"> = async (effectCtx) => {
+  // @ts-expect-error effects have no nested mutation runner
+  void effectCtx.runMutation;
+  // @ts-expect-error effects have no nested query runner
+  void effectCtx.runQuery;
+  return { kind: "cancelled", refunded: 0, cancelledAt: 0 };
+};
+// Remaining boundary gap: these compile on an unbranded public ctx. The
+// runtime tests below prove INTERNAL_ONLY, so this is typing, not an exploit.
+export async function publicOperatorsCompile() {
+  await machines.overdueTimers(ctx, {});
+  await machines.pruneHistory(ctx, { before: 0 });
+  await machines.rearmTimer(ctx, { machine: "booking", id: bookingId, event: "HOLD_LAPSED" });
+  await machines.deliver(ctx, { machine: "booking", id: bookingId, event: "HOLD_LAPSED" });
+}
+
+defineMachine(schema, {
+  ...bookingBase,
+  states: {
+    start: { on: { REQUEST: { to: "held" } } }, ...bookingEnds,
+    held: { on: {
+      // @ts-expect-error a self-target is no longer a way to renew a deadline
+      REQUEST: { to: "held" },
+    } },
   },
 }, { callers: { customer: () => true }, guards: { placeFree: () => true } });

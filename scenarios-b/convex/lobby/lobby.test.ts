@@ -1,8 +1,9 @@
+import { callbacks } from "../../capture.setup";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, codeOf, historyOf, initConvexTest } from "../test.setup";
+import { advance, codeOf, historyOf, initConvexTest, internalCtx } from "../test.setup";
 import { COUNTDOWN_MS, match } from "./match";
 import { player } from "./player";
 
@@ -63,9 +64,9 @@ describe("the lobby", () => {
     await m.start(m.mia);
     expect(await m.state()).toEqual({ kind: "countdown", host: m.mia });
     const steps = await m.t.query(api.lobby.functions.nextSteps, { matchId: m.matchId });
-    expect(steps!.timers).toEqual([{ event: "GO", dueAt: Date.now() + COUNTDOWN_MS, jobState: "pending" }]);
+    expect(steps!.timers).toEqual([{ event: "GO", dueAt: Date.now() + COUNTDOWN_MS }]);
     // Nobody joins a match that's counting down.
-    expect(await m.t.mutation(api.lobby.functions.join, { matchId: m.matchId, name: "Late" })).toMatchObject({ status: "rejected", code: "not_accepted" });
+    expect(await m.t.mutation(api.lobby.functions.join, { matchId: m.matchId, name: "Late" })).toMatchObject({ status: "rejected", code: "NOT_ACCEPTED" });
 
     await advance(m.t, COUNTDOWN_MS);
     // The timer's step, and its links to every ready player, in one transaction.
@@ -73,7 +74,7 @@ describe("the lobby", () => {
     expect(await m.seats(m.mia, ann)).toEqual(["playing", "playing"]);
   });
 
-  test("hands back the player JOIN created, found by its parent index", async () => {
+  test("hands back the typed player ID JOIN created, without a lookup", async () => {
     const m = await setup();
     const result = await m.t.mutation(api.lobby.functions.join, { matchId: m.matchId, name: "Ann" });
     expect(result).toMatchObject({ status: "done" });
@@ -155,7 +156,7 @@ describe("the match", () => {
     expect(await m.state()).toEqual({ kind: "finished", winner: m.mia, finishedAt: Date.now() });
     expect(await m.seats(m.mia, m.ann, m.bo)).toEqual(["won", "left", "left"]);
     // The winner's out of the match: `won` takes no LEAVE.
-    expect(await m.leave(m.mia)).toMatchObject({ status: "rejected", code: "not_accepted" });
+    expect(await m.leave(m.mia)).toMatchObject({ status: "rejected", code: "NOT_ACCEPTED" });
   });
 
   test("a plain send can't skip the winner: v2's stuck winner, re-checked", async () => {
@@ -177,7 +178,7 @@ describe("the match", () => {
     await m.leave(m.ann);
     // A WON link that finds nobody: Mia is left playing in a finished match,
     // the state v2 wedged.
-    vi.spyOn(match.implementation.links["player.WON"], "targets").mockReturnValueOnce([]);
+    vi.spyOn(callbacks(match).links, "player.WON").mockReturnValueOnce([]);
     await m.leave(m.bo);
     expect(await m.seats(m.mia)).toEqual(["playing"]);
     // Her LEAVE: the finished match refuses PLAYER_LEFT, the link ignores it, and she leaves anyway.
@@ -189,15 +190,35 @@ describe("the match", () => {
     expect((await historyOf(m.t, "player", m.mia))[0]).toMatchObject({ event: "LEAVE", kind: "ignored", reasons: [expect.stringContaining("refused PLAYER_LEFT")] });
   });
 
-  test("`ignore` covers only the match's own refusal: a WON refused further down rolls back the whole chain, the leave too", async () => {
+  test("a missing parent cannot prevent a player from leaving", async () => {
+    const m = await setup();
+    await m.t.run((ctx) => match.purge(internalCtx(ctx), m.matchId, { force: true }));
+    expect(await m.leave(m.mia)).toMatchObject({ status: "done", to: "left" });
+    expect((await historyOf(m.t, "player", m.mia))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("No matches row")] });
+  });
+
+  test("selecting ignore for an active match masks a broken winner and preserves only the leave", async () => {
+    const m = await countingDown();
+    await advance(m.t, COUNTDOWN_MS);
+    await m.leave(m.ann);
+    // Reproduce a mechanical v5 port without the matchActive pattern.
+    vi.spyOn(callbacks(player).guards, "matchActive").mockResolvedValueOnce(false);
+    vi.spyOn(callbacks(match).effects, "finish").mockImplementationOnce(async () => ({ kind: "finished", winner: m.ann, finishedAt: Date.now() }));
+    expect(await m.leave(m.bo)).toMatchObject({ status: "done", to: "left" });
+    expect((await m.state()).kind).toBe("in_progress");
+    expect(await m.seats(m.mia, m.bo)).toEqual(["playing", "left"]);
+    expect((await historyOf(m.t, "player", m.bo))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("step sent WON")] });
+  });
+
+  test("an active match uses rollback so a broken WON still rolls back the leave", async () => {
     const m = await countingDown();
     await advance(m.t, COUNTDOWN_MS);
     await m.leave(m.ann);
     // A finish that names Ann, who has left, as the winner: `left` refuses WON.
-    vi.spyOn(match.implementation.effects, "finish").mockImplementationOnce(async () => ({ kind: "finished", winner: m.ann, finishedAt: Date.now() }));
+    vi.spyOn(callbacks(match).effects, "finish").mockImplementationOnce(async () => ({ kind: "finished", winner: m.ann, finishedAt: Date.now() }));
     expect(await codeOf(m.leave(m.bo))).toBe("LINK_REFUSED");
-    // PLAYER_LEFT's `onRefused: "ignore"` didn't apply: the match accepted it,
-    // and its own link threw. Bo's leave rolled back with the rest.
+    // matchActive selects rollback. The isolated ignore fallback is only
+    // for a finished or missing match, so this bug stays visible.
     expect((await m.state()).kind).toBe("in_progress");
     expect(await m.seats(m.mia, m.bo)).toEqual(["playing", "playing"]);
     expect((await m.leave(m.bo)).status).toBe("done");
@@ -217,26 +238,11 @@ describe("the match", () => {
     expect(await m.seats(m.ann)).toEqual(["ready"]);
   });
 
-  test("a declared link's wrong payload compiles, but runtime validation rolls back the leave", async () => {
-    const m = await countingDown();
-    await advance(m.t, COUNTDOWN_MS);
-    // Link payloads are Record<string, Value>, so this wrong table's ID
-    // compiles. Unlike a receiver's rejection, INVALID_EVENT isn't ignored.
-    const link = player.implementation.links["match.PLAYER_LEFT"];
-    link.payload = () => ({ player: m.matchId });
-    try {
-      expect(await codeOf(m.leave(m.ann))).toBe("INVALID_EVENT");
-    } finally {
-      delete link.payload;
-    }
-    expect(await m.seats(m.ann)).toEqual(["playing"]);
-    expect((await m.leave(m.ann)).status).toBe("done");
-  });
-
   test("a wrong-table link target is LINK_TARGET even with ignore", async () => {
     const m = await countingDown();
     await advance(m.t, COUNTDOWN_MS);
-    vi.spyOn(player.implementation.links["match.PLAYER_LEFT"], "targets").mockReturnValueOnce(m.mia);
+    vi.spyOn(callbacks(player).guards, "matchActive").mockResolvedValueOnce(false);
+    vi.spyOn(callbacks(player).links, "match.PLAYER_LEFT").mockReturnValueOnce(m.mia);
     expect(await codeOf(m.leave(m.ann))).toBe("LINK_TARGET");
     expect(await m.seats(m.ann)).toEqual(["playing"]);
   });
@@ -245,7 +251,7 @@ describe("the match", () => {
     const m = await countingDown();
     await advance(m.t, COUNTDOWN_MS);
     await m.leave(m.ann);
-    vi.spyOn(match.implementation.effects, "finish").mockImplementationOnce(async () => ({ kind: "finished", winner: m.ann, finishedAt: Date.now() }));
+    vi.spyOn(callbacks(match).effects, "finish").mockImplementationOnce(async () => ({ kind: "finished", winner: m.ann, finishedAt: Date.now() }));
     const caught = makeFunctionReference<"mutation", { id: Id<"players"> }>("writes.fixture:caughtLeave");
     expect(await codeOf(m.t.mutation(caught, { id: m.bo }))).toBe("LINK_REFUSED");
     expect(await m.seats(m.bo, m.mia)).toEqual(["playing", "playing"]);
@@ -262,4 +268,10 @@ describe("the match", () => {
     // A player's state too.
     expect(await codeOf(m.t.mutation(patch, { table: "players", id: ann, value: { state: { kind: "ready" } } }))).toBe("STATE_WRITE_OUTSIDE_MACHINE");
   });
+});
+
+test.each(["deliver", "rearm", "overdue", "prune"] as const)("a public mutation cannot run the %s operator", async (operation) => {
+  const t = initConvexTest();
+  const operator = makeFunctionReference<"mutation", { operation: typeof operation }>("writes.fixture:publicOperator");
+  expect(await codeOf(t.mutation(operator, { operation }))).toBe("INTERNAL_ONLY");
 });

@@ -53,10 +53,6 @@ export const booking = defineMachine(
       firstInLine: "Someone joined the waitlist before this booking.",
       slotStarted: "The slot hasn't started yet.",
     },
-    labels: {
-      REQUEST: "Request a place", CANCEL: "Cancel", PAY: "Pay", CHECK_IN: "Check in", COMPLETE: "Complete", NO_SHOW: "Mark a no-show",
-      OFFER: "Offered a place", HOLD_LAPSED: "Hold runs out", OFFER_LAPSED: "Offer runs out",
-    },
     states: {
       start: {
         on: {
@@ -68,7 +64,6 @@ export const booking = defineMachine(
         },
       },
       held: {
-        label: "Held",
         timers: { HOLD_LAPSED: { after: HOLD_MS } },
         on: {
           PAY: { to: "confirmed", effect: "confirm" },
@@ -77,7 +72,6 @@ export const booking = defineMachine(
         },
       },
       waitlisted: {
-        label: "Waitlisted",
         on: {
           // Only a booking sends it, and the link picked this one. The guards
           // say the same again, so a sender's mistake can't overbook or jump the line.
@@ -87,7 +81,6 @@ export const booking = defineMachine(
         },
       },
       offered: {
-        label: "Offered a place",
         timers: { OFFER_LAPSED: { after: OFFER_MS } },
         on: {
           PAY: { to: "confirmed", effect: "confirm" },
@@ -96,7 +89,6 @@ export const booking = defineMachine(
         },
       },
       confirmed: {
-        label: "Confirmed",
         on: {
           CHECK_IN: { to: "checked_in", effect: "checkIn" },
           NO_SHOW: { to: "no_show", guard: "slotStarted", effect: "markNoShow" },
@@ -104,13 +96,12 @@ export const booking = defineMachine(
         },
       },
       checked_in: {
-        label: "Checked in",
         on: { COMPLETE: { to: "completed", effect: "complete" } },
       },
-      completed: { label: "Completed" },
-      no_show: { label: "No-show" },
-      cancelled: { label: "Cancelled" },
-      expired: { label: "Expired" },
+      completed: {},
+      no_show: {},
+      cancelled: {},
+      expired: {},
     },
   },
   {
@@ -150,7 +141,7 @@ export const booking = defineMachine(
     // Runs once the step is saved, so the line it reads no longer has this
     // booking's place in it. v3's effect read the line before its own row was saved.
     links: {
-      "booking.OFFER": { targets: async ({ db, row }) => (await firstWaitlisted(db, row.slotId))?._id ?? [] },
+      "booking.OFFER": async ({ db, row }) => (await firstWaitlisted(db, row.slotId))?._id ?? [],
     },
   },
 );

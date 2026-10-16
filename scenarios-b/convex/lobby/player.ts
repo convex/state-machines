@@ -9,16 +9,14 @@ import schema from "../schema";
 // send them and they need no guards. A player is born only by the match's
 // JOIN step: SEAT is its start event, and only the match sends it.
 //
-// The match can refuse PLAYER_LEFT only when it's over or gone, and the
-// player has left either way, so the link says `onRefused: "ignore"`: rollback
-// would undo the leave, and a player stuck `playing` in a
-// finished match could never leave (v2's wedge).
-
-const leave = {
-  to: "left",
-  effect: "leave",
-  sends: [{ machine: "match", event: "PLAYER_LEFT", onRefused: "ignore" }],
-} as const;
+// v6's ignore also swallows downstream errors. An active match must agree
+// with the leave and its winner, so use rollback there. Only a finished or
+// missing match is allowed to refuse the news without undoing the leave.
+const leaving = { to: "left", effect: "leave" } as const;
+const leave = [
+  { ...leaving, guard: "matchActive", sends: [{ machine: "match", event: "PLAYER_LEFT", onRefused: "rollback" }] },
+  { ...leaving, sends: [{ machine: "match", event: "PLAYER_LEFT", onRefused: "ignore" }] },
+] as const;
 
 export const player = defineMachine(
   schema,
@@ -30,24 +28,30 @@ export const player = defineMachine(
       anyone: { READY: {}, LEAVE: {} },
       match: { SEAT: {}, MATCH_STARTED: {}, WON: {} },
     },
-    labels: { SEAT: "Seated", READY: "Ready", LEAVE: "Leave", MATCH_STARTED: "Match starts", WON: "Last one standing" },
+    guards: { matchActive: "The match has ended or been removed." },
     states: {
       start: { on: { SEAT: { to: "joined" } } },
-      joined: { label: "Joined", on: { READY: { to: "ready" }, LEAVE: leave } },
-      ready: { label: "Ready", on: { MATCH_STARTED: { to: "playing" }, LEAVE: leave } },
-      playing: { label: "Playing", on: { WON: { to: "won", effect: "win" }, LEAVE: leave } },
-      won: { label: "Won" },
-      left: { label: "Left" },
+      joined: { on: { READY: { to: "ready" }, LEAVE: leave } },
+      ready: { on: { MATCH_STARTED: { to: "playing" }, LEAVE: leave } },
+      playing: { on: { WON: { to: "won", effect: "win" }, LEAVE: leave } },
+      won: {},
+      left: {},
     },
   },
   {
     callers: { anyone: () => true },
+    guards: {
+      matchActive: async (ctx, { row }) => {
+        const parent = await ctx.db.get("matches", row.matchId);
+        return parent !== null && parent.state.kind !== "finished" && parent.state.kind !== "abandoned";
+      },
+    },
     effects: {
       leave: async () => ({ kind: "left", leftAt: Date.now() }),
       win: async () => ({ kind: "won", wonAt: Date.now() }),
     },
     links: {
-      "match.PLAYER_LEFT": { targets: ({ row }) => row.matchId },
+      "match.PLAYER_LEFT": ({ row }) => row.matchId,
     },
   },
 );

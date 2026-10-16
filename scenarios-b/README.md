@@ -1,163 +1,181 @@
-# Scenarios B on v5: stronger boundaries, more application plumbing
+# Scenarios B on v6: less source, the same number of app workarounds
 
-I ported all five scenarios to the root's unchanged v5 library. All lifecycle tests still pass. v5 fixes the public/internal capability regression, both after-timer regressions, the lack of history controls, and several validation holes. It does **not** reduce these scenarios' code: machine files plus endpoints grow from **1,158 to 1,189 code lines**. The same TypeScript printer gives **1,079 to 1,110**. Outside-machine workarounds grow from **3 to 5**, because removing created IDs from results makes two endpoints query their new children.
+I ported all five scenarios, including both KYC variants, to the unchanged v6 library. Machine files plus endpoints fall from **1,189 to 1,140 code lines**, or **1,110 to 1,066** through the same TypeScript printer. Outside-machine workarounds stay at **five**: `created` removes two child lookups, but deleting `expectedState` moves two checks into endpoints. This is smaller source, not proof of less domain logic: removing dedicated label declarations alone saves 57 lines.
 
-Booking fits as is. Lobby, publishing, both KYC variants and dispatch fit with explicit patterns. Nothing here is a rejected fit, but calling v5 simpler for these applications would overstate it. The gain is safer execution and clearer contracts, not smaller application code.
+All stories remain expressible. The important qualification is `ignore`: receiver isolation protects the sender, but it also turns receiver implementation bugs into successful sender results. I added a guarded rollback/ignore pattern to preserve the lobby's winner invariant. Publishing still needs its orphan fallback, and even that does not repair every failed notification.
 
-All changes are inside `scenarios-b/`, uncommitted. I did not change the library, the application schema, the three countdown fields, or the other scenario folder. The local backend was stopped after verification.
+All edits are inside `scenarios-b/`, uncommitted. No library or application schema/index changes. The local backend on 3260/3261 was stopped after verification.
 
-## v2 → v3 → v4 → v5
+## v2 → v3 → v4 → v5 → v6
 
-A machine total includes its states and machine files. KYC's shared `states.ts` is counted once under history; the second-machine row is incremental `parallel.ts`, with a smaller onboarding story without appeals. Its different suspension timing makes it an alternative, not a feature-equivalent replacement.
+Machine counts include state unions and machine files. KYC's shared `states.ts` is counted once under history. The second-machine row is incremental `parallel.ts`, with no appeals and a different suspension timer policy. It is an alternative, not a feature-equivalent replacement.
 
-| Scenario | Machine code lines, v2 → v3 → v4 → v5 | Endpoint code lines, v2 → v3 → v4 → v5 | Outside-machine workarounds, v2 → v3 → v4 → v5 | v5 verdict |
+| Scenario | Machine code lines, v2 → v3 → v4 → v5 → v6 | Endpoint code lines, v2 → v3 → v4 → v5 → v6 | Outside-machine workarounds, v2 → v3 → v4 → v5 → v6 | v6 verdict |
 | --- | --- | --- | --- | --- |
-| 6. Booking | 169 → 145 → 145 → **149** | 30 → 29 → 29 → **29** | 2 → 0 → 0 → **0** | **Fits as is** |
-| 7. Lobby and match | 205 → 169 → 175 → **181** | 48 → 41 → 42 → **41** | 4 → 0 → 0 → **1** | **Fits with a pattern**: recover JOIN's child ID by index |
-| 8. Publishing | 251 → 192 → 193 → **202** | 39 → 44 → 44 → **44** | 2 → 0 → 0 → **1** | **Fits with a pattern**: orphan fallback and child-ID lookup |
-| 9. KYC, history as data | 290 → 202 → 197 → **203** | 53 → 47 → 50 → **50** | 4 → 1 → 2 → **2** | **Fits with a pattern**: explicit remembered state and webhook receipts |
-| 9. KYC, second machine | 97 → 89 → 94 → **98** | Shared endpoint file | 0 → 0 → 0 → **0** | **Fits with a pattern**: access checks on four user steps |
-| 10. Delivery dispatch | 155 → 149 → 140 → **143** | 69 → 43 → 49 → **49** | 3 → 1 → 1 → **1** | **Fits with a pattern**: driver-role state read and non-machine arrival loop |
-| Shared workaround files | 48 → 0 → 0 → **0** | | | |
-| **Total** | **1,215 → 946 → 944 → 976** | **239 → 204 → 214 → 213** | **15 → 2 → 3 → 5** | All five stories remain expressible |
+| 6. Booking | 169 → 145 → 145 → 149 → **140** | 30 → 29 → 29 → 29 → **32** | 2 → 0 → 0 → 0 → **1** | **Fits with a pattern**: the optional stale-screen check moves to the app |
+| 7. Lobby and match | 205 → 169 → 175 → 181 → **180** | 48 → 41 → 42 → 41 → **38** | 4 → 0 → 0 → 1 → **0** | **Fits with a pattern**: active-parent rollback, ended/missing-parent ignore |
+| 8. Publishing | 251 → 192 → 193 → 202 → **191** | 39 → 44 → 44 → 44 → **42** | 2 → 0 → 0 → 1 → **0** | **Fits with a pattern**: orphan fallback remains, sender-row read replaces payload |
+| 9. KYC, history as data | 290 → 202 → 197 → 203 → **191** | 53 → 47 → 50 → 50 → **50** | 4 → 1 → 2 → 2 → **2** | **Fits with a pattern**: remembered state, explicit restore branches and receipts |
+| 9. KYC, second machine | 97 → 89 → 94 → 98 → **92** | Shared endpoint file | 0 → 0 → 0 → 0 → **0** | **Fits with a pattern**: access guards on four user transitions |
+| 10. Delivery dispatch | 155 → 149 → 140 → 143 → **132** | 69 → 43 → 49 → 49 → **52** | 3 → 1 → 1 → 1 → **2** | **Fits with a pattern**: state-aware role read, arrival loop and stale-screen check |
+| Shared workaround files | 48 → 0 → 0 → 0 → **0** | | | |
+| **Total** | **1,215 → 946 → 944 → 976 → 926** | **239 → 204 → 214 → 213 → 214** | **15 → 2 → 3 → 5 → 5** | No rejected fit |
 
-| Scenario | v2 verdict | v3 verdict | v4 verdict | v5 verdict |
-| --- | --- | --- | --- | --- |
-| Booking | Fits with a pattern | Fits, with requested state | Fits as is | Fits as is |
-| Lobby | Fits with a fragile pattern | Fits | Fits as is | Fits with a child-ID lookup pattern |
-| Publishing | Fits with a pattern | Fits | Fits with orphan fallback | Fits with fallback plus child-ID lookup |
-| KYC, history | Fits with an expensive pattern | Fits with a cheaper pattern | Fits with manual history | Fits with the same history pattern |
-| KYC, second machine | Fits with a pattern | Fits with a pattern | Fits with access guards | Fits with the same guards |
-| Dispatch | Fits with a pattern; position does not fit | Fits with position on its own table | Fits with a row-aware role | Fits with an ID-based role read; position stays separate |
+| Scenario | v2 verdict | v3 verdict | v4 verdict | v5 verdict | v6 verdict |
+| --- | --- | --- | --- | --- | --- |
+| Booking | Pattern | Fits, requested state | As is | As is | Pattern for optional stale-screen check; core lifecycle fits as is |
+| Lobby | Fragile pattern | Fits | As is | Child-ID lookup pattern | Lifecycle-dependent link policy pattern |
+| Publishing | Pattern | Fits | Orphan fallback | Fallback plus child lookup | Fallback plus sender-row read; child lookup gone |
+| KYC history | Expensive pattern | Cheaper pattern | Manual history | Same history pattern | Same history pattern |
+| KYC second machine | Pattern | Pattern | Access guards | Same guards | Same guards |
+| Dispatch | Pattern; position did not fit | Position on its own table | Row-aware role | ID-based role read | Same read plus app-side stale-screen check |
 
 ### Counting honestly
 
-`npm run measure` reads the pinned **v4 commit `8442a6436391127fb9464b791d15c261ef653053`**, HEAD before this port, and the corresponding working files. There were no existing changes in `scenarios-b/` at task start. It preserves v4's file sets and excludes blanks and comment-only lines; imports, braces and types count. The v2 and v3 figures are carried forward from v4's README, not newly executed versions. v4 is re-counted, not run against its incompatible v5 library. These are source and correctness comparisons, not a v4/v5 latency benchmark.
+`scripts/measure.ts` was pinned to task-start **HEAD `5bba9a04aa52ac1ae22e08bf2d044b93a44b31d9`** before port edits. Its `scenarios-b/` tree was clean. The script reads only that folder's pinned v5 sources and working v6 sources, using the same file sets, line filter and TypeScript printer as v5. Imports, types and braces count; blanks and comment-only lines do not. v2 through v4 figures and old verdicts are carried forward from the v5 README. Only v5 is recounted here; older runtimes were not re-executed.
 
-Tests, generated code, tooling, schema, shared builders/catalog and the library are outside the main totals. Shared schema/catalog/builders are **79/20/8 lines in v4**, **79/23/8 in v5**. Including them gives **1,265 → 1,299**, an increase of 34. No application schema or index was added for the port. The library's own table/index changes arrive through the existing `...machineTables` import.
+Tests, fixtures, generated code, tooling, schema, shared builders/catalog and the library are outside the main totals. Shared schema/catalog/builders are **79/23/8 in v5**, **79/25/8 in v6**. Including them gives **1,299 → 1,252**, down 47. No schema changes were needed, including no change to state unions or application indexes. `...machineTables` continues to import the library's own tables.
 
-| Machine files plus endpoints through the same TypeScript printer | v4 | v5 | Change |
+| Machine files plus endpoints through the same TypeScript printer | v5 | v6 | Change |
 | --- | ---: | ---: | ---: |
-| Booking | 158 | 162 | +4 |
-| Lobby | 195 | 199 | +4 |
-| Publishing | 217 | 226 | +9 |
-| KYC, history | 234 | 240 | +6 |
-| KYC, second machine | 90 | 96 | +6 |
-| Dispatch | 185 | 187 | +2 |
-| **Total** | **1,079** | **1,110** | **+31** |
+| Booking | 162 | 157 | -5 |
+| Lobby | 199 | 196 | -3 |
+| Publishing | 226 | 215 | -11 |
+| KYC history | 240 | 228 | -12 |
+| KYC second machine | 96 | 90 | -6 |
+| Dispatch | 187 | 180 | -7 |
+| **Total** | **1,110** | **1,066** | **-44** |
 
-The printer is the same as v4's, including its preservation of some multiline object layout. It is a formatting cross-check, not a token count or a claim of perfectly canonical formatting. Event labels now live in maps, including readable wrapped maps, so neither count should be sold as pure semantic complexity.
+The printer preserves some multiline object layout. This is a formatting cross-check, not a token count or a canonical semantic size. `measure` also counts **57 → 0 dedicated presentation lines**. Inline state declarations still occupy a line after their label is removed, so they are not counted as removed lines. Against the total raw reduction of 49, the other source changes net **eight extra lines**. There is no page in this test app, so I did not invent replacement UI maps and hide their cost.
 
-The outside-machine convention is unchanged: ordinary auth, data queries and the position table are not workarounds; create followed by a step is not itself counted. The two new child queries are counted because they replace information v4's step result supplied. They remain inside the same transaction and use existing indexes, without casts. Each assumes the declared step creates exactly one child and returns its newest indexed row. This is not a generic solution for multiple child types or fan-out creation.
+The outside-machine convention stays the same: ordinary auth, data queries, the position table and create-then-init are not workarounds. Replacing information or behavior the library used to supply is a workaround. Machine-internal guards and fallback branches are costs, but not counted as outside-machine workarounds.
 
-| Outside-machine fragment | Count, v4 → v5 | Code lines, v4 → v5 | Evidence |
-| --- | --- | --- | --- |
-| Recover the player JOIN created | 0 → 1 | 0 → 3 | `lobby/functions.ts:newPlayer`, by_match |
-| Recover the revision EDIT created | 0 → 1 | 0 → 3 | `publishing/functions.ts:started`, by_post |
-| Suspended inquiry's second lookup and index | 1 → 1 | 5 → 5 | `kyc/functions.ts:byInquiry`, by_resumed_inquiry |
-| Provider receipts in app data | 1 → 1 | 3 → 3 | identityResult's two statements and identityEvents table |
-| Offer waiting orders on a non-machine driver's arrival | 1 → 1 | 1 → 1 | `dispatch/functions.ts:addDriver` |
-| **Total** | **3 → 5** | **9 → 15** | Fragments are subsets, not added to source totals again |
+| Outside-machine fragment | Count, v5 → v6 | Fragment code lines, v5 → v6 |
+| --- | --- | --- |
+| Booking's optional expected-state comparison | 0 → 1 | 0 → 1 |
+| Recover the player JOIN created | 1 → 0 | 3 → 0 |
+| Recover the revision EDIT created | 1 → 0 | 3 → 0 |
+| Suspended inquiry's second lookup and index | 1 → 1 | 5 → 5 |
+| Provider receipts and their table | 1 → 1 | 3 → 3 |
+| Offer waiting orders when a non-machine driver arrives | 1 → 1 | 1 → 1 |
+| Dispatch's optional expected-state comparison | 0 → 1 | 0 → 1 |
+| **Total** | **5 → 5** | **15 → 11** |
 
-The old string-ID extraction helpers disappeared while new typed lookup helpers appeared. Consequently endpoint LOC falls by one overall even though there are two additional database reads/patterns. v2's README did not give per-scenario workaround LOC; its 48 shared-file lines are preserved rather than inventing a baseline.
+These are the same narrow fragments, not whole helper files added to source totals twice. Each stale comparison is one long statement, but expanding its endpoint handler costs **three source lines** and one row read per supplied expectation. Both checks remain optional and transactional. Lobby and publishing now use `result.created.players` / `result.created.revisions`, typed by table, without child queries or ID casts. Birth wrappers also check that init actually created the required child before returning.
 
 ## The two worst findings, re-checked
 
-**The lobby's stuck winner stays fixed.** Both the public LEAVE endpoint and a plain `player.send` finish the match and deliver WON atomically. The winner is `won`. If an injected empty WON target recreates v2's stale `playing` winner, she can still LEAVE: the finished match refuses PLAYER_LEFT, the player ignores that refusal, and a `kind: "ignored"` history row records why. A downstream WON refusal still rolls the whole leave back. A public mutation that catches that exception now also rolls back its partial player write and subsequent name edit.
+**Lobby: the normal stuck winner stays fixed, with a new local policy pattern.** Public LEAVE and a plain `player.send` both finish the active match and deliver WON atomically. A downstream WON refusal rolls the leave back. A public mutation that catches that error still cannot commit the player's partial leave or its later name edit.
 
-Evidence in `convex/lobby/lobby.test.ts`: "a plain send can't skip the winner", "a match that refuses the news can't wedge the player", the nested WON refusal, and "catching a machine error in a public mutation cannot commit a partial leave". The host is now a role using `{ id, row }`'s ID, and a guest no longer gets START in inspect. No winner follow-up dispatcher exists outside the machine.
+A straight mechanical port would not preserve that invariant: v6's old `ignore` link would swallow the match's downstream WON error, commit the leave and leave an unfinished match. `player.ts` now uses a shared guarded list: `matchActive` selects rollback, otherwise ignore. The extra parent read, guard and three expanded diagram branches are a real v6 cost. A final or missing parent still cannot wedge a leaving player.
 
-**KYC self-approval is blocked, including the v4 public-mutation caveat.** Both KYC variants reject a user's provider event. The deployed public validator excludes it, the compiler refuses an unbranded ctx, and deliberate mistaken public mutations in `writes.fixture.ts` still throw `INTERNAL_ONLY` after a cast hides the type error. Both users remain identity_pending. An internal identityResult endpoint can approve them, but internal code still cannot send an admin's SUSPEND without passing the admin role check.
+An injected empty WON target can still produce a `playing` winner in a finished match. The library cannot prove a dynamic resolver found its intended receiver. The test confirms that player can LEAVE afterward and records the parent's refusal as ignored. This is recovery from deliberately broken wiring, not proof that empty targets are safe.
 
-Evidence: `convex/kyc/kyc.test.ts`, "a user can't approve themselves" and "the internal brand never bypasses an admin's role check"; `convex/kyc/parallel.test.ts`, "the user's own steps are refused"; `convex/scenarios.check.ts`. The fixtures execute the actual public builder, not just `t.run`. The `internalCtx` helper is only used for legitimate direct library tests. Booking PAY has the same public/internal protection. v4's reliance on a lexical sendServer lint rule is gone.
+Evidence: `lobby.test.ts`, the plain-send winner, ended-match escape, active-match nested refusal, mechanical-ignore regression, missing-parent escape, wrong-table target and caught-public-error tests. There is no endpoint follow-up dispatcher.
 
-## Refusal policies, chosen per link
+**KYC: self-approval stays impossible in both variants, including from a public mutation.** Public endpoint validators exclude provider events. `send` requires the internal brand for them in types and at runtime. Deliberately mistaken public mutations, including destructured `send` with a cast, throw `INTERNAL_ONLY`; both users remain `identity_pending`. Internal provider endpoints can approve, but internal code still fails an admin role check without an admin identity.
 
-| Link | Policy | Why |
-| --- | --- | --- |
-| booking → booking OFFER | ignore | Cancelling/expiring frees its place even if lowered capacity refuses the next offer. Both timer branches must complete. |
-| match → player MATCH_STARTED | ignore | GO is a timer. Targets are filtered to ready players; an unexpected disagreement is diagnostic and cannot undo GO. |
-| match → player WON | rollback | Finishing and naming the winner must agree. This path is not reachable from GO's link chain. |
-| player → match PLAYER_LEFT | ignore | A player can leave a finished or missing match. Downstream exceptions still fail the transaction. |
-| post → revision POST_ARCHIVED | ignore | Archive is authoritative; an already-ended or missing child cannot undo it. |
-| post → revision SUPERSEDED | ignore | A scheduled publish reaches this link through post. v5 requires ignore transitively, including when the same post transition was reached manually. |
-| revision → post REVISION_PUBLISHED, manual PUBLISH | rollback | A manually published revision needs its post to accept it. |
-| revision → post REVISION_PUBLISHED, PUBLISH_DUE | ignore | A timer cannot roll back on refusal. Keep postOpen plus the discard fallback; otherwise an orphan can be called published. |
-| delivery → delivery DRIVER_FREE | ignore | Completing/returning a delivery is its own fact. Refusal by another waiting order must not undo it. |
+Evidence: `kyc.test.ts` and `parallel.test.ts` execute the real public builders in `writes.fixture.ts`, not just a fabricated internal ctx. `scenarios.check.ts` separately probes the compiler. Booking PAY retains the same boundary.
 
-The orphan test now uses **forced internal purge**, because a live post cannot be purged normally. The normal missing-parent path still discards its scheduled child. A separate fault-injection test forces postOpen true: the orphan becomes published, the timer is spent, and the ignored notification is recorded. v5 prevents the v4 permanent failed-refusal timer by rejecting rollback policies, but it has not made this invariant automatic. The fallback is still essential.
+## Refusal policies in this port
 
-## v4's ten gaps, re-tested one by one
-
-| v4 gap | v5 finding | Test or probe |
-| --- | --- | --- |
-| 1. Receiver-typed links | **Partly fixed.** Wrong-table targets now throw LINK_TARGET rather than behaving like a missing receiver. Targets/payloads still compile without receiver types. | lobby's "wrong-table link target" and "wrong payload" tests; scenarios.check's compiling wrongTarget |
-| 2. State-dependent roles | **Partly fixed.** Typed id removes dispatch's _id narrowing/normalization and permits a host role. row still has only birth fields in its type, so dispatch and host re-read it; KYC retains four active guards. | dispatch's inspect/other-driver test; lobby's host/guest inspect test; parallel KYC's suspended-user tests |
-| 3. Refusal and lifecycle recovery | **Partly fixed.** Policies are required, timer-chain rollback is rejected, overdueTimers exposes failed jobs. No parent/child purge cascade or declared recovery target. The orphan fallback remains. | booking's reduced-capacity expiry; lobby's nested refusal; publishing's forced-purge/fallback/fault-injection and thrown-effect/rearm tests; timer-chain catalog test |
-| 4. Same-kind after re-entry | **Fixed.** Explicit self-target restarts after. A fired stay-put after re-arms. Refused timers are spent and recorded, even with history off. | all three timer semantics tests in convex/timer-regression.test.ts |
-| 5. One sender per event | **Remains.** DISCARD/POST_ARCHIVED and OFFER/DRIVER_FREE remain separate names. | timer-regression's "event still cannot have two sender groups" definition test; generated revision/delivery diagrams |
-| 6. Start cannot create children | **Remains, stricter.** Starts cannot send either. Lobby creates empty then JOIN; publishing creates then EDIT then writes the draft. All are one transaction. | scenarios.check's start-create negative probe; lobby child-ID and publishing first-revision tests |
-| 7. History states | **Remains.** Seven SUSPEND edges from an as-const fragment; seven LIFT branches; two meanwhile provider branches; eight history guards; second inquiry lookup/index. | kyc's "history pattern's size", suspended-provider and restore/deadline tests |
-| 8. Shared effect/target correlation | **Remains.** resumeAnything compiles for seven targets; a wrong selected kind throws WRONG_STATE and rolls back. Cross-state spread fields now fail compilation, a separate improvement. | compiling resumeAnything, leakedDeadline negative probe, KYC wrong-branch test |
-| 9. State-dependent app-field immutability | **Remains.** The edit endpoint refuses live edits, but another guarded mutation can still patch published body. | publishing's "refuses a reschedule ... but not an edit to live content" test and compiling publishingShortcuts |
-| 10. Clock-only inspect reactivity | **Remains, live-tested.** After a slot starts, the real subscription still has its original NO_SHOW=false result; the desk's mutation succeeds using the current clock. | scripts/clock-inspect.ts against the local backend, plus booking's no-show guard test |
-
-`inspect` also now hides start-only events, validates supplied payloads, and runs guards that do not need payloads. KYC's VERIFY_EMAIL is needs_input without a token, RESEND is answered, and an invalid numeric token is INVALID_EVENT. Booking REQUEST and KYC SIGN_UP are absent from row inspectors. Birth endpoints use optional startEvents validators with the original fixed event as default, preserving existing callers.
-
-## v4's seven new problems, re-tested
-
-| v4 problem | v5 result and evidence |
+| Link | v6 policy and reason |
 | --- | --- |
-| 1. after re-entry regression | **Fixed**, timer-regression's self-target and stay-put assertions. The scenario countdown deadlines are deliberately retained. |
-| 2. Default rollback wedged timers | **Fixed for returned refusals by prohibiting that policy**, including downstream links. Publishing no longer has the old rollback reproduction; it now proves the orphan fallback and the ignored-link tradeoff. A thrown effect still fails, retains its timer and appears in overdueTimers; restore the effect and rearm successfully. |
-| 3. Ignore is narrow | **Remains.** The nested WON test still rolls back on downstream refusal, the payload test throws INVALID_EVENT, and the target test throws LINK_TARGET. No broad exception swallowing was added. |
-| 4. Safety moved to runtime/lint | **Partly fixed.** Public server sends are type/runtime errors again; targets have runtime table checks. Receiver contracts and shared target correlation remain runtime-only. |
-| 5. Constrained birth and caller rows; string created IDs | **Mixed.** Birth restrictions remain; callers gain a typed id but not typed live state. Untyped created IDs disappear by removing them entirely, which introduces the two counted lookup patterns. |
-| 6. Provider receipts became app work | **Remains.** identityEvents and transactional lookup/insert still handle duplicate webhooks. The duplicate test passes. No receipt retention helper was added locally. |
-| 7. Groups gone; history always written without pruning | **Partly fixed.** as-const fragments share source but expanded diagrams still have seven suspension edges. history:false disables unused step logs; pruneHistory works. Publishing's history/prune test and timer-refusal/purge diagnostics prove the controls. |
+| booking → booking OFFER | Ignore: cancellation/expiry stands even if capacity changed or the receiver fails. A failed offer is diagnostic and has no automatic retry. |
+| match → player MATCH_STARTED | Ignore: GO is a timer. Successful receivers start; a failed receiver can stay ready. No all-player atomicity is promised. |
+| match → player WON | Rollback: finishing the active match and naming its winner must agree. |
+| player → match PLAYER_LEFT | Rollback while parent is active, ignore once ended or missing. This preserves both winner atomicity and v2's escape from a finished match. |
+| post → revision POST_ARCHIVED | Ignore: archive is authoritative. A broken receiver can leave an open child and needs diagnosis. |
+| post → revision SUPERSEDED | **Rollback restored.** v6 permits it below a timer's isolated receiver. Updating the post and retiring its previous revision now agree. |
+| revision → post REVISION_PUBLISHED on manual PUBLISH | Rollback: the revision, post and previous revision succeed together. |
+| revision → post REVISION_PUBLISHED on PUBLISH_DUE | Ignore, required on the timer's own transition. Keep `postOpen` plus discard fallback. |
+| delivery → delivery DRIVER_FREE | Ignore: delivery/return stands even if a waiting order cannot be offered. |
 
-Step logs remain on for booking, match, player and revision because their existing tests explicitly read the audit trail. They are off for post, kyc, onboarding, access and delivery, whose lifecycle tests do not need those logs. Refused/ignored/purged diagnostics remain on. The internal prune endpoint is available; no retention schedule or policy is invented by this port.
+The orphan fallback is **still needed**. Forced internal purge does not cascade. With the real guard, a scheduled orphan becomes `discarded` and spends its timer. With that guard deliberately forced true, it becomes `published` without a post, records `ignored`, and spends its timer. Isolation does not choose a valid business recovery state.
 
-## Still missing, ranked by spread
+A second fault test throws during SUPERSEDED after writing the old revision's body. That body write and the post's go-live change roll back together, while the timed new revision remains `published`. The post still points at the old revision. The timer has succeeded and is no longer available to `rearmTimer`. The diagnostic is the only recovery lead.
 
-Frequency counts distinct scenarios, with both KYC variants counted once. Ties preserve the earlier ranking where possible. These are proposed library changes, not changes made here.
+## v5's ten gap assessments, re-tested one by one
 
-| Rank | Remaining gap and frequency | Library change needed |
+These retain the numbering of the earlier gaps that v5 assessed.
+
+| Gap | v6 result | Evidence |
 | --- | --- | --- |
-| 1 | **Receiver contracts, 4/5:** all linking scenarios still lose receiver payload/ID types. Runtime validation is better, but the compiler accepts the mistakes. | Bind targets to Id<receiverTable> and payload to the exact receiver event, via a catalog-aware defineLinks if inline inference cannot do it. Keep runtime checks. |
-| 2 | **Typed current rows in roles, 3/5:** dispatch and lobby fetch their state by id; KYC checks access on four transitions. | Make caller args a discriminated birth/live union: birth fields with id absent, or full typed row/state with id present. |
-| 3 | **Lifecycle/refusal recovery, 3/5:** reduced-capacity offers, missing/ended matches, orphan publishing still require deliberate policies. Thrown timer effects need operator diagnosis/retry. | Declare a receiver-refusal outcome or recovery transition, including a timer-safe fallback, and lifecycle cleanup or a child-aware purge precondition. Add structured failure causes and abandon/recover support alongside rearm. |
-| 4 | **Several senders for one event, 2/5:** publishing and dispatch repeat the same behavior under different names. | Allow a single event contract to name several permitted sender groups, checked at delivery. |
-| 5 | **Birth with children, 2/5:** lobby and publishing still bootstrap after birth. | Decide all starts first, insert/allocate the parent, then allow typed child creation with its id, keeping atomic rollback and sibling-machine admission. |
-| 6 | **Child IDs/results, 2/5, new:** clients need the player/revision a step created. | An optional typed effect result or typed created-ID return contract. A history lookup is not an adequate replacement for returning a newly created child to its caller. |
-| 7 | **History targets, 1/5:** seven restore guards/targets and the suspended inquiry path remain. | At minimum pass the selected target to guards. A typed remembered-state target/helper needs an explicit timer policy and queryable remembered identity. |
-| 8 | **Effect/target correlation, 1/5:** shared resume can return the wrong union member statically. | Discriminate branch args and return contracts, or supply a typed restore helper; retain runtime kind validation. |
-| 9 | **App-field immutability, 1/5:** live revision content can be changed outside its endpoint. | Opt-in state-dependent field policies/invariants, or a documented requirement to route immutable content through machine events. |
-| 10 | **Clock-only readiness, 1/5:** inspect cannot wake itself when a guard's clock boundary passes. | Document the limit and return a recheckAt hint, or model a scheduled readiness event explicitly. |
-| 11 | **Provider receipt operations, 1/5:** KYC owns deduplication and unbounded receipts. | Optional provider-boundary receipt/retention helpers. Ordinary transactional app data remains a reasonable alternative. |
+| 1. Receiver-typed links | **Partly improved, not closed.** Plain strings fail typing; payload contracts disappear entirely. Any app table's ID still satisfies any resolver, so a player ID can target match. `from.id` remains a string. | Compiling `wrongTarget`, failing `untypedTarget`, runtime LINK_TARGET test with ignore selected; machine-payload definition refusal. |
+| 2. State-dependent roles | **Remains.** Caller row types still expose birth fields, not live state. Dispatch and host re-read by typed id. Parallel KYC keeps four active guards. | Driver/other-driver inspect and auth tests, host/guest inspect, suspended-user tests. |
+| 3. Refusal and lifecycle recovery | **Partial improvement.** Receiver exceptions now isolate; transitive rollback prohibition is gone. No inbound-reference check/cascade, recovery target or ignored-delivery retry. Orphan fallback remains. | OFFER write-then-throw isolation; forced purge; orphan fault; nested supersession fault; timer effect failure/rearm. |
+| 4. Same-kind after renewal | **Deleted API, preserved scenarios.** Self-target is now an error. A stay keeps after; a fired stay-put after is periodic; a refused timer is spent and recorded. Existing at fields supply renewal without new schema data. | Timer regressions, self-target compiler/definition probes, both KYC resend tests and dispatch's fresh second/third deadlines. |
+| 5. One sender per event | **Remains.** DISCARD/POST_ARCHIVED and OFFER/DRIVER_FREE still need different names. | Two-sender definition test; generated revision/delivery diagrams. |
+| 6. Start cannot create children | **Remains.** Lobby creates empty then JOIN; publishing creates then EDIT then writes draft content, all in one mutation. `created` fixes ID recovery, not birth orchestration. | Start-create compiler probe and endpoint lifecycle tests. |
+| 7. History states | **Remains.** Seven SUSPEND edges, seven LIFT targets, eight history guards, two meanwhile-provider branches and the second inquiry lookup/index. | History-size assertion, provider-while-suspended, restore/deadline tests. |
+| 8. Shared effect/target correlation | **Remains.** `resumeAnything` still compiles against seven possible targets. Returning the wrong selected kind throws WRONG_STATE and rolls back. | Compiling probe and KYC wrong-branch runtime test; cross-state-spread negative probe. |
+| 9. State-dependent app-field immutability | **Remains.** editRevision refuses live edits, but another guarded mutation can patch a published body. | Publishing write test and compiling publishingShortcuts. |
+| 10. Clock-only inspect reactivity | **Remains, live-retested.** A real subscription keeps NO_SHOW=false after slot start; an authorised mutation checks the current clock and succeeds. | `scripts/clock-inspect.ts` on 3260. |
 
-No scenario needs native parallel regions, entry/exit hooks or service invocation. The second KYC machine, transition effects and scheduled actions remain usable patterns. Lobby's 100-player limit, bounded revision scans, dispatch's first-20 waiting scan and never-reset passedOn are unchanged demo policies. Unit tests do not prove concurrent driver assignment, and this port does not claim they do.
+Inspect's Proxy deletion is a useful simplification. Required payloads are deterministically `needs_input` with `to: null` until supplied. KYC VERIFY_EMAIL does this, while RESEND runs its real guards; an invalid supplied token type is INVALID_EVENT. No-role inspect is now null, so tests and the real concurrency script use the correct customer/driver identity rather than reading timers anonymously. Timers no longer contain jobState; the branded overdue mutation supplies it.
 
-## Costs and new problems in v5
+## The seven older problems still tracked by v5
 
-**Removing created results costs these applications something real.** Two endpoints now do indexed reads to recover a child ID, adding two outside-machine patterns and six counted fragment lines. The public endpoint responses still return playerId/revisionId. Source LOC alone hides the extra read because the old casts and result extraction went away.
-
-**Mandatory ignore in timer chains weakens some atomic invariants.** The normal scheduled-publish fallback is safe. With its guard deliberately broken, v5 records an ignored missing-parent notification and leaves a revision published without a post. It prevents a permanent refusal wedge, but does not pick a correct recovery state. SUPERSEDED also has to ignore because the same post transition is reachable from a timer. The GO fan-out similarly cannot roll back a player's returned refusal. Those are explicit application responsibilities, not universal correctness wins.
-
-**One event label loses branch-specific wording.** Booking REQUEST can no longer say "Hold a place" versus "Join the waitlist", and revision SCHEDULE has one label for scheduling/rescheduling. Guards, list numbering and state data still distinguish the behavior, but this is a small presentation loss. It requires branch labels or richer inspect outcomes if a UI needs those words.
-
-| Extra rule | Actual cost here |
+| Problem | v6 finding |
 | --- | --- |
-| Internal brand | A mechanical builder change and branded direct-test setup. Existing payment/provider/dispatch endpoints were already internal, so no new production wrapper or schema field. It fixes self-approval from a mistaken public mutation. Internal code still passes role checks. |
-| Required refusal policy | Explicit policy fields on every link. More decisions and a small source increase, with meaningful semantic changes on GO, scheduled publication and its supersession chain. Direct and transitive rollback probes reject invalid timer policies. |
-| Rethrow caught machine errors | No production endpoint relied on swallowing machine errors, so no application workaround. The new public caught-leave test proves rollback. Returning a rejection after catching an unexpected machine error is intentionally unavailable; check foreseeable missing data before calling. Raw builders/t.run are outside this guarantee. |
-| purge | No ordinary scenario endpoint used remove. The deletion tests now need an internal ctx and force for an active parent. Archiving before normal purge withdraws children; forced purge does not cascade, so the orphan fallback is still needed. No extra production purge endpoint was added. |
+| 1. after re-entry regression | v5's re-entry solution is removed. The three duration/countdown fields already use at and still work. No new application field. |
+| 2. Rollback wedged timers | Direct timer links still require ignore. Downstream rollback is now allowed and tested with scheduled supersession. A thrown timer's own effect still retains a failed timer, visible through overdueTimers and recoverable by rearm. An ignored receiver failure spends the sender's timer instead. |
+| 3. Ignore was narrow | **Changed deliberately.** Receiver errors and downstream rollback refusals isolate. Wrong target IDs and resolver errors happen in the sender before isolation and still throw. Payload delivery errors disappear with the payload API. Broad swallowing creates the new lobby policy cost. |
+| 4. Safety moved to runtime/lint | Public server sends remain type/runtime errors. Wrong receiver table and shared target correlation remain runtime-only. Operator branding is enforced at runtime but missing from its method signatures. |
+| 5. Constrained birth/caller rows and string created IDs | Birth and caller-row limits remain. **Created IDs fixed** by typed arrays keyed by table; both endpoint lookup workarounds are gone. `from.id` is still untyped. |
+| 6. Provider receipts became app work | **Remains.** identityEvents and transactional dedupe still prevent redelivery. No retention helper or invented local retention policy. |
+| 7. Groups gone; history controls | Shared as-const fragments remain, with expanded diagrams. v5's history:false and pruneHistory still work; refused/ignored/purged diagnostics survive. |
 
-The retained `at` deadlines are not evidence of an unfixed v5 timer bug: both email_unverified states still expose expiresAt for a 15-minute countdown, with fresh-on-LIFT for history KYC and continuing expiry during parallel suspension; dispatch.offered exposes each driver's fresh 30-second deadline. v5 could express their durations with after, but that would throw away useful countdown data. A fired unchanged at deadline is one-shot, not periodic.
+Step history remains on for booking, match, player and revision, and off for post, kyc, onboarding, access and delivery. The prune endpoint has no new retention schedule. Normal purge still requires a final state; force remains an operator decision and does not cascade.
+
+## What the deletions cost
+
+| Deletion | Actual cost here |
+| --- | --- |
+| Re-entry | No new schema field or helper. Remove self-targets from two RESENDs, dispatch's two offered branches, and published → published. Move the existing at fields. The three duration countdowns and publishing's calendar publishAt remain. An app starting with only after would now need deadline data to renew it. |
+| Link payloads | Publishing replaces one typed revision payload with a sender-row lookup, ID normalization and missing-sender check: **five additional effect lines**, one extra read. It gets the ID from that typed row. Other four scenarios sent no payload and pay no application-data cost. The receiver depends on the sender's persisted schema instead of a payload contract. |
+| Labels/state labels | Saves 57 dedicated code lines here, but diagrams and refusal text now expose raw names such as checked_in and CHECK_IN. No runtime behavior loss. The existing branch-wording gap remains; a real page must own labels and per-branch language. Those maps are not included in this app's LOC because no UI exists. |
+| expectedState/stale | **A real behavior loss without a workaround.** A DELIVER from a screen that still showed assigned would be accepted once the row is picked_up. State-based event refusal does not reject that case. I retained both endpoints' optional expectedState fields and app-local stale result, with two comparison patterns and up to two added row reads. |
+| Effect runMutation/runQuery | No production callback used them, so no application workaround. New negative probes prove both absent. Receiver delivery goes through declared links. |
+| Public implementation | Production code did not use it. Fault-injection tests now capture callbacks through a Vitest-only mock of defineMachine. Deployed machines expose no seam; probes infer callback types through defineMachine's public third parameter. |
+
+The added readonly/freeze rule catches a real nested remembered-state mutation, rolls back and preserves the old KYC state. No scenario relied on mutating callback inputs. The public caught-leave test still proves the rethrow after a step begins writing. Operator wiring adds the internal custom builder to machines.ts, and overdueTimers is now a mutation; no extra production endpoint was needed beyond the existing operator module.
+
+## Still missing, ranked
+
+I rank correctness/recovery first, then breadth and application cost. These are requested library changes, not edits to the root library.
+
+| Rank | Missing behavior | Library change needed |
+| --- | --- | --- |
+| 1 | **Observable recovery for isolated failures.** A cancel can leave a free slot unoffered; a timed revision can say published while the post disagrees. Lobby needs an extra parent-sensitive policy to keep downstream bugs visible. | Separate returned-refusal and thrown-error policies; provide structured ignored failure codes and a declared recovery/retry outcome. A receiver-only rearm or durable delivery record is needed after the sender's timer is spent. |
+| 2 | **Receiver-table and sender-ID typing**, all four linking stories. Payload removal closes payload mismatch by deleting it, not target correctness. | Catalog-aware resolver typing to Id<receiverTable>, and typed from.id keyed by sender. Keep runtime checks. |
+| 3 | **Typed live rows in callers**, lobby/dispatch, plus repeated sibling access guards in KYC. | Discriminate birth args from live-row args, exposing the full row/state for live role checks. |
+| 4 | **Lifecycle ownership**, especially publishing purge/orphans. | Opt-in parent/child ownership, inbound-reference purge preconditions or declared child cleanup. Force should remain explicit. |
+| 5 | **More than one sender per event**, publishing and dispatch. | Permit several sender groups for a single event name, with payload rules appropriate to each group and runtime sender checks. |
+| 6 | **Children at birth**, lobby and publishing. | Admit all starts, allocate/insert the parent, then permit declared child creation with its ID, preserving one-transaction rollback and sibling admission. |
+| 7 | **Optional compare-and-send**, booking and dispatch. | An opt-in expected state/revision precondition on send, evaluated transactionally, or a documented library helper with a typed stale outcome. The current rejection rules are insufficient. |
+| 8 | **Remembered-state restore and selected-target correlation**, KYC. | A typed restore helper or target-discriminated effect contract, with explicit timer restore policy and queryable remembered identity. Keep runtime kind validation. |
+| 9 | **State-dependent app-field protection**, publishing. | Opt-in field policies/invariants or immutable content through machine-owned state/events. |
+| 10 | **Clock-only readiness hints**, booking. | Return recheckAt metadata or model a scheduled readiness event; document that clock reads alone do not invalidate subscriptions. |
+| 11 | **Provider receipt operations**, KYC. | Optional transactional receipt and retention helpers, while keeping ordinary app data a supported approach. |
+| 12 | **Operator brand in method types.** Public callers compile despite runtime refusal. | Require StepCtx & InternalCtx on deliver, rearmTimer, overdueTimers and pruneHistory, as purge already does. |
+
+No scenario needs native parallel regions, entry/exit hooks or service invocation. Lobby's 100-player scan limit, bounded revision scans, dispatch's first-20 waiting scan and never-reset passedOn remain demo policies. Unit tests do not prove concurrent driver assignment. The real concurrency runs below cover booking only.
+
+## New problems and tradeoffs in v6
+
+1. **Ignore hides bugs I want to see.** OFFER's injected write-then-throw rolls back the price write, commits cancellation and leaves a waiter stranded. Scheduled supersession's injected throw rolls back the whole post receiver and old-revision write, but commits the new revision's published state. Both return sender success and only write ignored history. This is a meaningful change from v5's thrown-error behavior, not merely stronger isolation. The lobby guard is the smallest local pattern I found that preserves both old guarantees.
+2. **A successful timer can leave business work incomplete with no timer to retry.** The operator's overdue list does not include those ignored deliveries. History supplies diagnostics, not a retry queue. The orphan guard only handles a missing/archived parent, not an arbitrary receiver bug.
+3. **expectedState moved app complexity back out of the library.** Two checks and their optional stale responses remain outside results.send's validator shape. Direct library send no longer has that contract. The LOC saving from created is partly spent here.
+4. **Publishing now reads across the sender's schema.** from.id needs normalization, and goLive performs an extra row read. This is manageable here, but payload deletion is not free typing: the coupling moved into the receiver.
+5. **Operator signatures understate their new runtime precondition.** All four public calls deliberately compile in scenarios.check.ts, but the real public fixture returns INTERNAL_ONLY for each. No public/internal bypass was found.
+6. **Display words and timer job state disappeared from ordinary inspection.** The raw diagram/refusal names are less readable, and a page now needs operator data to distinguish a failed pending timer. This is an API/display cost, not a lifecycle regression. No-role null also required consumers to stop assuming an object.
+
+I did not benchmark v5 versus v6 latency. v6 introduces nested calls on ignore paths, but the real runs below are correctness checks on one version. No timing claim here is evidence of a speedup or slowdown.
 
 ## Checks and evidence
 
-Run from `/Users/m5-mike/dev/me/convex-native-v5/scenarios-b`:
+Run from `/Users/m5-mike/dev/me/convex-native-v6/scenarios-b`:
 
 ```bash
 npm run check
@@ -170,15 +188,16 @@ npx tsx scripts/concurrency.ts 100 10
 npx tsx scripts/clock-inspect.ts
 ```
 
-- `npm run check`: both TypeScript projects, **82 tests in 7 files**, local ESLint and generated diagram checks pass.
-- `npm run check:probes`: **36** expected-error directives independently removed in a temporary file, each producing a compiler error on the intended next line. Error messages were inspected; wrongTarget and resumeAnything deliberately compile. The temporary file is removed afterward.
-- `npm run measure`: reproduces the raw/printer, shared and outside-workaround figures above from the pinned v4 sources and current files.
-- `npm run diagrams`: regenerates all nine machine diagrams and the two linked views through the unchanged root `convex/lib/mermaid.ts`. Loading the catalog checks every link/create and timer chain; the removed checkLinks export is no longer used.
-- Local `convex dev`: deployment/codegen succeeded on **3260/3261**. The backend was stopped afterward.
-- `concurrency.ts 40 3`: **3 held, 37 waitlisted, 0 other**, 636 ms; then **3 concurrent cancels, 3 offered, 34 waiting**.
-- `concurrency.ts 100 10`: **10 held, 90 waitlisted, 0 other**, 1,100 ms; then **10 concurrent cancels, 10 offered, 80 waiting**. The two runs used separate slots on the same local backend. These timings are not a version speed comparison.
-- `clock-inspect.ts`: a real WebSocket subscription stayed cached at **one update, NO_SHOW=false after slot start**; the authorised desk mutation then succeeded. The unimpersonated operator call still failed the desk role check.
-- `git diff --check -- scenarios-b/`: passes. No commits or git mutations outside this folder.
+- `npm run check`: both TypeScript projects, **98 tests in seven files**, ESLint and generated diagram freshness pass. I also ran `npm run typecheck`, `npm test` and `npm run lint` directly during the port.
+- `npm run check:probes`: **41** expected-error directives independently removed, each causing a compiler error on its intended next line. wrongTarget, resumeAnything and publicOperatorsCompile intentionally compile. The temporary audit file is removed afterward.
+- `npm run measure`: reproduces the raw/printer/shared/workaround/presentation figures above against pinned v5, without running v5 against v6.
+- `npm run diagrams`: regenerates nine machine diagrams and two linked views using the unchanged root renderer. The README blocks and docs/diagrams.md are checked by check.
+- Local `convex dev`: deployed and generated code on **3260/3261**; stopped afterward. No schema change in source. The fresh local database installed the existing schema/indexes.
+- `concurrency.ts 40 3`: **3 held, 37 waitlisted, 0 other**, 135 ms; then **3 concurrent cancels, 3 offered, 34 waiting**.
+- `concurrency.ts 100 10`: **10 held, 90 waitlisted, 0 other**, 507 ms; then **10 concurrent cancels, 10 offered, 80 waiting**. Separate slots, one backend, no version timing comparison.
+- `clock-inspect.ts`: real WebSocket subscription stayed at **one update, NO_SHOW=false after slot start**. An unimpersonated call failed the desk role; the authorised desk mutation succeeded using the current clock.
+- The first concurrency-script run exposed its old anonymous-inspect assumption after creating/cancelling bookings. I changed the read to each customer's identity, then reran both sizes successfully. This was a harness compatibility failure, not overbooking.
+- `git diff --check -- scenarios-b/`: passes. No commits or git mutations, no library changes, and no work in scenarios-a.
 
 ## Generated scenario diagrams
 
@@ -192,31 +211,31 @@ A guarded start chooses a hold or the waitlist. Timers release holds/offers, and
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Held" as held
-  state "Waitlisted" as waitlisted
+  state "held" as held
+  state "waitlisted" as waitlisted
   waitlisted : joinedAt
-  state "Offered a place" as offered
+  state "offered" as offered
   offered : offeredAt
-  state "Confirmed" as confirmed
+  state "confirmed" as confirmed
   confirmed : paymentId, paid
-  state "Checked in" as checked_in
+  state "checked_in" as checked_in
   checked_in : paymentId, checkedInAt
-  state "Completed" as completed
+  state "completed" as completed
   completed : paymentId, completedAt
-  state "No-show" as no_show
+  state "no_show" as no_show
   no_show : paymentId, markedAt
-  state "Cancelled" as cancelled
+  state "cancelled" as cancelled
   cancelled : refunded, cancelledAt
-  state "Expired" as expired
+  state "expired" as expired
   expired : lapsed
   [*] --> held : REQUEST (customer) [1. placeFree, nobodyWaiting]
   [*] --> waitlisted : REQUEST (customer) [else] / joinWaitlist
-  held --> confirmed : PAY (server) / confirm
+  held --> confirmed : PAY(paymentId) (server) / confirm
   held --> expired : HOLD_LAPSED after 10 minutes / lapse, sends OFFER to booking (ignore)
   held --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (ignore)
   waitlisted --> offered : OFFER from booking [placeFree, firstInLine] / offerPlace
   waitlisted --> cancelled : CANCEL (customer) / cancel
-  offered --> confirmed : PAY (server) / confirm
+  offered --> confirmed : PAY(paymentId) (server) / confirm
   offered --> expired : OFFER_LAPSED after 15 minutes / lapse, sends OFFER to booking (ignore)
   offered --> cancelled : CANCEL (customer) / cancel, sends OFFER to booking (ignore)
   confirmed --> checked_in : CHECK_IN (desk) / checkIn
@@ -232,26 +251,26 @@ stateDiagram-v2
 
 ### 7. Lobby and match
 
-The parent owns admission, host handover, countdown and winner selection. Player machines handle readiness/leave/win. Starting and naming a winner are atomic declared links.
+The parent owns admission, host handover, countdown and winner selection. Player machines handle readiness/leave/win. Starting uses isolated deliveries. Active-match leaves and naming a winner are atomic rollback links; a finished or missing parent uses ignore.
 
 <!-- diagram match -->
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Empty" as empty
-  state "Waiting for players" as waiting
+  state "empty" as empty
+  state "waiting" as waiting
   waiting : host
-  state "Counting down" as countdown
+  state "countdown" as countdown
   countdown : host
-  state "In progress" as in_progress
+  state "in_progress" as in_progress
   in_progress : startedAt
-  state "Finished" as finished
+  state "finished" as finished
   finished : winner, finishedAt
-  state "Abandoned" as abandoned
+  state "abandoned" as abandoned
   abandoned : abandonedAt
   [*] --> empty : CREATE (anyone)
-  empty --> waiting : JOIN (anyone) / seatHost, creates a player by SEAT
-  waiting --> waiting : JOIN (anyone) [hasRoom] / seatPlayer, creates a player by SEAT
+  empty --> waiting : JOIN(name) (anyone) / seatHost, creates 1+ player by SEAT
+  waiting --> waiting : JOIN(name) (anyone) [hasRoom] / seatPlayer, creates 1+ player by SEAT
   waiting --> countdown : START (host) [enoughPlayers, everyoneReady] / startCountdown
   waiting --> abandoned : PLAYER_LEFT from player [1. nobodyLeft] / abandon
   waiting --> waiting : PLAYER_LEFT from player [else] / passHost
@@ -269,20 +288,23 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Joined" as joined
-  state "Ready" as ready
-  state "Playing" as playing
-  state "Won" as won
+  state "joined" as joined
+  state "ready" as ready
+  state "playing" as playing
+  state "won" as won
   won : wonAt
-  state "Left" as left
+  state "left" as left
   left : leftAt
   [*] --> joined : SEAT from match
   joined --> ready : READY (anyone)
-  joined --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (ignore)
+  joined --> left : LEAVE (anyone) [1. matchActive] / leave, sends PLAYER_LEFT to match (rollback)
+  joined --> left : LEAVE (anyone) [else] / leave, sends PLAYER_LEFT to match (ignore)
   ready --> playing : MATCH_STARTED from match
-  ready --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (ignore)
+  ready --> left : LEAVE (anyone) [1. matchActive] / leave, sends PLAYER_LEFT to match (rollback)
+  ready --> left : LEAVE (anyone) [else] / leave, sends PLAYER_LEFT to match (ignore)
   playing --> won : WON from match / win
-  playing --> left : LEAVE (anyone) / leave, sends PLAYER_LEFT to match (ignore)
+  playing --> left : LEAVE (anyone) [1. matchActive] / leave, sends PLAYER_LEFT to match (rollback)
+  playing --> left : LEAVE (anyone) [else] / leave, sends PLAYER_LEFT to match (ignore)
   won --> [*]
   left --> [*]
 ```
@@ -296,22 +318,22 @@ Posts own their live revision. Revisions own review and publication deadlines. A
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Never published" as draft
-  state "Published" as published
+  state "draft" as draft
+  state "published" as published
   published : live, publishedAt
-  state "Unpublished" as unpublished
+  state "unpublished" as unpublished
   unpublished : lastLive, unpublishedAt
-  state "Archived" as archived
+  state "archived" as archived
   archived : archivedAt
   [*] --> draft : CREATE (anyone)
   draft --> published : REVISION_PUBLISHED from revision / goLive
-  draft --> draft : EDIT (anyone) [noOpenRevision] / startOver, creates a revision by OPEN
+  draft --> draft : EDIT (anyone) [noOpenRevision] / startOver, creates 1+ revision by OPEN
   draft --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision (ignore)
-  published --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision (ignore)
-  published --> published : EDIT (anyone) [noOpenRevision] / openRevision, creates a revision by OPEN
+  published --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision (rollback)
+  published --> published : EDIT (anyone) [noOpenRevision] / openRevision, creates 1+ revision by OPEN
   published --> unpublished : UNPUBLISH (anyone) / unpublish
   published --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision (ignore)
-  unpublished --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision (ignore)
+  unpublished --> published : REVISION_PUBLISHED from revision / goLive, sends SUPERSEDED to revision (rollback)
   unpublished --> published : REPUBLISH (anyone) / republish
   unpublished --> archived : ARCHIVE (anyone) / archive, sends POST_ARCHIVED to revision (ignore)
   archived --> [*]
@@ -322,16 +344,16 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Draft" as draft
-  state "In review" as in_review
+  state "draft" as draft
+  state "in_review" as in_review
   in_review : submittedAt
-  state "Scheduled" as scheduled
+  state "scheduled" as scheduled
   scheduled : publishAt
-  state "Published" as published
+  state "published" as published
   published : publishedAt
-  state "Superseded" as superseded
+  state "superseded" as superseded
   superseded : publishedAt, supersededAt
-  state "Discarded" as discarded
+  state "discarded" as discarded
   discarded : discardedAt
   [*] --> draft : OPEN from post
   draft --> in_review : SUBMIT (anyone) / submit
@@ -339,9 +361,9 @@ stateDiagram-v2
   draft --> discarded : POST_ARCHIVED from post / discard
   in_review --> draft : REQUEST_CHANGES (anyone)
   in_review --> published : PUBLISH (anyone) / publish, sends REVISION_PUBLISHED to post (rollback)
-  in_review --> scheduled : SCHEDULE (anyone) [inFuture] / schedule
+  in_review --> scheduled : SCHEDULE(publishAt) (anyone) [inFuture] / schedule
   in_review --> discarded : POST_ARCHIVED from post / discard
-  scheduled --> scheduled : SCHEDULE (anyone) [inFuture] / schedule
+  scheduled --> scheduled : SCHEDULE(publishAt) (anyone) [inFuture] / schedule
   scheduled --> in_review : UNSCHEDULE (anyone) / submit
   scheduled --> published : PUBLISH (anyone) / publish, sends REVISION_PUBLISHED to post (rollback)
   scheduled --> published : PUBLISH_DUE at publishAt [1. postOpen] / publish, sends REVISION_PUBLISHED to post (ignore)
@@ -361,40 +383,40 @@ Suspension keeps a remembered state, including a provider result that arrives me
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Email not verified" as email_unverified
+  state "email_unverified" as email_unverified
   email_unverified : token, resends, expiresAt
-  state "Link expired" as link_expired
+  state "link_expired" as link_expired
   link_expired : resends
-  state "Email verified" as email_verified
+  state "email_verified" as email_verified
   email_verified : verifiedAt
-  state "Identity check pending" as identity_pending
+  state "identity_pending" as identity_pending
   identity_pending : inquiryId
-  state "Verified" as verified
+  state "verified" as verified
   verified : inquiryId, verifiedAt
-  state "Rejected" as rejected
+  state "rejected" as rejected
   rejected : inquiryId, reason, appealed
-  state "Appeal" as appeal
+  state "appeal" as appeal
   appeal : inquiryId, reason, message
-  state "Suspended" as suspended
+  state "suspended" as suspended
   suspended : reason, suspendedAt, resume
   [*] --> email_unverified : SIGN_UP (user) / sendFirstLink
-  email_unverified --> email_verified : VERIFY_EMAIL (user) [tokenMatches] / verifyEmail
+  email_unverified --> email_verified : VERIFY_EMAIL(token) (user) [tokenMatches] / verifyEmail
   email_unverified --> email_unverified : RESEND (user) [canResend] / sendLink
   email_unverified --> link_expired : LINK_EXPIRED at expiresAt / expireLink
-  email_unverified --> suspended : SUSPEND (admin) / suspend
+  email_unverified --> suspended : SUSPEND(reason) (admin) / suspend
   link_expired --> email_unverified : RESEND (user) [canResend] / sendLink
-  link_expired --> suspended : SUSPEND (admin) / suspend
+  link_expired --> suspended : SUSPEND(reason) (admin) / suspend
   email_verified --> identity_pending : START_IDENTITY (user) / startIdentity
-  email_verified --> suspended : SUSPEND (admin) / suspend
-  identity_pending --> verified : IDENTITY_APPROVED (server) [sameInquiry] / approve
-  identity_pending --> rejected : IDENTITY_DECLINED (server) [sameInquiry] / decline
-  identity_pending --> suspended : SUSPEND (admin) / suspend
-  verified --> suspended : SUSPEND (admin) / suspend
-  rejected --> appeal : APPEAL (user) [canAppeal] / appeal
-  rejected --> suspended : SUSPEND (admin) / suspend
+  email_verified --> suspended : SUSPEND(reason) (admin) / suspend
+  identity_pending --> verified : IDENTITY_APPROVED(inquiryId) (server) [sameInquiry] / approve
+  identity_pending --> rejected : IDENTITY_DECLINED(inquiryId, reason) (server) [sameInquiry] / decline
+  identity_pending --> suspended : SUSPEND(reason) (admin) / suspend
+  verified --> suspended : SUSPEND(reason) (admin) / suspend
+  rejected --> appeal : APPEAL(message) (user) [canAppeal] / appeal
+  rejected --> suspended : SUSPEND(reason) (admin) / suspend
   appeal --> verified : UPHOLD_APPEAL (admin) / upholdAppeal
   appeal --> rejected : DENY_APPEAL (admin) / denyAppeal
-  appeal --> suspended : SUSPEND (admin) / suspend
+  appeal --> suspended : SUSPEND(reason) (admin) / suspend
   suspended --> email_unverified : LIFT (admin) [1. was_email_unverified] / resume
   suspended --> link_expired : LIFT (admin) [2. was_link_expired] / resume
   suspended --> email_verified : LIFT (admin) [3. was_email_verified] / resume
@@ -402,8 +424,8 @@ stateDiagram-v2
   suspended --> verified : LIFT (admin) [5. was_verified] / resume
   suspended --> rejected : LIFT (admin) [6. was_rejected] / resume
   suspended --> appeal : LIFT (admin) [7. was_appeal] / resume
-  suspended --> suspended : IDENTITY_APPROVED (server) [resumesPending] / resultMeanwhile
-  suspended --> suspended : IDENTITY_DECLINED (server) [resumesPending] / resultMeanwhile
+  suspended --> suspended : IDENTITY_APPROVED(inquiryId) (server) [resumesPending] / resultMeanwhile
+  suspended --> suspended : IDENTITY_DECLINED(inquiryId, reason) (server) [resumesPending] / resultMeanwhile
 ```
 <!-- /diagram -->
 
@@ -415,26 +437,26 @@ Access suspension leaves onboarding in place. Its deadline continues while suspe
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Email not verified" as email_unverified
+  state "email_unverified" as email_unverified
   email_unverified : token, resends, expiresAt
-  state "Link expired" as link_expired
+  state "link_expired" as link_expired
   link_expired : resends
-  state "Email verified" as email_verified
+  state "email_verified" as email_verified
   email_verified : verifiedAt
-  state "Identity check pending" as identity_pending
+  state "identity_pending" as identity_pending
   identity_pending : inquiryId
-  state "Verified" as verified
+  state "verified" as verified
   verified : inquiryId, verifiedAt
-  state "Rejected" as rejected
+  state "rejected" as rejected
   rejected : inquiryId, reason, appealed
   [*] --> email_unverified : SIGN_UP (user) / sendFirstLink
-  email_unverified --> email_verified : VERIFY_EMAIL (user) [active, tokenMatches] / verifyEmail
+  email_unverified --> email_verified : VERIFY_EMAIL(token) (user) [active, tokenMatches] / verifyEmail
   email_unverified --> email_unverified : RESEND (user) [active, canResend] / sendLink
   email_unverified --> link_expired : LINK_EXPIRED at expiresAt / expireLink
   link_expired --> email_unverified : RESEND (user) [active, canResend] / sendLink
   email_verified --> identity_pending : START_IDENTITY (user) [active] / startIdentity
-  identity_pending --> verified : IDENTITY_APPROVED (server) [sameInquiry] / approve
-  identity_pending --> rejected : IDENTITY_DECLINED (server) [sameInquiry] / decline
+  identity_pending --> verified : IDENTITY_APPROVED(inquiryId) (server) [sameInquiry] / approve
+  identity_pending --> rejected : IDENTITY_DECLINED(inquiryId, reason) (server) [sameInquiry] / decline
   verified --> [*]
   rejected --> [*]
 ```
@@ -444,36 +466,36 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Active" as active
-  state "Suspended" as suspended
+  state "active" as active
+  state "suspended" as suspended
   suspended : reason, suspendedAt
   [*] --> active : SIGN_UP (user)
-  active --> suspended : SUSPEND (admin) / suspend
+  active --> suspended : SUSPEND(reason) (admin) / suspend
   suspended --> active : LIFT (admin)
 ```
 <!-- /diagram -->
 
 ### 10. Dispatch
 
-Offers choose one available driver transactionally. Each driver gets its own deadline. Position pings update driverLocations, never delivery state, and only the current trip's driver may send them. Expected-state checks survive those pings.
+Offers choose one available driver transactionally. Each driver gets its own deadline. Position pings update driverLocations, never delivery state, and only the current trip's driver may send them. An app-side expected-state check survives those pings.
 
 <!-- diagram delivery -->
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Ready for pickup" as ready_for_pickup
+  state "ready_for_pickup" as ready_for_pickup
   ready_for_pickup : passedOn
-  state "Offered to a driver" as offered
+  state "offered" as offered
   offered : expiresAt, driver, passedOn
-  state "Assigned" as assigned
+  state "assigned" as assigned
   assigned : driver
-  state "Picked up" as picked_up
+  state "picked_up" as picked_up
   picked_up : driver, pickedUpAt
-  state "Delivered" as delivered
+  state "delivered" as delivered
   delivered : driver, deliveredAt
-  state "Delivery failed" as failed_delivery
+  state "failed_delivery" as failed_delivery
   failed_delivery : driver, reason
-  state "Returned" as returned
+  state "returned" as returned
   returned : returnedAt
   [*] --> ready_for_pickup : CREATE (server) / ready
   ready_for_pickup --> offered : OFFER (server) [driverFree] / offerToNext
@@ -483,9 +505,9 @@ stateDiagram-v2
   offered --> ready_for_pickup : DECLINE (driver) [else] / passOn
   offered --> offered : NO_ANSWER at expiresAt [1. driverFree] / offerToNext
   offered --> ready_for_pickup : NO_ANSWER at expiresAt [else] / passOn
-  assigned --> picked_up : PICK_UP (driver) / pickUp
+  assigned --> picked_up : PICK_UP(lat, lng) (driver) / pickUp
   picked_up --> delivered : DELIVER (driver) / deliver, sends DRIVER_FREE to delivery (ignore)
-  picked_up --> failed_delivery : FAIL (driver) / fail
+  picked_up --> failed_delivery : FAIL(reason) (driver) / fail
   failed_delivery --> returned : RETURN (driver) / giveBack, sends DRIVER_FREE to delivery (ignore)
   delivered --> [*]
   returned --> [*]

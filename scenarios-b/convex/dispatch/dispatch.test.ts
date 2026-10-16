@@ -64,7 +64,7 @@ describe("dispatch", () => {
     await advance(d.t, OFFER_MS);
     // The timer chose: the next driver, with a fresh 30 seconds.
     expect(await d.state(pizza)).toEqual({ kind: "offered", driver: eli, passedOn: [dee], expiresAt: Date.now() + OFFER_MS });
-    const steps = await d.t.query(api.dispatch.functions.nextSteps, { deliveryId: pizza });
+    const steps = await d.t.withIdentity({ subject: eli }).query(api.dispatch.functions.nextSteps, { deliveryId: pizza });
     expect(steps!.timers).toMatchObject([{ event: "NO_ANSWER", dueAt: Date.now() + OFFER_MS }]);
     expect(await d.as(eli, pizza, { type: "DECLINE" })).toMatchObject({ status: "done", to: "ready_for_pickup" });
     // Both passed: it waits, though both are free. A second round is a policy
@@ -120,10 +120,10 @@ describe("dispatch", () => {
     const d = await setup("Dee", "Eli");
     const pizza = await d.order("Pizza");
     const steps = (subject: string) => d.t.withIdentity({ subject }).query(api.dispatch.functions.nextSteps, { deliveryId: pizza });
-    expect((await steps(d.drivers[1]))!.events).toEqual([]);
+    expect(await steps(d.drivers[1])).toBeNull();
     expect((await steps(d.drivers[0]))!.events.map((step) => step.event)).toEqual(["ACCEPT", "DECLINE", "PICK_UP", "DELIVER", "FAIL", "RETURN"]);
     await d.as(d.drivers[0], pizza, ACCEPT);
-    expect(await d.as(d.drivers[1], pizza, PICK_UP)).toMatchObject({ code: "not_allowed" });
+    expect(await d.as(d.drivers[1], pizza, PICK_UP)).toMatchObject({ code: "NOT_ALLOWED" });
     expect(await codeOf(d.as(d.drivers[0], pizza, { type: "OFFER" } as never))).toMatch(/Validator error/);
   });
 

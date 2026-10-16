@@ -8,14 +8,14 @@ import { player } from "./player";
 // Scenario 7, the parent. A lobby fills up, the host starts a 10-second
 // countdown once everyone's ready, and the match runs until one player is
 // left. JOIN is the match's step, and it creates the player (`creates`), so
-// the match hears of every arrival; the endpoint finds the new child by index. A
+// the match hears of every arrival; the result returns the new child ID. A
 // player's LEAVE tells the match (a link to `row.matchId`).
 //
 // Conditions over children are guards that count the players' rows. Which
 // branch of PLAYER_LEFT runs is decided after the leaving player's row is
 // saved, so the count already leaves them out. Starting the players and
 // telling the winner are declared links: the library sends them once the
-// match's row is saved, to the rows their `targets` finds.
+// match's row is saved, to the rows their resolver finds.
 
 export const COUNTDOWN_MS = 10_000;
 
@@ -39,15 +39,12 @@ export const match = defineMachine(
       nobodyLeft: "Players are still in the match.",
       oneLeft: "More than one player is still playing.",
     },
-    labels: { CREATE: "Create", JOIN: "Join", START: "Start", GO: "Go", PLAYER_LEFT: "A player leaves" },
     states: {
       start: { on: { CREATE: { to: "empty" } } },
       empty: {
-        label: "Empty",
         on: { JOIN: { to: "waiting", effect: "seatHost", creates: { machine: "player", event: "SEAT" } } },
       },
       waiting: {
-        label: "Waiting for players",
         on: {
           // No `to`: stays waiting, with a player more.
           JOIN: { guard: "hasRoom", effect: "seatPlayer", creates: { machine: "player", event: "SEAT" } },
@@ -59,7 +56,6 @@ export const match = defineMachine(
         },
       },
       countdown: {
-        label: "Counting down",
         timers: { GO: { after: COUNTDOWN_MS } },
         on: {
           GO: { to: "in_progress", effect: "startMatch", sends: [{ machine: "player", event: "MATCH_STARTED", onRefused: "ignore" }] },
@@ -71,7 +67,6 @@ export const match = defineMachine(
         },
       },
       in_progress: {
-        label: "In progress",
         on: {
           PLAYER_LEFT: [
             { to: "finished", guard: "oneLeft", effect: "finish", sends: [{ machine: "player", event: "WON", onRefused: "rollback" }] },
@@ -82,8 +77,8 @@ export const match = defineMachine(
           ],
         },
       },
-      finished: { label: "Finished" },
-      abandoned: { label: "Abandoned" },
+      finished: {},
+      abandoned: {},
     },
   },
   {
@@ -125,18 +120,16 @@ export const match = defineMachine(
     },
     links: {
       // Every ready player starts playing, once the match's row says so.
-      "player.MATCH_STARTED": {
-        targets: async ({ db, id }) =>
-          (
-            await db
-              .query("players")
-              .withIndex("by_match_state", (q) => q.eq("matchId", id).eq("state.kind", "ready"))
-              .take(100)
-          ).map((item) => item._id),
-      },
+      "player.MATCH_STARTED": async ({ db, id }) =>
+        (
+          await db
+            .query("players")
+            .withIndex("by_match_state", (q) => q.eq("matchId", id).eq("state.kind", "ready"))
+            .take(100)
+        ).map((item) => item._id),
       // The winner is the finished state's own data: the step can't finish
       // without naming her, and the library tells her.
-      "player.WON": { targets: ({ next }) => next.winner },
+      "player.WON": ({ next }) => next.winner,
     },
   },
 );

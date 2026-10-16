@@ -73,47 +73,36 @@ export const kyc = defineMachine(
       was_appeal: "It wasn't under appeal.",
       resumesPending: "It wasn't waiting for that identity check.",
     },
-    labels: {
-      SIGN_UP: "Sign up", VERIFY_EMAIL: "Click the link", RESEND: "Resend", START_IDENTITY: "Check identity", APPEAL: "Appeal", SUSPEND: "Suspend",
-      LIFT: "Lift", UPHOLD_APPEAL: "Uphold", DENY_APPEAL: "Deny", IDENTITY_APPROVED: "Approved", IDENTITY_DECLINED: "Declined",
-      LINK_EXPIRED: "Link expires",
-    },
     states: {
       start: { on: { SIGN_UP: { to: "email_unverified", effect: "sendFirstLink" } } },
       email_unverified: {
-        label: "Email not verified",
         timers: { LINK_EXPIRED: { at: "expiresAt" } },
         on: {
           VERIFY_EMAIL: { to: "email_verified", guard: "tokenMatches", effect: "verifyEmail" },
           // Keep the fresh deadline as data for the email-link countdown.
-          RESEND: { to: "email_unverified", guard: "canResend", effect: "sendLink" },
+          RESEND: { guard: "canResend", effect: "sendLink" },
           LINK_EXPIRED: { to: "link_expired", effect: "expireLink" },
           ...suspend,
         },
       },
       link_expired: {
-        label: "Link expired",
         on: { RESEND: { to: "email_unverified", guard: "canResend", effect: "sendLink" }, ...suspend },
       },
       email_verified: {
-        label: "Email verified",
         on: { START_IDENTITY: { to: "identity_pending", effect: "startIdentity" }, ...suspend },
       },
       identity_pending: {
-        label: "Identity check pending",
         on: {
           IDENTITY_APPROVED: { to: "verified", guard: "sameInquiry", effect: "approve" },
           IDENTITY_DECLINED: { to: "rejected", guard: "sameInquiry", effect: "decline" },
           ...suspend,
         },
       },
-      verified: { label: "Verified", on: { ...suspend } },
+      verified: { on: { ...suspend } },
       rejected: {
-        label: "Rejected",
         on: { APPEAL: { to: "appeal", guard: "canAppeal", effect: "appeal" }, ...suspend },
       },
       appeal: {
-        label: "Appeal",
         on: {
           UPHOLD_APPEAL: { to: "verified", effect: "upholdAppeal" },
           DENY_APPEAL: { to: "rejected", effect: "denyAppeal" },
@@ -121,7 +110,6 @@ export const kyc = defineMachine(
         },
       },
       suspended: {
-        label: "Suspended",
         on: {
           LIFT: [
             lift("email_unverified"),

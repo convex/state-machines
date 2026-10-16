@@ -60,7 +60,7 @@ await Promise.all(
   ),
 );
 const kinds = await Promise.all(
-  results.map(async ({ id }) => (await admin.query(api.booking.functions.nextSteps, { bookingId: id }))!.kind),
+  results.map(async ({ id, customer }) => (await client(customer).query(api.booking.functions.nextSteps, { bookingId: id }))!.kind),
 );
 const offered = kinds.filter((kind) => kind === "offered").length;
 const waiting = kinds.filter((kind) => kind === "waitlisted").length;

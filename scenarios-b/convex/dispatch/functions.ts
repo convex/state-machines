@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { compareValues, ConvexError, v } from "convex/values";
 import { query } from "../_generated/server";
 import { internalMutation, mutation } from "../functions";
 import { delivery, track, waiting } from "./delivery";
@@ -32,7 +32,11 @@ export const createDelivery = internalMutation({
 // The driver's app. `expectedState` is the state it last showed.
 export const driverSends = mutation({
   args: { deliveryId: v.id("deliveries"), event: delivery.events.driver, expectedState: v.optional(deliveryState) },
-  handler: async (ctx, { deliveryId, event, expectedState }) => await delivery.send(ctx, deliveryId, event, { expectedState }),
+  handler: async (ctx, { deliveryId, event, expectedState }) => {
+    // Keep the app's stale-screen check now that v6 no longer supplies one.
+    if (expectedState && compareValues((await ctx.db.get("deliveries", deliveryId))?.state ?? null, expectedState) !== 0) return { status: "stale" as const };
+    return await delivery.send(ctx, deliveryId, event);
+  },
 });
 
 // The driver's live position, every few seconds, on a row of its own: a ping

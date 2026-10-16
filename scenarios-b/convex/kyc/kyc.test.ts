@@ -1,3 +1,4 @@
+import { callbacks } from "../../capture.setup";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
@@ -81,7 +82,7 @@ describe("email", () => {
     const old = await k.token();
     await advance(k.t, 10 * 60_000);
     await k.sendAll({ type: "RESEND" });
-    // The explicit deadline moves on resend, and remains useful countdown data in v5.
+    // The explicit deadline moves on resend, and remains useful countdown data in v6.
     expect(await k.state()).toMatchObject({ resends: 1 });
     expect(await k.timers()).toEqual([{ event: "LINK_EXPIRED", dueAt: Date.now() + LINK_MS }]);
     expect((await k.send({ type: "VERIFY_EMAIL", token: old })).status).toBe("rejected");
@@ -105,7 +106,7 @@ describe("email", () => {
     const asSam = k.t.withIdentity({ subject: "user_sam" });
     expect(await asSam.mutation(api.kyc.functions.send, { userId: k.userId, event: { type: "RESEND" } })).toEqual({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the user themselves can do that."],
     });
     expect((await k.state()).kind).toBe("email_unverified");
@@ -147,7 +148,7 @@ describe("identity", () => {
   test("the internal brand never bypasses an admin's role check", async () => {
     const k = await setup();
     const suspend = makeFunctionReference<"mutation", { id: typeof k.userId }>("writes.fixture:suspendFromInternal");
-    expect(await k.t.mutation(suspend, { id: k.userId })).toMatchObject({ status: "rejected", code: "not_allowed" });
+    expect(await k.t.mutation(suspend, { id: k.userId })).toMatchObject({ status: "rejected", code: "NOT_ALLOWED" });
     expect((await k.state()).kind).toBe("email_unverified");
   });
 
@@ -158,7 +159,7 @@ describe("identity", () => {
     await k.webhook("evt_1", "declined");
     expect(await k.state()).toMatchObject({ kind: "rejected", reason: "Blurry photo", appealed: false });
     await k.sendAll({ type: "APPEAL", message: "It's me, honest" });
-    expect(await k.send({ type: "DENY_APPEAL" })).toMatchObject({ code: "not_allowed", reasons: ["Only an admin can do that."] });
+    expect(await k.send({ type: "DENY_APPEAL" })).toMatchObject({ code: "NOT_ALLOWED", reasons: ["Only an admin can do that."] });
     await k.admin({ type: "DENY_APPEAL" });
     expect(await k.state()).toMatchObject({ kind: "rejected", appealed: true });
     expect(await k.send({ type: "APPEAL", message: "Again" })).toMatchObject({ reasons: ["This decision was already appealed."] });
@@ -175,7 +176,7 @@ describe("suspension, and going back to where it was", () => {
     await k.admin(SUSPEND);
     expect(await k.state()).toEqual({ kind: "suspended", reason: "Chargeback", suspendedAt: Date.now(), resume: verified });
     // Nothing else gets in while suspended.
-    expect(await k.send({ type: "START_IDENTITY" })).toMatchObject({ code: "not_accepted" });
+    expect(await k.send({ type: "START_IDENTITY" })).toMatchObject({ code: "NOT_ACCEPTED" });
     await k.admin(LIFT);
     expect(await k.state()).toEqual(verified);
 
@@ -237,9 +238,23 @@ describe("suspension, and going back to where it was", () => {
     await k.admin(SUSPEND);
     // The types accept any of the seven states here (scenarios.check.ts). v3
     // relabelled whatever came back; v4 checks the `kind` against the branch.
-    vi.spyOn(kyc.implementation.effects, "resume").mockImplementationOnce(async () => ({ kind: "rejected", inquiryId: "inq", reason: "x", appealed: false }));
+    vi.spyOn(callbacks(kyc).effects, "resume").mockImplementationOnce(async () => ({ kind: "rejected", inquiryId: "inq", reason: "x", appealed: false }));
     expect(await codeOf(k.send(LIFT, true))).toBe("WRONG_STATE");
     expect((await k.state()).kind).toBe("suspended");
+  });
+
+  test("a nested input mutation throws and cannot corrupt the remembered state", async () => {
+    const k = await setup();
+    await k.admin(SUSPEND);
+    const before = await k.state();
+    vi.spyOn(callbacks(kyc).effects, "resume").mockImplementationOnce(async (_ctx, { state }) => {
+      if (state.resume.kind !== "email_unverified") throw new Error("No remembered link.");
+      // Deliberately bypass Readonly: runtime freezing must cover nested data too.
+      (state.resume as { resends: number }).resends++;
+      return state.resume;
+    });
+    expect(await codeOf(k.send(LIFT, true))).toMatch(/read only|readonly|not writable/i);
+    expect(await k.state()).toEqual(before);
   });
 
   test("an agent's shortcuts, suspending or lifting by writing the state, are refused", async () => {

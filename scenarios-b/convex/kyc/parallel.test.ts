@@ -52,7 +52,7 @@ describe("suspension as a second machine on the row", () => {
     expect(await m.row()).toMatchObject({ onboardingState: before, accessState: { kind: "suspended", reason: "Chargeback" } });
     // Only an admin can: the role's check, before any guard.
     expect(await m.t.withIdentity(USER).run((ctx) => access.send(ctx, m.id, { type: "LIFT" }))).toMatchObject({
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only an admin can do that."],
     });
   });

@@ -9,8 +9,8 @@ import schema from "../schema";
 // A timeout and a decline take the same guarded list: offer to the next
 // free driver, or wait. Drivers' availability is ordinary app data.
 //
-// v5 restarts `after` on re-entry. Keep the explicit `at` deadline because
-// the driver's app can show that deadline as its countdown.
+// Moving the explicit `at` deadline gives each offer a fresh countdown.
+// v6 no longer permits re-entry to restart an `after` timer.
 
 export const OFFER_MS = 30_000;
 const freed = [{ machine: "delivery", event: "DRIVER_FREE", onRefused: "ignore" }] as const;
@@ -29,51 +29,42 @@ export const delivery = defineMachine(
       delivery: { DRIVER_FREE: {} },
     },
     guards: { driverFree: "No driver is free who hasn't already passed on it." },
-    labels: {
-      CREATE: "Create", OFFER: "Offer", DRIVER_FREE: "A driver comes free", ACCEPT: "Accept", DECLINE: "Decline", NO_ANSWER: "No answer",
-      PICK_UP: "Pick up", DELIVER: "Deliver", FAIL: "Cannot deliver", RETURN: "Back at the shop",
-    },
     states: {
       start: { on: { CREATE: { to: "ready_for_pickup", effect: "ready" } } },
       ready_for_pickup: {
-        label: "Ready for pickup",
         on: {
           OFFER: { to: "offered", guard: "driverFree", effect: "offerToNext" },
           DRIVER_FREE: { to: "offered", guard: "driverFree", effect: "offerToNext" },
         },
       },
       offered: {
-        label: "Offered to a driver",
         timers: { NO_ANSWER: { at: "expiresAt" } },
         on: {
           ACCEPT: { to: "assigned", effect: "assign" },
           DECLINE: [
-            { to: "offered", guard: "driverFree", effect: "offerToNext" },
+            { guard: "driverFree", effect: "offerToNext" },
             { to: "ready_for_pickup", effect: "passOn" },
           ],
           NO_ANSWER: [
-            { to: "offered", guard: "driverFree", effect: "offerToNext" },
+            { guard: "driverFree", effect: "offerToNext" },
             { to: "ready_for_pickup", effect: "passOn" },
           ],
         },
       },
       assigned: {
-        label: "Assigned",
         on: { PICK_UP: { to: "picked_up", effect: "pickUp" } },
       },
       picked_up: {
-        label: "Picked up",
         on: {
           DELIVER: { to: "delivered", effect: "deliver", sends: freed },
           FAIL: { to: "failed_delivery", effect: "fail" },
         },
       },
       failed_delivery: {
-        label: "Delivery failed",
         on: { RETURN: { to: "returned", effect: "giveBack", sends: freed } },
       },
-      delivered: { label: "Delivered" },
-      returned: { label: "Returned" },
+      delivered: {},
+      returned: {},
     },
   },
   {
@@ -116,10 +107,8 @@ export const delivery = defineMachine(
     links: {
       // The driver is already free and this delivery is saved. If there's
       // no eligible waiting order the declaration sends to nobody.
-      "delivery.DRIVER_FREE": {
-        targets: async ({ db, state }) =>
-          (await waiting(db)).find((item) => item.state.kind === "ready_for_pickup" && !item.state.passedOn.includes(state.driver))?._id ?? [],
-      },
+      "delivery.DRIVER_FREE": async ({ db, state }) =>
+        (await waiting(db)).find((item) => item.state.kind === "ready_for_pickup" && !item.state.passedOn.includes(state.driver))?._id ?? [],
     },
   },
 );

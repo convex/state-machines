@@ -1,4 +1,3 @@
-import { v } from "convex/values";
 import { defineMachine } from "../../../convex/lib/machine";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
@@ -8,7 +7,7 @@ import { revision } from "./revision";
 // Scenario 8, the parent. A post's state says which revision is live.
 // Editing starts a new draft revision (`creates`), and a revision that's
 // published tells the post, which makes it live and tells the one it
-// replaces: the link's `targets` reads it off the state the step left, so it's
+// replaces: the link's resolver reads it off the state the step left, so it's
 // the old live revision. Archiving withdraws the revisions still on their
 // way. All one transaction.
 //
@@ -28,18 +27,13 @@ export const post = defineMachine(
     callers: { anyone: "Anyone can." },
     events: {
       anyone: { CREATE: {}, EDIT: {}, UNPUBLISH: {}, REPUBLISH: {}, ARCHIVE: {} },
-      // The payload says which revision, typed: `from.id` is a plain string.
-      revision: { REVISION_PUBLISHED: { revision: v.id("revisions") } },
+      // Read the sender by `from.id`; the row supplies the typed revision ID.
+      revision: { REVISION_PUBLISHED: {} },
     },
     guards: { noOpenRevision: "A revision is already being written or reviewed." },
-    labels: {
-      CREATE: "Create", EDIT: "Edit", UNPUBLISH: "Unpublish", REPUBLISH: "Republish", ARCHIVE: "Archive",
-      REVISION_PUBLISHED: "A revision publishes",
-    },
     states: {
       start: { on: { CREATE: { to: "draft" } } },
       draft: {
-        label: "Never published",
         on: {
           REVISION_PUBLISHED: { to: "published", effect: "goLive" },
           // The first revision, or another after one was discarded.
@@ -48,9 +42,8 @@ export const post = defineMachine(
         },
       },
       published: {
-        label: "Published",
         on: {
-          REVISION_PUBLISHED: { to: "published", effect: "goLive", sends: [{ machine: "revision", event: "SUPERSEDED", onRefused: "ignore" }] },
+          REVISION_PUBLISHED: { effect: "goLive", sends: [{ machine: "revision", event: "SUPERSEDED", onRefused: "rollback" }] },
           // Stays published, with a draft revision on the side.
           EDIT: { guard: "noOpenRevision", effect: "openRevision", creates: { machine: "revision", event: "OPEN" } },
           UNPUBLISH: { to: "unpublished", effect: "unpublish" },
@@ -58,14 +51,13 @@ export const post = defineMachine(
         },
       },
       unpublished: {
-        label: "Unpublished",
         on: {
-          REVISION_PUBLISHED: { to: "published", effect: "goLive", sends: [{ machine: "revision", event: "SUPERSEDED", onRefused: "ignore" }] },
+          REVISION_PUBLISHED: { to: "published", effect: "goLive", sends: [{ machine: "revision", event: "SUPERSEDED", onRefused: "rollback" }] },
           REPUBLISH: { to: "published", effect: "republish" },
           ARCHIVE: archive,
         },
       },
-      archived: { label: "Archived" },
+      archived: {},
     },
   },
   {
@@ -75,7 +67,12 @@ export const post = defineMachine(
     },
     // Each returns the whole state it enters, or the one it stays in.
     effects: {
-      goLive: async (_ctx, { event }) => ({ kind: "published", live: event.revision, publishedAt: Date.now() }),
+      goLive: async (ctx, { from }) => {
+        const revisionId = ctx.db.normalizeId("revisions", from.id);
+        const sender = revisionId && (await ctx.db.get("revisions", revisionId));
+        if (!sender) throw new Error("The publishing revision is gone.");
+        return { kind: "published", live: sender._id, publishedAt: Date.now() };
+      },
       openRevision: async (ctx, { id, state, create }) => {
         const live = (await ctx.db.get("revisions", state.live))!;
         await create(revision, { postId: id, number: (await lastNumber(ctx.db, id)) + 1, title: live.title, body: live.body }, { type: "OPEN" });
@@ -90,10 +87,11 @@ export const post = defineMachine(
       archive: async () => ({ kind: "archived", archivedAt: Date.now() }),
     },
     links: {
-      // The revision it replaces, off the state the step left.
-      "revision.SUPERSEDED": { targets: ({ state }) => (state.kind === "published" ? state.live : state.lastLive) },
+      // The revision it replaces, off the state the step left. v6 permits
+      // rollback here even below a scheduled publication's isolated delivery.
+      "revision.SUPERSEDED": ({ state }) => (state.kind === "published" ? state.live : state.lastLive),
       // Every revision still on its way, found once the post is archived.
-      "revision.POST_ARCHIVED": { targets: async ({ db, id }) => (await openRevisions(db, id)).map((item) => item._id) },
+      "revision.POST_ARCHIVED": async ({ db, id }) => (await openRevisions(db, id)).map((item) => item._id),
     },
   },
 );

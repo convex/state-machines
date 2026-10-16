@@ -40,7 +40,7 @@ try {
   console.log("After the slot starts: one subscription update, NO_SHOW still cached as false.");
   const result = await provider.mutation(api.booking.functions.desk, { bookingId: created.id, event: { type: "NO_SHOW" } });
   // Internal code never bypasses roles. This unimpersonated call is refused.
-  if (result.status !== "rejected" || result.code !== "not_allowed") throw new Error("The role check was bypassed.");
+  if (result.status !== "rejected" || result.code !== "NOT_ALLOWED") throw new Error("The role check was bypassed.");
   provider.setAdminAuth(config.adminKey, { subject: "clock_desk", issuer: "https://scenarios-b.test", role: "desk" });
   const marked = await provider.mutation(api.booking.functions.desk, { bookingId: created.id, event: { type: "NO_SHOW" } });
   if (marked.status !== "done") throw new Error("Mutation did not check the current clock.");

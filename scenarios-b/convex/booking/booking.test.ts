@@ -1,3 +1,4 @@
+import { callbacks } from "../../capture.setup";
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
@@ -81,9 +82,19 @@ describe("a booking", () => {
     expect(await b.state(mia)).toEqual({ kind: "expired", lapsed: "hold" });
     expect(await b.pay(mia)).toMatchObject({
       status: "rejected",
-      code: "not_accepted",
-      reasons: ["Expired is final. Nothing more can happen."],
+      code: "NOT_ACCEPTED",
+      reasons: ["expired is final. Nothing more can happen."],
     });
+  });
+
+  test("the app retains the optional expected-state check that v6 deleted", async () => {
+    const b = await setup(1);
+    const mia = await b.request("Mia");
+    const held = await b.state(mia);
+    await b.pay(mia);
+    expect(await b.as("Mia").mutation(api.booking.functions.send, { bookingId: mia, event: { type: "CANCEL" }, expectedState: held })).toEqual({ status: "stale" });
+    expect((await b.state(mia)).kind).toBe("confirmed");
+    expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({ status: "done" });
   });
 
   test("a customer can't say they paid: PAY is a server event", async () => {
@@ -102,7 +113,7 @@ describe("a booking", () => {
     await b.pay(mia);
     expect(await b.desk(mia, { type: "NO_SHOW" })).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: ["The slot hasn't started yet."],
     });
     await advance(b.t, 2 * HOUR);
@@ -119,17 +130,17 @@ describe("who may send what", () => {
     // v3's endpoints took anyone's CANCEL for any booking.
     expect(await b.send(mia, { type: "CANCEL" }, "Sam")).toEqual({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the customer who made this booking can do that."],
     });
     expect(await b.as("Mia").mutation(api.booking.functions.desk, { bookingId: mia, event: { type: "CHECK_IN" } })).toMatchObject({
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the front desk can do that."],
     });
     // The role's check runs on create too, against the fields the row would have.
     expect(await b.as("Sam").mutation(api.booking.functions.request, { slotId: b.slotId, customer: "Mia" })).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
     });
     expect((await b.state(mia)).kind).toBe("confirmed");
   });
@@ -167,8 +178,8 @@ describe("capacity and the waitlist", () => {
     expect(await b.state(mia)).toEqual({ kind: "cancelled", refunded: 40, cancelledAt: Date.now() });
     expect(await b.state(ann)).toEqual({ kind: "offered", offeredAt: Date.now() });
     expect((await b.state(bo)).kind).toBe("waitlisted");
-    const steps = await b.t.query(api.booking.functions.nextSteps, { bookingId: ann });
-    expect(steps!.timers).toEqual([{ event: "OFFER_LAPSED", dueAt: Date.now() + OFFER_MS, jobState: "pending" }]);
+    const steps = await b.t.withIdentity({ subject: "Ann" }).query(api.booking.functions.nextSteps, { bookingId: ann });
+    expect(steps!.timers).toEqual([{ event: "OFFER_LAPSED", dueAt: Date.now() + OFFER_MS }]);
     expect((await historyOf(b.t, "booking", ann))[0]).toMatchObject({ event: "OFFER", by: `booking:${mia}` });
 
     // Ann takes it.
@@ -215,7 +226,7 @@ describe("capacity and the waitlist", () => {
     const mia = await b.request("Mia");
     const ann = await b.request("Ann");
     // Say OFFER's guards refuse (a bug in the sender, or a race it lost).
-    vi.spyOn(booking.implementation.guards, "firstInLine").mockImplementationOnce(async () => false);
+    vi.spyOn(callbacks(booking).guards, "firstInLine").mockImplementationOnce(async () => false);
     expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({
       status: "done",
     });
@@ -226,6 +237,22 @@ describe("capacity and the waitlist", () => {
       event: "CANCEL",
       kind: "ignored", reasons: [`booking ${ann} refused OFFER: Someone joined the waitlist before this booking.`],
     });
+  });
+
+  test("ignore isolates an OFFER bug and its writes, but leaves the released place unoffered", async () => {
+    const b = await setup(1);
+    const mia = await b.request("Mia");
+    const ann = await b.request("Ann");
+    vi.spyOn(callbacks(booking).effects, "offerPlace").mockImplementationOnce(async (ctx, { row }) => {
+      await ctx.db.patch("slots", row.slotId, { price: 999 });
+      throw new Error("Offer implementation broke.");
+    });
+    expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({ status: "done" });
+    expect(await b.kinds(mia, ann)).toEqual(["cancelled", "waitlisted"]);
+    expect((await b.t.run((ctx) => ctx.db.get("slots", b.slotId)))!.price).toBe(40);
+    expect((await historyOf(b.t, "booking", mia))[0]).toMatchObject({ kind: "ignored", reasons: [expect.stringContaining("Offer implementation broke.")] });
+    // This is a bug worth alerting on. Isolation preserves cancellation,
+    // but history alone does not offer the free place or retry the receiver.
   });
 
   test("a slot whose capacity was lowered: the hold still lapses, and the offer it can't make is on the record", async () => {
@@ -273,14 +300,14 @@ describe("what inspect and the write guard say", () => {
     const steps = async (identity: { subject: string; role?: string }) =>
       (await b.t.withIdentity(identity).query(api.booking.functions.nextSteps, { bookingId: mia }))!;
     const asMia = await steps({ subject: "Mia" });
-    expect(asMia.timers).toEqual([{ event: "HOLD_LAPSED", dueAt: Date.now() + HOLD_MS, jobState: "pending" }]);
+    expect(asMia.timers).toEqual([{ event: "HOLD_LAPSED", dueAt: Date.now() + HOLD_MS }]);
     // Mia's buttons are the customer's: no PAY (the server's), no OFFER (a booking's), no desk events.
     expect(asMia.events.map((step) => [step.event, step.allowed])).toEqual([
       ["CANCEL", true],
     ]);
     const atDesk = await steps(DESK);
-    expect(atDesk.events.find((step) => step.event === "CHECK_IN")!.reasons).toEqual([`"Check in" isn't possible while Held. It's possible from Confirmed.`]);
-    expect((await steps({ subject: "Sam" })).events).toEqual([]);
+    expect(atDesk.events.find((step) => step.event === "CHECK_IN")!.reasons).toEqual([`CHECK_IN isn't possible while held. It's possible from confirmed.`]);
+    expect(await steps({ subject: "Sam" })).toBeNull();
   });
 
   test("an agent's shortcut, offering the place by writing the state, is refused", async () => {
