@@ -142,8 +142,14 @@ type EventUnion<P> = {
 export type EventFrom<C, G> = G extends keyof EventsOf<C> ? EventUnion<EventsOf<C>[G]> : never;
 /** Its roles' events: what any ctx may send, after the role's check. */
 export type RoleEvent<C> = EventFrom<C, RoleNames<C>>;
+// A `server` event from a ctx without the brand: the property it lacks says why.
+type NeedsInternal<C> = EventFrom<C, "server"> extends infer E
+  ? E extends { type: infer T }
+    ? { type: T; "server events are sent from an internalMutation, built with machines.internal": never }
+    : never
+  : never;
 /** What `send` and `create` take from a ctx: its roles' events, and with the internal ctx, its `server` events too. */
-export type CallerEvent<C, X> = RoleEvent<C> | (X extends InternalCtx ? EventFrom<C, "server"> : never);
+export type CallerEvent<C, X> = RoleEvent<C> | (X extends InternalCtx ? EventFrom<C, "server"> : NeedsInternal<C>);
 type EventNames<C> = { [K in keyof EventsOf<C>]: keyof EventsOf<C>[K] & string }[keyof EventsOf<C>];
 type TimerNames<C> = { [S in keyof StatesOf<C>]: keyof TimersOf<StatesOf<C>[S]> & string }[keyof StatesOf<C>];
 type AnyEvent<C> =
@@ -322,7 +328,7 @@ type StateCheck<DM extends DM0, C, K, R> = {
 export type Validate<DM extends DM0, C> = {
   table: Is<TableOf<C>, TableNamesInDataModel<DM>, "not a table in the schema">;
   field?: Is<FieldOf<C>, StateFieldsOf<DM, TableOf<C>>, "not `state` or `<name>State` holding a union tagged with `kind`">;
-  labels?: { [K in keyof LabelsOf<C>]: K extends EventNames<C> | TimerNames<C> ? string : "not one of this machine's events or timers" };
+  labels?: { [K in keyof LabelsOf<C>]: K extends EventNames<C> | TimerNames<C> ? string : { problem: "not one of this machine's events or timers" } };
   // `start`, every state in the union, and nothing else.
   states: { start: { label?: string; on: OnCheck<DM, C, OnOf<StartOf<C>>, never, true> } } & {
     [K in KindOf<DM, C>]: StateCheck<DM, C, K, K extends keyof StatesOf<C> ? StatesOf<C>[K] : {}>;

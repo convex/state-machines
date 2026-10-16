@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx as RawMutationCtx } from "./_generated/server";
 import type { MutationCtx } from "./functions";
-import { defineMachine, machineTables, type GuardCtx } from "./lib/machine";
+import { defineMachine, machineTables, type GuardCtx, type InternalCtx } from "./lib/machine";
 import { project } from "./project";
 import schema from "./schema";
 import { version } from "./version";
@@ -23,20 +23,24 @@ assert<Equal<Doc<"projects">["state"]["kind"], ProjectKind>>();
 // Illegal combinations aren't representable: only ready and editing have `current`.
 assert<Equal<Extract<Doc<"projects">["state"], { current: unknown }>["kind"], "ready" | "editing">>();
 
-// An endpoint takes one role's events. What a version sends isn't among them.
+// An endpoint takes one role's events that a row takes. CREATE only makes a
+// project, so it's in the start events' validator, not this one. What a
+// version sends isn't in either.
 assert<
-  Equal<
-    (typeof project)["events"]["owner"]["type"],
-    { type: "CREATE" } | { type: "BUILD" } | { type: "EDIT"; prompt: string } | { type: "RETRY" } | { type: "PROMOTE" } | { type: "DELETE" }
-  >
+  Equal<(typeof project)["events"]["owner"]["type"], { type: "BUILD" } | { type: "EDIT"; prompt: string } | { type: "RETRY" } | { type: "PROMOTE" } | { type: "DELETE" }>
 >();
+assert<Equal<(typeof project)["startEvents"]["owner"]["type"], { type: "CREATE" }>>();
+assert<Equal<(typeof project)["startEvents"]["server"]["type"], { type: "IMPORT" }>>();
+// The project's server sends no event to a project that exists, so there's no validator for one.
+assert<Equal<keyof (typeof project)["events"], "owner">>();
 assert<Equal<(typeof version)["events"]["server"]["type"], { type: "SUCCEEDED" } | { type: "FAILED"; error: string } | { type: "TRY_FALLBACK" }>>();
 // The version has no roles: its events come from the server, its project and its timer.
 assert<Equal<keyof (typeof version)["events"], "server">>();
 
 // ------------------------------------------------ Who may send what
 
-declare const ctx: MutationCtx; // the app's mutation or internalMutation (functions.ts)
+declare const ctx: MutationCtx; // the app's mutation (functions.ts)
+declare const internalCtx: MutationCtx & InternalCtx; // the app's internalMutation, with the brand
 declare const rawCtx: RawMutationCtx;
 declare const projectId: Id<"projects">;
 declare const versionId: Id<"versions">;
@@ -44,32 +48,44 @@ declare const accountId: Id<"accounts">;
 
 export async function senders() {
   await project.send(ctx, projectId, { type: "BUILD" });
-  await version.sendServer(ctx, versionId, { type: "SUCCEEDED" });
-  await version.sendServer(rawCtx, versionId, { type: "FAILED", error: "no" });
-  // @ts-expect-error SUCCEEDED is a server event: `send` takes a role's events only
+  await version.send(internalCtx, versionId, { type: "SUCCEEDED" });
+  // @ts-expect-error SUCCEEDED is a server event: only the internalMutation's ctx sends it
   await version.send(ctx, versionId, { type: "SUCCEEDED" });
+  // @ts-expect-error nor the raw builder's, which has no brand
+  await version.send(rawCtx, versionId, { type: "FAILED", error: "no" });
+  // @ts-expect-error a method pulled off the machine is the same method (v4's lint rule missed it)
+  await (({ send }) => send(ctx, versionId, { type: "SUCCEEDED" }))(version);
   // @ts-expect-error CANCEL only comes from the project machine's links
-  await version.sendServer(ctx, versionId, { type: "CANCEL" });
+  await version.send(internalCtx, versionId, { type: "CANCEL" });
   // @ts-expect-error a timer's event comes from its timer
-  await version.sendServer(ctx, versionId, { type: "TIMED_OUT" });
+  await version.send(internalCtx, versionId, { type: "TIMED_OUT" });
+  // @ts-expect-error CREATE makes a project: an existing one doesn't take it
+  await project.send(ctx, projectId, { type: "CREATE" });
   // @ts-expect-error a version's ID isn't a project's
   await project.send(ctx, versionId, { type: "BUILD" });
   // A stale click is refused at runtime; the state it saw is typed by the schema.
   await project.send(ctx, projectId, { type: "DELETE" }, { expectedState: { kind: "ready", current: versionId } });
   // @ts-expect-error not a state the schema has
   await project.send(ctx, projectId, { type: "DELETE" }, { expectedState: { kind: "ready" } });
+  // Purge deletes rows, so it's internal code's.
+  await project.purge(internalCtx, projectId, { force: true });
+  // @ts-expect-error a public mutation's ctx can't purge
+  await project.purge(ctx, projectId);
 }
 
 // A row is born by a start event, with its own fields: the machine picks the state.
 export async function creates() {
   const result = await project.create(ctx, { accountId, name: "Quiz", nextNumber: 1 }, { type: "CREATE" });
   if (result.status === "done") assert<Equal<typeof result.id, Id<"projects">>>();
+  await project.create(internalCtx, { accountId, name: "Quiz", nextNumber: 1 }, { type: "IMPORT" });
+  // @ts-expect-error IMPORT is the server's: a public mutation can't import
+  await project.create(ctx, { accountId, name: "Quiz", nextNumber: 1 }, { type: "IMPORT" });
   // @ts-expect-error BUILD isn't how a project is born
   await project.create(ctx, { accountId, name: "Quiz", nextNumber: 1 }, { type: "BUILD" });
   // @ts-expect-error the state isn't the caller's to pick
   await project.create(ctx, { accountId, name: "Quiz", nextNumber: 1, state: { kind: "noApp" } }, { type: "CREATE" });
   // @ts-expect-error a version is born only by its project's BUILD
-  await version.createServer(ctx, { projectId, number: 1, purpose: "create", request: "x", cost: 9 }, { type: "BUILD" });
+  await version.create(internalCtx, { projectId, number: 1, purpose: "create", request: "x", cost: 9 }, { type: "BUILD" });
 }
 
 // ----------------------------------------- The code behind each name is typed
@@ -79,13 +95,18 @@ type EffectArgs<N extends keyof ProjectCode["effects"]> = Parameters<ProjectCode
 // A link's event says which machine and row sent it; a caller's doesn't.
 assert<Equal<EffectArgs<"useBuild">["from"], { machine: "version"; id: string }>>();
 assert<Equal<EffectArgs<"startEdit">["from"], undefined>>();
-// The payload a version's link carries is the project's to type: an Id<"versions">.
-assert<Equal<EffectArgs<"useBuild">["event"], { type: "BUILD_SUCCEEDED"; version: Id<"versions"> }>>();
+assert<Equal<EffectArgs<"useBuild">["event"], { type: "BUILD_SUCCEEDED" }>>();
 // An effect returns the whole state it enters, and staying put the whole state it's in.
-assert<Equal<Awaited<ReturnType<ProjectCode["effects"]["useEarlierVersion"]>>, { kind: "ready"; current: Id<"versions"> }>>();
-// A link's `to` sees the state the step left: CANCEL is sent from building or editing.
-type CancelArgs = Parameters<ProjectCode["links"]["version.CANCEL"]["to"]>[0];
+type Returned<N extends keyof ProjectCode["effects"]> = Awaited<ReturnType<ProjectCode["effects"][N]>>;
+assert<Equal<Returned<"useEarlierVersion">["kind"], "ready">>();
+export const promoted: Returned<"useEarlierVersion"> = { kind: "ready", current: versionId };
+// A link's `targets` sees the state the step left: CANCEL is sent from building or editing.
+type CancelArgs = Parameters<ProjectCode["links"]["version.CANCEL"]["targets"]>[0];
 assert<Equal<CancelArgs["state"]["kind"], "building" | "editing">>();
+// A role's check gets the row's ID, which create doesn't have yet, and its fields.
+type OwnerArgs = Parameters<ProjectCode["callers"]["owner"]>[1];
+assert<Equal<OwnerArgs["id"], Id<"projects"> | undefined>>();
+assert<Equal<OwnerArgs["row"]["accountId"], Id<"accounts">>>();
 // Guards and callers read, and see who's asking. Nothing else: no runQuery, no storage.
 assert<Equal<Parameters<ProjectCode["guards"]["isItsBuild"]>[0], GuardCtx<DataModel>>>();
 export function guardCtx(guard: GuardCtx<DataModel>) {
@@ -94,13 +115,13 @@ export function guardCtx(guard: GuardCtx<DataModel>) {
   // @ts-expect-error nor write
   void guard.db.insert;
 }
-// The effect's `create` takes the machines its transition declares, born by an event from this one.
+// The effect's `create` takes the machines its transition declares, born by the start event it declares.
 type Create = EffectArgs<"startBuild">["create"];
 export async function effectCreates(create: Create, fields: (typeof version)["~types"]["fields"]) {
   await create(version, fields, { type: "BUILD" });
-  // @ts-expect-error CANCEL isn't how a version is born
+  // @ts-expect-error CANCEL isn't how a version is born, and it isn't declared
   await create(version, fields, { type: "CANCEL" });
-  // @ts-expect-error BUILD doesn't declare `creates: "project"`
+  // @ts-expect-error BUILD doesn't declare it creates a project
   await create(project, { accountId, name: "x", nextNumber: 1 }, { type: "CREATE" });
 }
 
@@ -110,7 +131,7 @@ export async function effectCreates(create: Create, fields: (typeof version)["~t
 const base = {
   name: "probe",
   table: "versions",
-  events: { server: { MAKE: {}, DONE: {}, OOPS: { error: v.string() } } },
+  events: { server: { MAKE: {}, DONE: {}, OOPS: { error: v.string() } }, project: { NUDGE: {} } },
 } as const;
 const start = { on: { MAKE: { to: "building", effect: "begin" } } } as const;
 const ends = { ready: {}, failed: {}, timedOut: {}, cancelled: {} } as const;
@@ -119,11 +140,15 @@ const effects = {
   finish: async () => ({ kind: "ready", model: "primary", builtAt: 1 }) as const,
   refund: async () => ({ kind: "failed", model: "primary", error: "x", refunded: 9 }) as const,
 };
+// One transition shared by states, as a plain constant: `as const` keeps its
+// literal types, so its effect is still required and typed for each state.
+const giveUp = { OOPS: { to: "failed", effect: "refund" } } as const;
 const probe = defineMachine(
   schema,
   {
     ...base,
     guards: { isGood: "It isn't good." },
+    labels: { DONE: "Finish", LATE: "Late" },
     states: {
       start,
       building: {
@@ -134,11 +159,12 @@ const probe = defineMachine(
             { to: "ready", guard: "isGood", effect: "finish" },
             { to: "failed", effect: "refund" },
           ],
-          OOPS: { to: "failed", effect: "refund" },
-          LATE: { to: "failed", effect: "refund" },
+          LATE: { to: "failed", effect: "refund", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "ignore" }] },
+          ...giveUp,
         },
       },
       ...ends,
+      ready: { on: { ...giveUp, NUDGE: {} } },
     },
   },
   {
@@ -153,9 +179,15 @@ const probe = defineMachine(
         return { kind: "ready", model: state.model, builtAt: Date.now() };
       },
       refund: async (_ctx, { state, event }) => {
+        // The fragment's OOPS runs from building and ready, so state is either.
+        assert<Equal<typeof state.kind, "building" | "ready">>();
         assert<Equal<typeof event.type, "DONE" | "OOPS" | "LATE">>();
         return { kind: "failed", model: state.model, error: "error" in event ? event.error : event.type, refunded: 9 };
       },
+    },
+    links: {
+      // Its payload is computed per target: `target` is the row it's for.
+      "project.BUILD_FAILED": { targets: ({ row }) => row.projectId, payload: ({ target }) => (assert<Equal<typeof target, string>>(), {}) },
     },
   },
 );
@@ -181,6 +213,13 @@ defineMachine(schema, rules, {
     ...effects,
     // @ts-expect-error builtAt is a number
     finish: async () => ({ kind: "ready", model: "primary", builtAt: "now" }) as const,
+  },
+});
+defineMachine(schema, rules, {
+  effects: {
+    ...effects,
+    // @ts-expect-error a spread can't carry another state's data in: `refunded` is failed's, not ready's
+    finish: async () => ({ ...{ model: "primary", refunded: 9 }, kind: "ready", builtAt: 1 }) as const,
   },
 });
 // @ts-expect-error every effect a transition names needs code: refund is missing
@@ -246,6 +285,57 @@ defineMachine(
     },
   },
   { effects },
+);
+
+defineMachine(
+  schema,
+  {
+    ...base,
+    // @ts-expect-error a label for something that isn't an event or a timer
+    labels: { DONEE: "Finish" },
+    states: { start, building: { on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } } }, ...ends },
+  },
+  { effects },
+);
+
+// Links: each says what a refusal does, and a timer's can't roll back.
+defineMachine(
+  schema,
+  {
+    ...base,
+    states: {
+      start,
+      building: {
+        timers: { LATE: { after: 1_000 } },
+        on: {
+          // @ts-expect-error a link without onRefused
+          DONE: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED" }] },
+          // @ts-expect-error a timer's step can't roll back: nobody receives the error
+          LATE: { to: "failed", effect: "refund", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "rollback" }] },
+          OOPS: { to: "failed", effect: "refund", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "rollback" }] },
+        },
+      },
+      ...ends,
+    },
+  },
+  {
+    effects,
+    links: { "project.BUILD_SUCCEEDED": { targets: () => [] }, "project.BUILD_FAILED": { targets: () => [] } },
+  },
+);
+
+defineMachine(
+  schema,
+  {
+    ...base,
+    states: {
+      // @ts-expect-error a start can't send: its row may be born inside its creator's step
+      start: { on: { MAKE: { to: "building", effect: "begin", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "ignore" }] } } },
+      building: { on: { DONE: { to: "ready", effect: "finish" }, OOPS: { to: "failed", effect: "refund" } } },
+      ...ends,
+    },
+  },
+  { effects, links: { "project.BUILD_FAILED": { targets: () => [] } } },
 );
 
 defineMachine(
@@ -321,7 +411,11 @@ defineMachine(
     ...base,
     callers: { kid: "Only kids." },
     events: { kid: { MAKE: {} }, server: { DONE: {} } },
-    states: { start, building: { on: { DONE: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED" }] } } }, ...ends },
+    states: {
+      start,
+      building: { on: { DONE: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED", onRefused: "ignore" }] } } },
+      ...ends,
+    },
   },
   // @ts-expect-error `callers.kid` and `links["project.BUILD_SUCCEEDED"]` are missing
   { effects: { begin: effects.begin, finish: effects.finish } },
@@ -369,8 +463,9 @@ export async function appWrites() {
   await ctx.db.insert("projects", { accountId, name: "Sneaky", nextNumber: 1, state: { kind: "noApp" } });
   // @ts-expect-error a replace rewrites the state too
   await ctx.db.replace("projects", projectId, { accountId, name: "Sneaky", nextNumber: 1, state: { kind: "noApp" } });
-  // @ts-expect-error deleting a building version would leave its project building forever: remove() it
+  // @ts-expect-error deleting a building version would leave its project building forever: a final state, or purge()
   await ctx.db.delete("versions", versionId);
+  const row = { machine: "project", subject: projectId, kind: "step", event: "BUILD", from: "noApp", to: "ready", by: "owner", reasons: [] } as const;
   // @ts-expect-error the library's tables are the library's
-  await ctx.db.insert("machineHistory", { machine: "project", subject: projectId, event: "BUILD", from: "noApp", to: "ready", by: "owner" });
+  await ctx.db.insert("machineHistory", row);
 }
