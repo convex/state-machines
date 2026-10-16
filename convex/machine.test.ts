@@ -351,6 +351,22 @@ describe("the checks at definition and in the catalog", () => {
       { callers: { anyone: () => true } },
     );
     expect(thrown(() => defineMachines(schema, [power, rival, ...rest]))).toContain("lamps.powerState belongs to power and rival: a state field has one machine.");
+    // Two machines on one row are born together, so their starts take the same events.
+    const lightOnly = defineMachine(
+      schema,
+      {
+        name: "light",
+        table: "lamps",
+        field: "colorState",
+        callers: { anyone: "" },
+        events: { anyone: { SWITCH_ON: {} } },
+        states: { start: { on: { SWITCH_ON: { to: "white" } } }, white: {}, colored: {} },
+      },
+      { callers: { anyone: () => true } },
+    );
+    expect(thrown(() => defineMachines(schema, [power, lightOnly, job, room, guest, ping, vault]))).toContain(
+      "light and power share lamps, so their rows are born by one event: their starts must take the same events.",
+    );
     const { machineTimers: _, ...noTimers } = schema.tables;
     expect(thrown(() => defineMachines(defineSchema(noTimers), [power, ...rest]))).toContain("The schema needs `...machineTables`: machineTimers is missing.");
   });

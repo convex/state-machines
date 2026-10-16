@@ -869,8 +869,12 @@ export function defineMachines<Schema extends AnySchema>(schema: Schema, machine
       if (!holders.length) problems.push(`${table}.${field} holds a state union, but no machine in the catalog is on it.`);
       if (holders.length > 1) problems.push(`${table}.${field} belongs to ${holders.join(" and ")}: a state field has one machine.`);
     }
+  const starts = (run: Runtime) => run.manifest.transitions.filter((item) => item.from === "start").map((item) => item.event).sort().join(", ");
   for (const run of runtimes) {
     if (runtimes.filter((other) => other.name === run.name).length > 1) problems.push(`Two machines are named "${run.name}".`);
+    // Machines on one row are born together, by one event.
+    const sibling = runtimes.find((other) => other !== run && other.table === run.table && starts(other) !== starts(run));
+    if (sibling) problems.push(`${[run.name, sibling.name].sort().join(" and ")} share ${run.table}, so their rows are born by one event: their starts must take the same events.`);
     if (!owned.get(run.table)?.includes(run.field)) problems.push(`${run.name}'s ${run.table}.${run.field} isn't a state union in this schema.`);
     for (const role of Object.keys(run.rules.callers ?? {})) if (byName.has(role)) problems.push(`${run.name}'s role "${role}" is also a machine's name.`);
     if (!options.timers && run.manifest.states.some((state) => state.timers.length))

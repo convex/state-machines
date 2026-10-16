@@ -181,7 +181,7 @@ And one kept as it was: **the optional-field lint rule.** Astra (9) and Muse (9)
 
 ## The library's size
 
-`convex/lib/machine.ts` is 1,027 lines (v2 1,697, v3 1,057), and `lib/mermaid.ts` is 95 (v3 140). Its lines are longer than v3's, though: formatted the same way (prettier, 150 columns) it's 1,136 against v3's 1,030. What went is around it: v3 also needed the `machineStore` component (157 lines and its generated code), `timers.ts`, and `ownership.ts` with `ownership.json`. The app's machine files are 229 lines (project 145, version 84), against v3's 242.
+`convex/lib/machine.ts` is 1,031 lines (v2 1,697, v3 1,057), and `lib/mermaid.ts` is 95 (v3 140). Its lines are longer than v3's, though: formatted the same way (prettier, 150 columns) it's 1,148 against v3's 1,030. What went is around it: v3 also needed the `machineStore` component (157 lines and its generated code), `timers.ts`, and `ownership.ts` with `ownership.json`. The app's machine files are 229 lines (project 145, version 84), against v3's 242.
 
 ## Layout
 
