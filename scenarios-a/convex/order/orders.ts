@@ -13,6 +13,7 @@ import { priceLines } from "./stock";
 // Prices the lines and places the order. PLACE starts both machines, and the
 // payment's start takes the stock.
 export const placeOrder = mutation({
+  returns: payment.results.create,
   args: { event: v.optional(payment.startEvents.customer), lines: v.array(v.object({ productId: v.id("products"), quantity: v.number() })) },
   handler: async (ctx, { event, lines }) => {
     const priced = await priceLines(ctx.db, lines);
@@ -22,12 +23,14 @@ export const placeOrder = mutation({
 });
 
 export const cancel = mutation({
+  returns: payment.results.send,
   args: { orderId: v.id("orders") },
   handler: async (ctx, { orderId }) => await payment.send(ctx, orderId, { type: "CANCEL" }),
 });
 
 // The warehouse and the carrier.
 export const fulfill = mutation({
+  returns: fulfillment.results.send,
   args: { orderId: v.id("orders"), event: fulfillment.events.warehouse },
   handler: async (ctx, { orderId, event }) => await fulfillment.send(ctx, orderId, event),
 });

@@ -29,17 +29,6 @@ export const payment = defineMachine(
   {
     name: "payment",
     table: "orders",
-    labels: {
-      PLACE: "Place",
-      CANCEL: "Cancel",
-      AUTHORISED: "Authorised",
-      NEVER_PAID: "Never paid",
-      WINDOW_CLOSED: "Window closes",
-      CAPTURED: "Captured",
-      CAPTURE_FAILED: "Declined",
-      RETURNED: "Goods returned",
-      REFUNDED: "Refunded",
-    },
     field: "paymentState",
     callers: { customer: "Only the customer who placed the order can do that." },
     events: {
@@ -57,7 +46,6 @@ export const payment = defineMachine(
     states: {
       start: { on: { PLACE: { to: "awaiting", effect: "reserve" } } },
       awaiting: {
-        label: "Awaiting payment",
         timers: { NEVER_PAID: { after: WINDOW_MS } },
         on: {
           AUTHORISED: { to: "authorised", effect: "hold" },
@@ -66,7 +54,6 @@ export const payment = defineMachine(
         },
       },
       authorised: {
-        label: "Authorised",
         // The free window: leaving `authorised` drops the capture.
         timers: { WINDOW_CLOSED: { after: WINDOW_MS } },
         on: {
@@ -75,22 +62,19 @@ export const payment = defineMachine(
         },
       },
       capturing: {
-        label: "Capturing",
         on: {
           CAPTURED: { to: "captured", effect: "recordCapture" },
           CAPTURE_FAILED: { to: "voided", effect: "decline", sends: cancelled },
         },
       },
       captured: {
-        label: "Captured",
         on: { RETURNED: { to: "refunding", effect: "requestRefund" } },
       },
       refunding: {
-        label: "Refunding",
         on: { REFUNDED: { to: "refunded", effect: "recordRefund" } },
       },
-      refunded: { label: "Refunded" },
-      voided: { label: "Voided" },
+      refunded: {},
+      voided: {},
     },
   },
   {
@@ -131,6 +115,6 @@ export const payment = defineMachine(
       },
     },
     // The fulfillment is on the same row.
-    links: { "fulfillment.ORDER_CANCELLED": { targets: ({ id }) => id } },
+    links: { "fulfillment.ORDER_CANCELLED": ({ id }) => id },
   },
 );

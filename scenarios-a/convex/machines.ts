@@ -1,7 +1,8 @@
+import { customMutation } from "convex-helpers/server/customFunctions";
 import { v } from "convex/values";
-import { defineMachines, timerArgs, type Machines } from "../../convex/lib/machine";
+import { defineMachines, deliveryArgs, type Machines } from "../../convex/lib/machine";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation as rawInternalMutation } from "./_generated/server";
 import { approval } from "./approval/approval";
 import { review } from "./approval/review";
 import { job } from "./job/job";
@@ -12,20 +13,22 @@ import { subscription } from "./subscription/subscription";
 import { firstResponse, lifecycle, resolution } from "./ticket/ticket";
 
 // The five scenarios' nine machines, in one list. The write guard
-// (functions.ts), the timer mutation below and the diagrams take them from
+// (functions.ts), the delivery mutation below and the diagrams take them from
 // here, and it throws at load if a state field in the schema has no machine,
 // if machines on one row don't take the same start events, or if a link or
 // a create doesn't line up.
 export const machines: Machines<typeof schema> = defineMachines(
   schema,
   [payment, fulfillment, subscription, review, approval, lifecycle, firstResponse, resolution, job],
-  { timers: internal.machines.fire },
+  { deliver: internal.machines.deliver },
 );
 
-// Every machine's timers. One delivery each: if its step throws, the job
-// shows as failed (inspect says so), and the timer stays pending until an
+// Timers and isolated ignore links share one branded delivery mutation.
+// Timers get one delivery each: if its step throws, the job
+// shows as failed (overdueTimers says so), and the timer stays pending until an
 // operator rearms it.
-export const fire = internalMutation({ args: timerArgs, handler: machines.fire });
+const internalMutation = customMutation(rawInternalMutation, machines.internal);
+export const deliver = internalMutation({ args: deliveryArgs, handler: machines.deliver });
 
 export const rearmTimer = internalMutation({
   args: { machine: v.string(), id: v.string(), event: v.string() },
@@ -33,5 +36,5 @@ export const rearmTimer = internalMutation({
 });
 
 // Operator recovery and bounded retention, separate from provider inboxes.
-export const overdueTimers = internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
+export const overdueTimers = internalMutation({ args: { limit: v.optional(v.number()) }, handler: machines.overdueTimers });
 export const pruneHistory = internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

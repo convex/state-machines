@@ -1,3 +1,4 @@
+import type { Code } from "../test.code";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../functions";
 import { approval } from "./approval";
@@ -27,7 +28,7 @@ export async function callers() {
   await review.send(ctx, documentId, { type: "APPROVED" });
 }
 
-type SubmitArgs = Parameters<typeof review.implementation.effects.submit>[1];
+type SubmitArgs = Parameters<Code<typeof review>["effects"]["submit"]>[1];
 declare const create: SubmitArgs["create"];
 create(approval, { documentId, round: 1, approverId: "ana" }, { type: "REQUEST" });
 // @ts-expect-error only the child's start event is allowed
@@ -35,17 +36,18 @@ create(approval, { documentId, round: 1, approverId: "ana" }, { type: "APPROVE" 
 // @ts-expect-error the review didn't declare creates: "review"
 create(review, { ownerId: "ana", title: "Budget" }, { type: "CREATE" });
 
-// Regressions from v3: neither a link's target ID nor its payload is typed
-// against its receiver. These compile; approval.test.ts pins the runtime check.
-type RejectionLink = (typeof approval.implementation.links)["review.REJECTED"];
-export const wrongTarget: RejectionLink["targets"] = () => approvalId;
-export const missingReason: NonNullable<RejectionLink["payload"]> = () => ({ approverId: "ben" });
-type CloseLink = (typeof review.implementation.links)["approval.ROUND_CLOSED"];
-export const wrongFanOut: CloseLink["targets"] = () => [documentId];
+// Receiver table IDs still need the runtime check. Payloads are gone.
+type RejectionLink = Code<typeof approval>["links"]["review.REJECTED"];
+export const wrongTarget: RejectionLink = () => approvalId;
+type CloseLink = Code<typeof review>["links"]["approval.ROUND_CLOSED"];
+export const wrongFanOut: CloseLink = () => [documentId];
 
-// The receiver still gets typed event data and the sender's machine name.
-type RejectArgs = Parameters<typeof review.implementation.effects.reject>[1];
-export const reason = (args: RejectArgs): string => args.event.reason;
+// The receiver gets only the event name and its sender.
+type RejectArgs = Parameters<Code<typeof review>["effects"]["reject"]>[1];
+export const payloadless = (args: RejectArgs) => {
+  // @ts-expect-error machine events have no payload; the receiver reads the row
+  return args.event.reason;
+};
 export const sender = (args: RejectArgs): "approval" => args.from.machine;
 
 // The sender's machine name is typed, its ID still needs normalization to use as an ID.

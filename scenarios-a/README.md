@@ -1,79 +1,80 @@
-# Scenarios A on v5
+# Scenarios A on v6
 
-I ported all five scenarios against the unchanged v5 library. Their business flows and all 60 existing tests still pass, with assertions updated for v5's intentional contract changes. There are now **76 tests in 8 files**, plus compile-time probes.
+I ported all five scenarios against the unchanged v6 library. The 76 existing tests still pass after updating assertions for the intentional contracts, and 14 additional tests cover v6's changes. The full check passes **90 tests in 9 files**, both TypeScript projects, lint, all generated diagrams and the pinned measurement snapshot.
 
-**v5 is safer, but this port is larger.** App code grows **1,332 → 1,394 code lines, 4.7%**. Normalizing both versions gives **1,324 → 1,391, 5.1%**. Verdicts stay unchanged: order and subscription fit with a provider-inbox pattern; approval, ticket and jobs fit as is. Outside orchestration remains **two workaround incidences and 20 physical LOC**. Approval loses its artificial deadline field; jobs stop writing heartbeat history. No scenario becomes unexpressible.
+**v6 makes this app smaller, but does not remove an outside workaround.** App code falls **1,394 → 1,325 code lines, 5.0%**. Normalized code falls **1,391 → 1,322, 5.0%**. Machine source loses 90 lines, direct endpoint result validators add 19, and branded delivery wiring adds two. Most of the saving is deleting presentation labels. This is source size, not a speed measurement.
+
+The verdicts stay the same: **order and subscription fit with a provider-inbox pattern; approval, ticket and jobs fit as is.** Approval needs its `overdueAt` field back. Its rejection reason already lived in the sender's state, so the receiver now reads it there. Nothing becomes unexpressible.
+
+There is a real operational tradeoff: **`ignore` also swallows programming errors in the receiver.** The ticket probe makes SOLVE return `done` while the SLA update throws, rolls back and later breaches. The error is recorded in history, but nothing in the returned result tells the caller. I would want to see that bug.
 
 ```bash
 cd scenarios-a
-npm run check               # both TypeScript projects, tests, v5 lint, diagrams and measurements
-npm run diagrams            # uses the unchanged convex/lib/mermaid.ts
-npm run measure             # v4 and v5 raw and normalized counts
-npm run measure -- --write  # intentionally refresh docs/measurements.json
+npm run check
+npm run diagrams
+npm run measure
+npm run measure -- --write
 ```
 
-Dependencies resolve from the root. No library or `scenarios-b/` file was edited. No backend, deployment, codegen or commit was needed. Everything is left uncommitted here for the orchestrator.
+All edits are inside `scenarios-a/`, left uncommitted. No library edit, deployment, codegen, backend or provider call was needed.
 
-## v2 → v3 → v4 → v5
+## Measurements
 
-A code line has code after comments and blanks are removed. Machine files include `states.ts` and machine modules. Endpoint/helper files include providers, stock logic and endpoints. Shared infrastructure is counted once. Tests, type probes, fixtures, generated code, tooling and the library are excluded, using the same file sets and counting as v4.
+The baseline is **`5bba9a04aa52ac1ae22e08bf2d044b93a44b31d9`**, HEAD before this port. `scripts/measure.ts` was re-pinned before the scenario edits. It recounts that commit's v5 scenario files with path-scoped `git show`, against the current v6 files. It does not execute the incompatible v5 sources. The committed v5 snapshot supplies v4 and earlier measurements: v4 source at `8442a6436391127fb9464b791d15c261ef653053`, v3 at `eb21b2059a7188e169649d53140c5ec72e6bb39b`, and v2's recorded baseline. Those older versions were not re-run.
 
-The measurement script pins **`8442a6436391127fb9464b791d15c261ef653053`**, HEAD before this work. That commit contains v5's library and the unchanged v4 scenario source. The script recounts v4 through path-scoped `git show`; it does not execute the incompatible v4 library. v3's measured figures are preserved from that commit's snapshot, originally measured at `eb21b2059a7188e169649d53140c5ec72e6bb39b`. v2 is the recorded historical baseline, not a new source measurement.
+A code line has code after comments and blanks are removed. Machine files include each scenario's `states.ts` and machine modules; endpoint/helper files include providers, stock and endpoints. Shared infrastructure is counted once. Tests, probes, fixtures, generated code, scripts, diagrams and the library are excluded. File sets and the comment-removal algorithm are unchanged from v5. Normalization strips comments, then uses Prettier 3.9.10 at 150 columns. No declarations are subtracted.
 
-| Scenario | Machine LOC, v2 → v3 → v4 → v5 | Endpoint/helper LOC, v2 → v3 → v4 → v5 | Scenario LOC, v2 → v3 → v4 → v5 | Outside workarounds, v2 → v3 → v4 → v5 | Verdict, v2 → v3 → v4 → v5 |
-| --- | --- | --- | --- | --- | --- |
-| Order | 235 → 209 → 222 → 242 | 106 → 102 → 94 → 92 | 341 → 311 → 316 → 334 | 3 → 1 → 1 → 1 | Pattern → pattern → pattern → **pattern** |
-| Subscription | 236 → 217 → 199 → 212 | 95 → 80 → 49 → 49 | 331 → 297 → 248 → 261 | 4 → 1 → 1 → 1 | Pattern* → pattern → pattern → **pattern** |
-| Approval | 231 → 195 → 185 → 190 | 70 → 56 → 51 → 51 | 301 → 251 → 236 → 241 | 2 → 0 → 0 → 0 | Pattern* → as is → as is → **as is** |
-| Ticket | 198 → 180 → 177 → 189 | 59 → 52 → 26 → 26 | 257 → 232 → 203 → 215 | 3 → 1 → 0 → 0 | Pattern, strained → pattern → as is → **as is** |
-| Jobs | 163 → 137 → 139 → 150 | 73 → 60 → 57 → 57 | 236 → 197 → 196 → 207 | 4 → 0 → 0 → 0 | Pattern* → as is → as is → **as is** |
-| Five scenarios | 1,063 → 938 → 922 → 983 | 403 → 350 → 277 → 275 | 1,466 → 1,288 → 1,199 → 1,258 | 16 → 3 → 2 → 2 | |
-| Shared infrastructure | | | 194 → 93 → 133 → 136 | | |
-| **All app code** | | | **1,660 → 1,381 → 1,332 → 1,394** | **16 → 3 → 2 → 2** | |
-
-“Pattern” means fits with a pattern. “As is” means native starts, effects, guards, links, joins and timers express the implemented flow without outside orchestration. Independent machines on a row and indexed joins are supported shapes, not extra workarounds. Verdicts do not mean every ordinary app field is protected. The v2 asterisks were dated subscription timers, approval fan-out and growing job backoff.
-
-The corrected v3 shared count stays 93. Its older README claimed 102, but nine lines were absent from its tracked source. I have not restored that inaccurate grand total.
-
-### Formatting and attribution
-
-Comments are removed before formatting both sides with Prettier 3.9.10 at 150 columns. No API declarations are subtracted.
-
-| Scenario | Normalized machine LOC, v4 → v5 | Normalized endpoint/helper LOC, v4 → v5 | Normalized scenario LOC, v4 → v5 |
+| Scenario | Total LOC, v2 → v3 → v4 → v5 → v6 | Outside workaround incidences, v2 → v3 → v4 → v5 → v6 | v5 → v6 verdict |
 | --- | --- | --- | --- |
-| Order | 222 → 242 | 94 → 92 | 316 → 334 |
-| Subscription | 199 → 212 | 49 → 49 | 248 → 261 |
-| Approval | 179 → 187 | 51 → 51 | 230 → 238 |
-| Ticket | 177 → 189 | 26 → 26 | 203 → 215 |
-| Jobs | 139 → 150 | 57 → 57 | 196 → 207 |
-| Shared | | | 131 → 136 |
-| **All app code** | **916 → 980** | **277 → 275** | **1,324 → 1,391** |
+| Order | 341 → 311 → 316 → 334 → 309 | 3 → 1 → 1 → 1 → 1 | Pattern → pattern |
+| Subscription | 331 → 297 → 248 → 261 → 245 | 4 → 1 → 1 → 1 → 1 | Pattern → pattern |
+| Approval | 301 → 251 → 236 → 241 → 235 | 2 → 0 → 0 → 0 → 0 | As is → as is |
+| Ticket | 257 → 232 → 203 → 215 → 199 | 3 → 1 → 0 → 0 → 0 | As is → as is |
+| Jobs | 236 → 197 → 196 → 207 → 199 | 4 → 0 → 0 → 0 → 0 | As is → as is |
+| Five scenarios | 1,466 → 1,288 → 1,199 → 1,258 → 1,187 | 16 → 3 → 2 → 2 → 2 | |
+| Shared infrastructure | 194 → 93 → 133 → 136 → 138 | | |
+| **All app code** | **1,660 → 1,381 → 1,332 → 1,394 → 1,325** | **16 → 3 → 2 → 2 → 2** | |
 
-Separate event-label maps account for much of the machine growth: moving labels off existing transition lines adds lines even when duplicate labels disappear. Explicit refusal policies, the declared child start event and operator queries also cost code. Renaming sendServer does not remove an endpoint. Approval's simpler timer does not offset the additions. This is not a latency or throughput benchmark.
+“Pattern” means fits with a pattern. “As is” means the library's starts, effects, guards, links, joins and timers express the implemented flow without outside orchestration. Two machines on a row, indexed joins and an `at` deadline are supported shapes. These verdicts do not claim ordinary app fields are protected or unexpected ignored errors are harmless. The v2 subscription, approval and jobs verdicts had caveats about dated timers, fan-out and growing backoff. The corrected v3 shared count remains 93, not the old README's inaccurate 102.
 
-Birth endpoints use `startEvents.<role>` for an optional event argument; omission preserves the old fixed-event convenience API. Row endpoints use `events.<role>`, which excludes births. This compatibility choice is counted in endpoint code.
+| Scenario | Normalized machine LOC, v5 → v6 | Normalized endpoint/helper LOC, v5 → v6 | Normalized total LOC, v5 → v6 |
+| --- | ---: | ---: | ---: |
+| Order | 242 → 214 | 92 → 95 | 334 → 309 |
+| Subscription | 212 → 193 | 49 → 52 | 261 → 245 |
+| Approval | 187 → 176 | 51 → 56 | 238 → 232 |
+| Ticket | 189 → 170 | 26 → 29 | 215 → 199 |
+| Jobs | 150 → 137 | 57 → 62 | 207 → 199 |
+| Shared | | | 136 → 138 |
+| **All app code** | **980 → 890** | **275 → 294** | **1,391 → 1,322** |
 
-### Outside workarounds
+The 19 added endpoint lines are `returns: machine.results.*` on endpoints that directly return a machine result. They are included, even though v6 does not require adopting them. There was no production lookup for created child IDs to remove in v5. Approval's test setup now uses `submitted.created.approvals` instead of an ID-discovery query; that saves test work, not counted app code. Reads that find the current approver's decision remain necessary.
 
-| Scenario | Incidences, v4 → v5 | Outside orchestration LOC, v4 → v5 | What remains |
-| --- | --- | --- | --- |
-| Order | 1 → 1 | 1 → 1 | Provider event-ID dedupe at the endpoint |
-| Subscription | 1 → 1 | 3 → 3 | The same scoped provider inbox |
-| Approval | 0 → 0 | 0 → 0 | None |
-| Ticket | 0 → 0 | 0 → 0 | None in its business flow |
-| Jobs | 0 → 0 | 0 → 0 | None |
-| Shared helper and declaration | | 16 → 16 | `lib/webhooks.ts`, 15 LOC; providerEvents, 1 |
-| **Total** | **2 → 2** | **20 → 20** | |
+| Outside orchestration | Incidences, v5 → v6 | Physical code LOC, v5 → v6 |
+| --- | ---: | ---: |
+| Order provider inbox use | 1 → 1 | 1 → 1 |
+| Subscription provider inbox use | 1 → 1 | 3 → 3 |
+| Approval, ticket, jobs | 0 → 0 | 0 → 0 |
+| Shared inbox helper | | 15 → 15 |
+| Shared providerEvents declaration | | 1 → 1 |
+| **Total** | **2 → 2** | **20 → 20** |
 
-The script selects endpoint conditional spans, counts the shared helper once physically, and attributes an incidence to each scenario using it. Pricing, stock, proration, roles, joins and constant fragments are business logic. Approval's old deadline field was inside its machine, so removing it does not change the outside count. Forced operator purge is tested, not an uncounted business endpoint follow-up.
+The script measures the endpoint conditional spans and the helper once physically. Ordinary roles, pricing, stock, proration, joins and fragments are business logic. Approval's restored deadline is inside its machine, so it costs schema data and machine code but no outside incidence. No new reconciliation service or retry loop has been hidden from these counts.
 
 ## 1. Order
 
-**Verdict: fits with a pattern.** Payment and fulfillment share a row and PLACE starts both. Stock stays in payment's start effect; all sibling starts pass before effects run. Scheduled provider actions and requesting states remain. The internal webhook uses branded send and the same scoped inbox.
+| Version | Machine LOC | Endpoint/helper LOC | Total LOC | Outside workarounds | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| v2 | 235 | 106 | 341 | 3 | Pattern |
+| v3 | 209 | 102 | 311 | 1 | Pattern |
+| v4 | 222 | 94 | 316 | 1 | Pattern |
+| v5 | 242 | 92 | 334 | 1 | Pattern |
+| v6 | 214 | 95 | 309 | 1 | Pattern |
 
-Manual CANCEL and provider CAPTURE_FAILED use **rollback**: voiding payment must cancel fulfillment atomically. NEVER_PAID uses **ignore**, required for a timer: expiry and restocking stand if fulfillment refuses, and an ignored history fact exposes the mismatch. RETURNED uses **rollback** because restocking and entering refunding must be atomic. The divergent-fulfillment probe proves manual cancellation rolls back stock, then expiry completes and records the refusal. Ignoring a refusal does not reconcile the two machines.
+**Verdict: fits with a pattern.** Payment and fulfillment still share one row and PLACE starts both. Reserving and releasing stock remain transactional. Provider actions and the scoped event-ID inbox remain at the boundary. CANCEL, CAPTURE_FAILED and RETURNED use rollback; NEVER_PAID uses ignore.
 
-SHIP now explains its payment guard without tracking data; malformed supplied inspection data is rejected. PLACE disappears from row inspection. Internal code creating Ana's order must still carry Ana's identity. No production creator needed a role bypass.
+The old divergent-row test still proves manual cancellation rolls back if fulfillment refuses, while expiry restocks and records the mismatch. A new receiver-throw probe goes further: fulfillment writes a notification, schedules a job, then throws. Its notification, job and step disappear; payment's expiry, restock and ignored-history fact commit. A rollback delivery of the same kind of bug still propagates and undoes both machines.
+
+SHIP is a real inspection regression: without its required tracking payload, v6 returns `needs_input` and no payment explanation. Supplying a draft SHIP event recovers the same guard answer. No production endpoint previously supplied a snapshot precondition.
 
 <!-- diagram:links:payment -->
 ```mermaid
@@ -90,27 +91,27 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Awaiting payment" as awaiting
-  state "Authorised" as authorised
+  state "awaiting" as awaiting
+  state "authorised" as authorised
   authorised : authorisationId
-  state "Capturing" as capturing
+  state "capturing" as capturing
   capturing : authorisationId
-  state "Captured" as captured
+  state "captured" as captured
   captured : chargeId, capturedAt
-  state "Refunding" as refunding
+  state "refunding" as refunding
   refunding : chargeId
-  state "Refunded" as refunded
+  state "refunded" as refunded
   refunded : chargeId, refundedAt
-  state "Voided" as voided
+  state "voided" as voided
   voided : reason, voidedAt
   [*] --> awaiting : PLACE (customer) / reserve
-  awaiting --> authorised : AUTHORISED (server) / hold
+  awaiting --> authorised : AUTHORISED(authorisationId) (server) / hold
   awaiting --> voided : NEVER_PAID after 30 minutes / expireUnpaid, sends ORDER_CANCELLED to fulfillment (ignore)
   awaiting --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback)
   authorised --> capturing : WINDOW_CLOSED after 30 minutes / requestCapture
   authorised --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback)
-  capturing --> captured : CAPTURED (server) / recordCapture
-  capturing --> voided : CAPTURE_FAILED (server) / decline, sends ORDER_CANCELLED to fulfillment (rollback)
+  capturing --> captured : CAPTURED(chargeId) (server) / recordCapture
+  capturing --> voided : CAPTURE_FAILED(reason) (server) / decline, sends ORDER_CANCELLED to fulfillment (rollback)
   captured --> refunding : RETURNED from fulfillment / requestRefund
   refunding --> refunded : REFUNDED (server) / recordRefund
   refunded --> [*]
@@ -122,21 +123,21 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Unfulfilled" as unfulfilled
-  state "Packed" as packed
+  state "unfulfilled" as unfulfilled
+  state "packed" as packed
   packed : packedAt
-  state "Shipped" as shipped
+  state "shipped" as shipped
   shipped : carrier, trackingNumber, shippedAt
-  state "Delivered" as delivered
+  state "delivered" as delivered
   delivered : trackingNumber, deliveredAt
-  state "Returned" as returned
+  state "returned" as returned
   returned : trackingNumber, returnedAt
-  state "Cancelled" as cancelled
+  state "cancelled" as cancelled
   cancelled : cancelledAt
   [*] --> unfulfilled : PLACE (customer)
   unfulfilled --> packed : PACK (warehouse) [windowClosed] / pack
   unfulfilled --> cancelled : ORDER_CANCELLED from payment / cancel
-  packed --> shipped : SHIP (warehouse) [paymentCaptured] / ship
+  packed --> shipped : SHIP(carrier, trackingNumber) (warehouse) [paymentCaptured] / ship
   packed --> cancelled : ORDER_CANCELLED from payment / cancel
   shipped --> delivered : DELIVERED (warehouse) / deliver
   delivered --> returned : RETURN_RECEIVED (warehouse) / receiveReturn, sends RETURNED to payment (rollback)
@@ -147,47 +148,55 @@ stateDiagram-v2
 
 ## 2. Subscription
 
-**Verdict: fits with a pattern.** Trials, proration, dated dunning, grace and pause/resume remain native. Webhook identity and ordering remain app responsibilities: seven expanded transitions name newer, four effects call applied, and a direct branded send moves the same watermark. Normally refused events remain in the inbox; exceptions roll their receipt back. Duplicates still return duplicate status rather than replaying the original result.
+| Version | Machine LOC | Endpoint/helper LOC | Total LOC | Outside workarounds | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| v2 | 236 | 95 | 331 | 4 | Pattern |
+| v3 | 217 | 80 | 297 | 1 | Pattern |
+| v4 | 199 | 49 | 248 | 1 | Pattern |
+| v5 | 212 | 49 | 261 | 1 | Pattern |
+| v6 | 193 | 52 | 245 | 1 | Pattern |
 
-A spread carrying nextRetryAt into charging is now a compile error. A cast verifies runtime rollback, one failed timer delivery, overdueTimers discovery and successful rearm after fixing the effect. A separate unknown-field spread still compiles and fails at runtime. History still cannot identify the rules behind an older step.
+**Verdict: fits with a pattern.** Trials, proration, dated dunning, grace, pause and resume still work with the same inbox and provider watermark. Seven expanded transitions check `newer`; four effects call `applied`. Direct branded sends still update the watermark, so bypassing the endpoint does not bypass ordering.
 
-Plain plan and providerEventAt remain writable. A guarded patch can bypass proration or poison the watermark; expectedState still misses a plan-only change. Those regression tests remain visible. Constants share cancellation and renewal, but new states still need explicit applicability decisions.
+The partial-state, cross-state spread and unknown-field probes still fail safely at runtime. The known cross-state spread fails at compile time; the unknown extra field through a spread still compiles. One malformed timer delivery fails once, stays pending, appears in the internal overdue mutation and succeeds after the effect is fixed and the timer rearmed. `inspect` now gives only the timer deadline, with job failures available through `overdueTimers`.
+
+Plan and providerEventAt remain plain writable fields. The guarded db can still skip proration or poison the watermark. Two successive same-kind plan changes still apply. The old expectedState plan test already demonstrated a hole in v5 because plan was outside state; v6 removes the precondition entirely. History still has no rules identity.
 
 <!-- diagram:subscription -->
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Trialing" as trialing
-  state "Active" as active
+  state "trialing" as trialing
+  state "active" as active
   active : periodStart, periodEnd
-  state "Past due" as past_due
+  state "past_due" as past_due
   past_due : invoiceId, failedAt, retries, nextRetryAt
-  state "Retrying the charge" as charging
+  state "charging" as charging
   charging : invoiceId, failedAt, retries
-  state "Grace period" as grace
+  state "grace" as grace
   grace : invoiceId, endsAt
-  state "Paused" as paused
+  state "paused" as paused
   paused : resumeAt
-  state "Canceled" as canceled
+  state "canceled" as canceled
   canceled : canceledAt, reason
   [*] --> trialing : SUBSCRIBE (customer)
   trialing --> active : TRIAL_OVER after 14 days / startPeriod
-  trialing --> trialing : CHANGE_PLAN (customer) [otherPlan] / switchPlan
+  trialing --> trialing : CHANGE_PLAN(plan) (customer) [otherPlan] / switchPlan
   trialing --> canceled : CANCEL (customer) / cancelRequested
-  active --> active : RENEWED (server) [newer] / renew
-  active --> past_due : PAYMENT_FAILED (server) [newer] / startDunning
-  active --> active : CHANGE_PLAN (customer) [otherPlan] / prorate
-  active --> paused : PAUSE (customer) [futureDate] / pause
+  active --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
+  active --> past_due : PAYMENT_FAILED(occurredAt, invoiceId) (server) [newer] / startDunning
+  active --> active : CHANGE_PLAN(plan) (customer) [otherPlan] / prorate
+  active --> paused : PAUSE(resumeAt) (customer) [futureDate] / pause
   active --> canceled : CANCEL (customer) / cancelRequested
   past_due --> charging : RETRY_DUE at nextRetryAt / retryCharge
-  past_due --> active : RENEWED (server) [newer] / renew
+  past_due --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
   past_due --> canceled : CANCEL (customer) / cancelRequested
-  charging --> past_due : PAYMENT_FAILED (server) [1. newer, retriesLeft] / nextRetry
-  charging --> grace : PAYMENT_FAILED (server) [2. newer] / startGrace
-  charging --> active : RENEWED (server) [newer] / renew
+  charging --> past_due : PAYMENT_FAILED(occurredAt, invoiceId) (server) [1. newer, retriesLeft] / nextRetry
+  charging --> grace : PAYMENT_FAILED(occurredAt, invoiceId) (server) [2. newer] / startGrace
+  charging --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
   charging --> canceled : CANCEL (customer) / cancelRequested
   grace --> canceled : GRACE_OVER at endsAt / cancelUnpaid
-  grace --> active : RENEWED (server) [newer] / renew
+  grace --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
   grace --> canceled : CANCEL (customer) / cancelRequested
   paused --> active : RESUME_DUE at resumeAt / resume
   paused --> active : RESUME (customer) / resume
@@ -198,18 +207,28 @@ stateDiagram-v2
 
 ## 3. Approval
 
-**Verdict: fits as is.** SUBMIT declares `creates: { machine: "approval", event: "REQUEST" }`. REQUEST stays child-only, and the final decision uses the same indexed join. Decisions use **rollback** when telling the review; an approver must not finish silently. ROUND_CLOSED fan-out uses **ignore** because decided approvals may refuse it.
+| Version | Machine LOC | Endpoint/helper LOC | Total LOC | Outside workarounds | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| v2 | 231 | 70 | 301 | 2 | Pattern |
+| v3 | 195 | 56 | 251 | 0 | As is |
+| v4 | 185 | 51 | 236 | 0 | As is |
+| v5 | 190 | 51 | 241 | 0 | As is |
+| v6 | 179 | 56 | 235 | 0 | As is |
 
-REASSIGN explicitly re-enters pending, restarting its native 48-hour after timer. The artificial overdueAt field and deadline construction disappear. The existing test crosses the original deadline after reassignment and confirms only the unreassigned approver escalates. There was no reason to invent a periodic reminder.
+**Verdict: fits as is, with a small deletion cost.** SUBMIT still creates one approval per approver and the indexed join approves only on the last decision. Each decision tells the review with rollback. ROUND_CLOSED fan-out uses ignore for already-decided approvals.
 
-Wrong-table targets still compile, but now fail with LINK_TARGET before delivery. Missing REJECTED payload fields still compile and fail on first delivery with INVALID_EVENT. Both tests preserve decisions, history and timers. The fan-out probe verifies payload resolution per target, even for a refusing target, plus the sender in from and the review's already-updated row. from.id remains string. A guarded approverId patch still bypasses REASSIGN and its notification.
+REASSIGN from pending stays pending and moves `overdueAt`; REASSIGN from escalated explicitly enters pending. Both get a fresh 48 hours. The original deadline-crossing test passes and an added test covers reassignment after escalation. This restores one required state field and two deadline expressions that v5's re-entry removed. It does not restore a follow-up endpoint.
+
+REJECTED is payloadless. `reason` already lived in approval's rejected state in v5, so there is no reason-field schema addition. The review normalizes `from.id`, reads the sender and checks it is rejected, then copies its approverId and reason. This adds a sender-row read and couples the receiver to that stored shape. Fan-out excludes the rejecting approver using the review's saved rejection data. Its resolver runs once for the ID list, and the receiver sees the already-written review through `from`.
+
+Missing link payload fields are no longer a possible link-construction error. An invalid sender state is rejected before delivery. Wrong-table IDs still compile; both the rollback decision target and the ignore fan-out target throw LINK_TARGET and roll the decision back. `ignore` isolates receiver failures, not a broken sender resolver or invalid target. A plain approverId patch still bypasses REASSIGN and its notification.
 
 <!-- diagram:links:review -->
 ```mermaid
 flowchart LR
   review["review<br/>documents.state"]
   approval["approval<br/>approvals.state"]
-  review -->|"creates by REQUEST"| approval
+  review -->|"creates 1+ by REQUEST"| approval
   review -.->|"ROUND_CLOSED (ignore)"| approval
   approval -.->|"APPROVED (rollback)"| review
   approval -.->|"REJECTED (rollback)"| review
@@ -220,19 +239,19 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Draft" as draft
-  state "In review" as in_review
+  state "draft" as draft
+  state "in_review" as in_review
   in_review : round, submittedAt
-  state "Approved" as approved
+  state "approved" as approved
   approved : round, approvedAt
-  state "Rejected" as rejected
+  state "rejected" as rejected
   rejected : round, rejectedBy, reason, rejectedAt
   [*] --> draft : CREATE (owner)
-  draft --> in_review : SUBMIT (owner) [hasApprovers] / submit, creates a approval by REQUEST
+  draft --> in_review : SUBMIT(approvers) (owner) [hasApprovers] / submit, creates 1+ approval by REQUEST
   in_review --> approved : APPROVED from approval [1. allApproved] / approve
   in_review --> in_review : APPROVED from approval [else]
   in_review --> rejected : REJECTED from approval / reject, sends ROUND_CLOSED to approval (ignore)
-  rejected --> in_review : SUBMIT (owner) [hasApprovers] / submit, creates a approval by REQUEST
+  rejected --> in_review : SUBMIT(approvers) (owner) [hasApprovers] / submit, creates 1+ approval by REQUEST
   approved --> [*]
 ```
 <!-- /diagram -->
@@ -241,24 +260,25 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Pending" as pending
-  state "Escalated" as escalated
+  state "pending" as pending
+  pending : overdueAt
+  state "escalated" as escalated
   escalated : escalatedAt
-  state "Approved" as approved
+  state "approved" as approved
   approved : decidedAt
-  state "Rejected" as rejected
+  state "rejected" as rejected
   rejected : reason, decidedAt
-  state "Not needed" as cancelled
+  state "cancelled" as cancelled
   cancelled : cancelledAt
   [*] --> pending : REQUEST from review / request
   pending --> approved : APPROVE (approver) / approve, sends APPROVED to review (rollback)
-  pending --> rejected : REJECT (approver) / reject, sends REJECTED to review (rollback)
-  pending --> pending : REASSIGN (manager) [notOnRound] / reassign
+  pending --> rejected : REJECT(reason) (approver) / reject, sends REJECTED to review (rollback)
+  pending --> pending : REASSIGN(approverId) (manager) [notOnRound] / reassign
   pending --> cancelled : ROUND_CLOSED from review / close
-  pending --> escalated : OVERDUE after 2 days / escalate
+  pending --> escalated : OVERDUE at overdueAt / escalate
   escalated --> approved : APPROVE (approver) / approve, sends APPROVED to review (rollback)
-  escalated --> rejected : REJECT (approver) / reject, sends REJECTED to review (rollback)
-  escalated --> pending : REASSIGN (manager) [notOnRound] / reassign
+  escalated --> rejected : REJECT(reason) (approver) / reject, sends REJECTED to review (rollback)
+  escalated --> pending : REASSIGN(approverId) (manager) [notOnRound] / reassign
   escalated --> cancelled : ROUND_CLOSED from review / close
   approved --> [*]
   rejected --> [*]
@@ -268,11 +288,19 @@ stateDiagram-v2
 
 ## 4. Ticket
 
-**Verdict: fits as is.** OPEN starts lifecycle and both SLA clocks on one row. All lifecycle-to-clock links use **ignore**: a response, pause, solve or reopen remains a fact after a clock finishes. Ignored refusals are separate history facts with reasons. Pause/resume, reopening and auto-close cancellation still pass.
+| Version | Machine LOC | Endpoint/helper LOC | Total LOC | Outside workarounds | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| v2 | 198 | 59 | 257 | 3 | Pattern, strained |
+| v3 | 180 | 52 | 232 | 1 | Pattern |
+| v4 | 177 | 26 | 203 | 0 | As is |
+| v5 | 189 | 26 | 215 | 0 | As is |
+| v6 | 170 | 29 | 199 | 0 | As is |
 
-Purge has a concrete cost. Public purge is refused; live siblings require internal force. Force removes all sibling timers and records all three purges. A closed ticket whose resolution was met still needs force, because that clock structurally accepts REOPENED even though the closed lifecycle cannot send it. A closed ticket with both clocks breached can purge normally. Both paths are tested. The smallest local answer is an internal `{ force: true }` call after verifying lifecycle closure, not another orchestration endpoint.
+**Verdict: fits as is.** OPEN starts lifecycle and both SLA clocks. Pausing/resuming resolution, solving, reopening and cancelling auto-close still work. Lifecycle-to-clock links remain ignore because a finished clock may normally refuse later news.
 
-A plain priority patch still does not move clocks. This inherited scenario has no reprioritization event.
+The new cost is visible when refusal is actually a bug. The injected resolution `meet` throws after a write. SOLVE returns done, firstResponse becomes met, resolution remains running with its original timer, and later breaches while lifecycle is solved. Its failed write rolls back and ignored history records the error. This is intentional v6 delivery behavior, but a successful caller result can conceal an inconsistent business outcome. I would want an error policy distinct from an expected refusal, or a visible diagnostic result and alerting.
+
+Purge behavior is unchanged. Public purge is refused; unfinished siblings require internal force. Force cancels every sibling timer and records three purges. A closed ticket with a met resolution still needs force because that machine structurally accepts REOPENED, even though the closed lifecycle cannot send it. A row with all machines final purges normally. Plain priority patches still do not move the clocks; this scenario has no reprioritization event.
 
 <!-- diagram:links:lifecycle -->
 ```mermaid
@@ -292,19 +320,19 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Open" as open
-  state "Waiting on the customer" as pending_customer
+  state "open" as open
+  state "pending_customer" as pending_customer
   pending_customer : askedAt
-  state "On hold" as on_hold
+  state "on_hold" as on_hold
   on_hold : reason
-  state "Solved" as solved
+  state "solved" as solved
   solved : solvedAt
-  state "Closed" as closed
+  state "closed" as closed
   closed : closedAt
   [*] --> open : OPEN (customer)
   open --> open : AGENT_REPLY (agent), sends RESPONDED to firstResponse (ignore)
   open --> pending_customer : ASK_CUSTOMER (agent) / ask, sends RESPONDED to firstResponse (ignore), sends PAUSE to resolution (ignore)
-  open --> on_hold : HOLD (agent) / hold
+  open --> on_hold : HOLD(reason) (agent) / hold
   open --> solved : SOLVE (agent) / solve, sends RESPONDED to firstResponse (ignore), sends SOLVED to resolution (ignore)
   open --> open : CUSTOMER_REPLY (customer)
   pending_customer --> open : CUSTOMER_REPLY (customer), sends RESUME to resolution (ignore)
@@ -322,11 +350,11 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Due" as due
+  state "due" as due
   due : dueAt
-  state "Met" as met
+  state "met" as met
   met : respondedAt
-  state "Breached" as breached
+  state "breached" as breached
   breached : breachedAt
   [*] --> due : OPEN (customer) / startClock
   due --> met : RESPONDED from lifecycle / meet
@@ -340,13 +368,13 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Running" as running
+  state "running" as running
   running : dueAt
-  state "Paused" as paused
+  state "paused" as paused
   paused : remainingMs
-  state "Breached" as breached
+  state "breached" as breached
   breached : breachedAt
-  state "Met" as met
+  state "met" as met
   met : remainingMs
   [*] --> running : OPEN (customer) / startClock
   running --> paused : PAUSE from lifecycle / pause
@@ -361,35 +389,41 @@ stateDiagram-v2
 
 ## 5. Jobs
 
-**Verdict: fits as is.** Branded internal endpoints claim jobs and receive reports; owner cancellation remains role-checked. Attempt guards reject late workers. Backoff remains 1/4/16 seconds and four runs maximum. The watchdog remains at its movable deadline; a periodic check would change its semantics.
+| Version | Machine LOC | Endpoint/helper LOC | Total LOC | Outside workarounds | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| v2 | 163 | 73 | 236 | 4 | Pattern |
+| v3 | 137 | 60 | 197 | 0 | As is |
+| v4 | 139 | 57 | 196 | 0 | As is |
+| v5 | 150 | 57 | 207 | 0 | As is |
+| v6 | 137 | 62 | 199 | 0 | As is |
 
-Jobs use **history: false** because there is no job-history reader. Tests prove births, claims and heartbeats write no step history while purge still records a diagnostic. The other eight machines retain audit logs. Five heartbeats still cancel five scheduled jobs and replace five timer rows. V5 removes the history write, not the scheduler work.
+**Verdict: fits as is.** The queue still skips users at their three-running-job limit, retries with growing backoff, refuses reports from old attempts, and lets the owner cancel. Heartbeats stay in running and move an `at` deadline, so deleting re-entry costs this scenario nothing. Job step history remains disabled; purge diagnostics remain recorded.
 
-Internal operators still cannot inspect server-only START. Attempting a claim explains the limit but can write, so it is no replacement for read-only inspection. Claims still scan the oldest 50 queued rows and can miss eligible work beyond that range. This inherited policy is not a global fairness guarantee.
+The cost probe still counts five cancelled scheduled jobs for five heartbeats. No timer churn improvement was found. Internal START remains absent from inspection, even with the internal brand and a draft payload; operators must attempt a send to get its guard reason.
 
 <!-- diagram:job -->
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Queued" as queued
+  state "queued" as queued
   queued : attempt
-  state "Running" as running
+  state "running" as running
   running : attempt, workerId, startedAt, deadline
-  state "Backing off" as retrying
+  state "retrying" as retrying
   retrying : attempt, lastError, retryAt
-  state "Succeeded" as succeeded
+  state "succeeded" as succeeded
   succeeded : attempt, output, finishedAt
-  state "Failed" as failed
+  state "failed" as failed
   failed : attempts, error, failedAt
-  state "Cancelled" as cancelled
+  state "cancelled" as cancelled
   cancelled : cancelledAt
   [*] --> queued : ENQUEUE (owner) / enqueue
-  queued --> running : START (server) [underLimit] / claim
+  queued --> running : START(workerId) (server) [underLimit] / claim
   queued --> cancelled : CANCEL (owner) / cancel
-  running --> running : HEARTBEAT (server) [currentRun] / beat
-  running --> succeeded : SUCCEEDED (server) [currentRun] / succeed
-  running --> retrying : FAILED (server) [1. currentRun, retriesLeft] / backOff
-  running --> failed : FAILED (server) [2. currentRun] / giveUp
+  running --> running : HEARTBEAT(attempt) (server) [currentRun] / beat
+  running --> succeeded : SUCCEEDED(attempt, output) (server) [currentRun] / succeed
+  running --> retrying : FAILED(attempt, error) (server) [1. currentRun, retriesLeft] / backOff
+  running --> failed : FAILED(attempt, error) (server) [2. currentRun] / giveUp
   running --> retrying : STALLED at deadline [1. retriesLeft] / backOff
   running --> failed : STALLED at deadline [else] / giveUp
   running --> cancelled : CANCEL (owner) / cancel
@@ -401,85 +435,97 @@ stateDiagram-v2
 ```
 <!-- /diagram -->
 
-## Re-testing v4's ten ranked gaps
+## Re-testing v5's eleven ranked gaps
 
-Each row maps to the numbered gap in the previous README. The evidence uses real scenario flows or an explicitly isolated probe.
+Each row corresponds to the same numbered item in the v5 README. “Remains” means the port or a retained regression still exhibits the cost, not that the library cannot express the lifecycle.
 
-| v4 gap | v5 finding | Test or probe |
-| --- | --- | --- |
-| 1. Birth events, missing inspection payloads, server inspection | **Partly fixed.** Five births disappear; validators split; SHIP's row-only guard answers. Internal START inspection remains unavailable. | writeGuard.test.ts five inspections; order shipping test; job limit test and job/types.check.ts |
-| 2. Safe reuse | **The chosen constant solution works.** as const fragments spread safely, narrow effects and expand diagrams. State applicability is still manual. | links.test.ts checks intended state sets in all five; scenario type probes and diagrams |
-| 3. History policy | **Off and bounded pruning fixed.** Job steps are off, diagnostics survive, and pruning preserves the provider inbox. Retention scheduling and rules identity remain app choices. | v5.test.ts job-history, 504-row pruning, periodic/refused timer tests; subscription old-row test |
-| 4. Typed links | **Not fixed statically.** Wrong IDs and missing fields compile. Runtime target-table validation improves; per-target payload/from work. | approval/types.check.ts; bad-link rollback and per-target/from tests |
-| 5. Common owned fields | **Not fixed.** Plain plan/approver writes bypass events; plan changes escape expectedState. | writeGuard.test.ts bypasses; subscription stale-plan test; type probes |
-| 6. Provider inbox | **Not fixed.** Both boundary patterns remain with target/payload comparison and rejected-delivery policy. | Order duplicate/reuse/cross-order tests; subscription duplicate/order tests; pruning probe |
-| 7. Movable deadlines | **Not fixed.** Five heartbeats cancel five jobs; reassignment replaces its timer through native re-entry. No latency benchmark. | Job heartbeat scheduled-job count; approval fresh-48-hours test |
-| 8. Event-wide bookkeeping | **Not fixed.** Seven newer checks and four applied calls remain; future paths can forget them. | Subscription rules/effects; direct-send watermark, ordering and dunning tests |
-| 9. Re-entry and exact results | **Re-entry and known cross-state fields fixed.** Unknown spread fields still require runtime validation. | Approval reassignment; subscription/types.check.ts and both bad-spread runtime tests |
-| 10. Failed-timer recovery view | **View fixed, recovery manual.** overdueTimers lists failed jobs with due time/jobState, not exception text. Fix-and-rearm works. | Subscription failed-delivery/overdue/rearm test; independent timer probes in v5.test.ts |
-
-The timer-only fixture proves stay-put after timers repeat, refused timers are spent and recorded with history off, and explicit re-entry restarts both after timers, including one already refused. No scenario needed a periodic business timer. Definition probes reject missing refusal policies, start sends, start creates and rollback two links down a timer chain.
-
-## Re-testing v4's eight new problems
-
-| v4 problem | v5 result |
+| v5 gap | v6 result and evidence |
 | --- | --- |
-| Links less typed | **Remains**, with better LINK_TARGET runtime diagnostics. Both bad approval links still compile and roll back when delivered. |
-| Shared-field protection/staleness | **Remains.** Both bypasses and the plan snapshot hole still reproduce. |
-| Birth events in row APIs | **Fixed.** All five row inspections hide them. Sibling birth/caller declarations still repeat in order and ticket. |
-| Internal boundary depends on lint | **Fixed.** The removed rule is absent. Types/runtime enforce the brand, including destructured send and server create; internal birth still runs role checks. |
-| Mandatory unbounded history while dedupe is app code | **Step-history mandate fixed; pruning provided.** Diagnostic and inbox retention still need policy. |
-| Failed timers require intervention | **Still true**, now with an overdue view. Renamed/removed timer events still need migration policy. |
-| Same-kind to does not re-enter | **Fixed.** Approval removes its workaround field; the independent probe checks every after timer resets. |
-| Groups replaced by repeated applicability | **Official constant pattern works**, but no exhaustive all-live-states check was added. |
+| 1. Exhaustive shared-rule applicability | **Remains.** `as const` fragments work and `links.test.ts` checks the intended state sets in all five scenarios. A newly added state can still be omitted unless that test is updated. No library coverage declaration appeared. |
+| 2. State-specific event explanations | **Removed from library responsibility, not recovered.** Labels and branch copy are gone. Four scenarios still have meanings that differ by branch. Diagrams retain numbered guard alternatives; pages must map stable names and context to words. There is no page in this suite, so no invented UI code is counted. |
+| 3. Typed link contracts | **Payload half removed; receiver-ID half remains.** Machine payload definitions are rejected. Approval reads validated sender state instead. Both wrong-table resolvers still compile and fail as LINK_TARGET at runtime. `from.id` is still string, requiring normalization. See approval type probes, bad-target tests and v6 definition probe. |
+| 4. Protected common fields | **Still exposed in these schemas.** Plan and approverId bypass tests still pass; providerEventAt is writable too. v6 documents the supported answer: repeat protected data in every union member. That could protect them today, at a schema/duplication cost. This port preserves v5's representation for the comparison. |
+| 5. Provider inbox policy | **Remains: two incidences, 20 physical LOC.** Duplicate/reuse/cross-order, ordering, rejected-delivery and exception rollback tests pass. Duplicate returns `duplicate`, not the original result. Pruning history leaves the inbox intact. |
+| 6. Movable-deadline churn | **Remains.** Five job heartbeats cancel five jobs. Approval replaces its timer by moving its restored deadline field. Correctness passes; no backend cost or latency claim is made. |
+| 7. Server-event inspection | **Remains.** Job START is not inspectable even for internal callers; its send explains the running limit. The compile-time probe still rejects a server event supplied to inspect. |
+| 8. Event-wide watermark policy | **Remains.** Seven expanded `newer` checks and four `applied` calls still live in subscription. Direct-send, ordering and dunning tests pass; future transitions can still forget bookkeeping. |
+| 9. Rules identity in history | **Remains.** The subscription old-row probe finds no version/revision identity on a recorded step. |
+| 10. Unknown effect fields through spreads | **Remains.** Unknown spread compiles and fails runtime validation; known cross-state fields fail both. See subscription types and both malformed-return tests. |
+| 11. Unattended timer recovery/migration | **Remains.** One injected timer fails once. Internal overdue inspection, fixing and rearming work. No bounded automatic retry, renamed-event migration or reconciliation policy was added. All five scenarios use timers. |
 
-## Still missing, ranked by recurrence
+The older ten-gap review's already-fixed boundaries also remain covered: row inspection hides all five birth events; starts have separate validators; server sends and births require the brand; internal births still run customer roles; job step history can be off; diagnostics and bounded pruning remain. The operator functions now need that brand too, including overdueTimers, which is a mutation. Periodic after timers still repeat and refused timers stay spent. Staying in a state does not rearm a refused after timer.
 
-Counts distinguish exposure in definitions from reproduced failures. The first two are maintenance/presentation costs, not missing lifecycle expressiveness.
+## Re-testing v5's seven new costs
 
-1. **Exhaustive shared-rule applicability, five scenarios.** New states can omit CANCEL or SOLVE. Local answer: explicit spreads and a manifest coverage test. Optional library change: a typed fragment naming its applicable states, with overlap/coverage checks, expanded before execution and diagrams. No implicit group arrows are needed.
-2. **State-specific event explanations, four scenarios.** Subscription renewal/failure, approval's last/early join, job retry/final failure and ticket replies lose distinct transition labels. Local answer: neutral event labels and numbered guarded alternatives. Library change: a transition explanation separate from the stable event label.
-3. **Typed link contracts, three linked scenarios exposed; approval reproduces both holes.** Local answer: runtime validation and rollback tests. Library change: catalog-aware links preserving receiver table IDs and exact event payloads. A typed sender ID would also remove normalization when reading from.id.
-4. **Protected common fields, two scenarios.** Plan/approver changes remain outside write protection and stale comparison. Repeating these fields in every union member is the local safe alternative; this port preserves v4's representation and its explicit regression tests. Library change: declared owned fields protected and included in concurrency snapshots.
-5. **Provider inbox policy, two scenarios.** The 20-LOC scoped boundary remains. Library change: an optional inbox helper/table factory with target/payload checks, rejected-delivery policy, retention and explicit result replay, independent of history pruning.
-6. **Movable-deadline churn, two scenarios.** Local timers are correct but cancel/reschedule on heartbeats and reassignment. Library change: retain the existing wakeup when a deadline moves later, rescheduling only when it wakes early; moving earlier must still schedule promptly. Measure actual backend cost before promising speed.
-7. **Server-event inspection, one scenario.** Job operators cannot ask why START is blocked without attempting a send. Library change: branded internal inspection supporting server events and trial payloads through the same decision path.
-8. **Event-wide watermark policy, one scenario, seven transitions/four effects.** Local answer: repeated newer/applied. Library change: a declared event/group guard and post-success hook, shared with inspection.
-9. **Rules identity in history, one explicit subscription probe.** An old row's steps do not identify the rules used. Library change: optional rules version or manifest digest on history facts. No speculative audit table was added.
-10. **Unknown effect fields through spreads, one scenario.** Known other-state fields are rejected; unknown keys can still compile. Local answer: construct state fields explicitly and keep runtime validation. Library change: opt-in exact-return helper or implementation inference that preserves extra keys without worsening callback errors.
-11. **Unattended timer recovery/migration, one injected failure; all five scenarios use timers.** Local answer: overdue view and manual rearm after fixing the cause. Library change if unattended operation is needed: explicit bounded retries and a documented migration/reconciliation path for renamed events. One-delivery is an intentional policy, not a retry promise.
+| v5 cost | v6 result |
+| --- | --- |
+| Brand setup and test cost | **Remains, with two shared code lines added.** Existing worker/provider endpoints need no new production workflow. Delivery and operators now use a branded builder too. Unbranded operator calls fail at runtime. The test-only callback capture replaces the deleted implementation export, without a production escape hatch. |
+| Order expiry policy and the timer-chain restriction | **Expiry tradeoff remains; chain restriction is fixed.** Timer links locally require ignore. The isolated source → receiver → rollback probe now loads and runs: a failed downstream agreement rolls back the receiver alone, while the source and its history commit. The catalog no longer rejects the entire chain. |
+| Caught errors abort the entire mutation | **Narrowed as intended.** A caught failure after restocking still rolls everything back. Catching NOT_FOUND before the step writes now commits the handler's notification. Catching a failed child birth still cannot commit a half-created approval round. |
+| Purge finality differs from business closure | **Remains.** The three ticket purge cases still pass. A closed ticket with a reopenable met clock needs force, even if the business considers it finished. |
+| Labels lose branch copy and add map lines | **Maps deleted, source cost reduced; presentation capability removed.** Raw names now appear in refusals and diagrams. Pages own branch wording. No added page implementation is claimed. |
+| Thin results move diagnostics into reads | **Partly fixed.** `created` is back, by table, and approval obtains child IDs directly. Link delivery results are still absent: both a clean SOLVE and a SOLVE with a broken ignored receiver return done/created. Callers still need history for delivery diagnostics. |
+| Start sends/creates are prohibited | **Unchanged, no scenario cost.** All five births fit. Approval creates on SUBMIT, not CREATE. Definition tests still reject both operations at start. |
 
-## New costs and problems introduced by v5
+## What the deletions cost
 
-- **Brand: setup and test cost, no new production workflow.** Order, subscription and jobs already had internal provider/worker endpoints. They retain them and use one branded builder. Internal order creation must now carry the customer's identity; unauthenticated internal creation is refused. No production path needed a bypass or a new server start event. Direct server tests need a branded helper, excluded from app counts.
-- **Required policies force an order-expiry tradeoff.** V4 could roll back a refusing fulfillment; v5 requires expiry to ignore and record it. Manual cancellation and returns still roll back. This avoids a wedged autonomous step but can leave divergence requiring reconciliation. The catalog conservatively rejects rollback on any transition reachable down a timer chain; the two-hop probe demonstrates it. No conditional-policy workaround was needed.
-- **Caught errors abort the entire mutation.** An injected cancellation error is caught after stock writes; even the handler's subsequent notification rolls back. No production handler catches machine errors, so this port pays no production code cost. A future webhook needing a durable failure receipt must record it in a separate transaction, for example from an outer action.
-- **Purge finality can differ from business closure.** A closed ticket with a met resolution clock needs internal force. The smallest local answer is the force option after checking closure. A final/purge predicate or an explicit terminal clock event would express row-level business finality more precisely.
-- **Labels lose branch-specific copy.** Four scenarios use neutral labels; numbered alternatives keep diagrams accurate. Separate maps contribute to the measured growth.
-- **Thin results move diagnostics into reads.** All three linked scenarios replace sent-result assertions with receiver/history assertions. No production caller consumed sent/created, so no outside follow-up was added. Clients that need link detail must query history.
-- **Start sends/creates are prohibited.** None of the five needed either. Approval creates from SUBMIT, not CREATE, so this restriction costs no workaround here.
+| Deletion | Observed cost in these five scenarios |
+| --- | --- |
+| Re-entry | Approval needs `pending.overdueAt`, two deadline constructions and a different pending/escalated REASSIGN target. The native timer still preserves behavior. Jobs already moved an at field. Order, subscription and ticket did not use explicit re-entry. |
+| Link payloads | Approval adds normalization, one sender-row read, a state-kind assertion and stored-shape coupling. Its reason was already persisted, so no new reason field is needed. All other machine links were already payloadless. The malformed-payload hole disappears by removing that API. |
+| Labels | All five lose friendly state/event text in machine-generated surfaces. Four still need branch-specific wording if a page is built. All maps are deleted and no replacement UI map is counted because these scenarios have no UI. Source savings are real; presentation work has moved to the caller. |
+| expectedState | **No production endpoint used it**, so no implemented business flow or outside-workaround count changes. The old plan probe already escaped it in v5. The optional protection against same-kind state-data changes is genuinely gone: the added stale subscription-intention probe shows CANCEL succeeding after a provider renewal changed its observed active period. Convex serializes writes; it does not know that an older user intention should be refused. |
 
-There is no new outside orchestration workaround or newly unexpressible scenario. These are observed contract and maintenance costs, not invented correctness failures.
+The inspect Proxy deletion has a separate cost: required payload fields now always mean needs_input, even when a guard only reads the row. SHIP demonstrates this. Supplying a draft event restores the guard explanation. The benefit is a deterministic rule based on the validator.
+
+## Still missing, ranked
+
+This ranking puts reproduced operational and correctness exposure before presentation convenience. The local answers are small patterns or retained probes, not uncounted services built during this port.
+
+1. **Unexpected ignored failures need a different policy or a visible result.** Order and ticket reproduce divergence after a receiver bug; approval's fan-out has the same exposure. Local answer: read/alert on ignored history and reconcile intentionally. Library change: separate expected refusal from thrown-error policy, for example ignore refusal but propagate unexpected errors, plus structured delivery diagnostics on the result or a queryable diagnostic kind/severity. Retrying blindly would not repair a programming bug.
+2. **Typed receiver IDs and sender IDs, three linked scenarios.** Approval reproduces both wrong-table resolver holes. Local answer: normalization, runtime checks and rollback tests. Library change: catalog-aware resolver types tied to the receiver table, and sender table IDs narrowed by `from.machine`. Payload typing is no longer a missing feature.
+3. **Exhaustive shared-rule applicability, five scenarios.** Local answer: explicit fragments and the existing manifest coverage test. Library change: a typed fragment with explicit state coverage and overlap checks, expanded before execution and diagrams. No implicit group arrows are needed.
+4. **Provider inbox policy, two scenarios.** Local answer: the unchanged 20-LOC scoped helper/boundary. Library change: optional inbox table/helper with target/payload reuse checks, rejected-delivery policy, retention and result replay, independent of history.
+5. **Convenient protection for common owned data, two reproduced bypasses.** Local answer available now: put plan/approverId in every union member. Library change only if avoiding that repetition is required: declared owned fields, guarded alongside state. v6 does not need a new mechanism merely to protect these values.
+6. **Movable-deadline scheduling churn, two scenarios.** Local answer: correct at timers as implemented. Library change: keep an existing wakeup when a deadline moves later and recheck when it wakes early; moving earlier must schedule promptly. Actual backend cost still needs measurement.
+7. **Optional stale-intention protection, one explicit new subscription probe.** Local answer: carry an expected revision/value in the event and check a guard before effects. Library change if this should be generic: a reusable revision or snapshot precondition covering the relevant state/owned fields. Different-kind refusal alone does not cover same-kind edits.
+8. **Server-event inspection, jobs.** Local answer: a refused internal send gives the reason. Library change: branded internal inspection with server events and trial payloads through the same decision path.
+9. **Event-wide watermark bookkeeping, subscription.** Local answer: seven newer/four applied sites. Library change: declared event/group guard and post-success hook shared with inspection.
+10. **Rules identity on history, subscription's explicit audit probe.** Local answer: retain deployed manifests separately. Library change: optional rules version or manifest digest on history facts.
+11. **Exact effect returns through unknown spreads, subscription.** Local answer: explicit state construction plus runtime validation. Library change: an exact-return helper or callback inference preserving unknown keys without worse errors. Also, v6's Readonly types are shallow: a nested order-line mutation still compiles, although deep runtime freezing correctly stops it. A deep readonly input type would catch that earlier.
+12. **Unattended timer recovery and deployment migration, all timer-using scenarios.** Local answer: overdue view and manual repair/rearm. Library change if unattended handling is needed: explicit bounded retry and a documented migration/reconciliation API for removed/renamed timers. One-delivery remains intentional.
+13. **Human wording across inspector, history and diagrams.** Local answer: page-owned mapping and context-sensitive copy, as v6 recommends. No library change is necessary for a page. If one shared explanation must serve all generated surfaces, the library would need optional transition-description metadata again. This is presentation convenience, not blocked lifecycle behavior.
+
+## New problems and limits in v6
+
+- **A successful result can hide a receiver bug.** SOLVE's broken SLA handler commits no partial receiver writes, which is good, but leaves a solved ticket with a running and eventually breached SLA. Payment expiry likewise succeeds with uncancelled fulfillment. The caller receives no ignored-delivery summary. These are injected faults in real scenario handlers, not claims that normal flows fail. History exposes them only if someone reads it.
+- **A sub-transaction is now part of every ignore delivery.** Order expiry sends one, ticket operations can send two, approval closes one per target up to its 20-approver limit. This suite verifies identity/visibility/rollback through convex-test, not backend latency, nested-call limits or contention. The root README reports backend measurements; they are not new measurements from this port. A same-row link resolver remains cheap source code but now crosses a delivery mutation boundary.
+- **Payload deletion adds a database dependency.** Approval's receiver must understand the sender's stored rejected state and normalize its untyped sender ID. The sender state is validated before delivery, so malformed data is caught earlier, but receiver and sender schema now need coordinated changes. No additional persisted rejection data was necessary here.
+- **Re-entry deletion restores stored deadline bookkeeping.** Approval now has a schema migration to plan, and pending versus escalated needs a different target declaration. The deadline is correct and no outside endpoint is needed.
+- **Inspection gives less pre-input feedback.** SHIP returns needs_input instead of explaining uncaptured payment until a draft payload is supplied. Unauthorized inspection is now null, and scheduled job failures moved to an internal mutation. Both are deliberate API changes, with caller/UI consequences.
+- **No generic stale precondition remains.** No production caller here depended on it, but callers that want to refuse stale same-kind intentions must implement that contract in event data/guards. State-kind acceptance is insufficient.
+- **Fault injection needed a new test seam.** `implementation` is deliberately gone. `test.code.ts` captures definition callbacks only under Vitest and still calls the actual library. It does not patch the library or expose internals to app code. This is test maintenance excluded from app LOC. Static Readonly is shallow even though runtime freezing is deep, as the type/runtime probes show.
 
 ## Schema changes and migration boundary
 
-The only app-authored schema edit removes **approvals.state.pending.overdueAt** in approval/states.ts, approved for this lab. Pending now holds only kind; its timer uses after. Existing machineTables spreads resolve to the unchanged v5 history kind/reasons and timer indexes/order. No other subscription/approval field moved into or out of a union.
+The only app-authored schema change is adding required **`approvals.state.pending.overdueAt: number`** in approval/states.ts. Approval's rejected reason was already in its state. No plan, approver, watermark or other field moved between row and union. The isolated counter and source/receiver schemas are test fixtures only; generated files are unchanged.
 
-The counter fixture and the sources/receivers catalog probe have isolated test-only schemas, not deployed app tables. Generated files are kept unchanged. This is a fresh-schema port: populated backends need separate state/history/timer migrations before deployment. No migration was performed.
+This is a fresh-schema port. A populated backend needs a migration for pending approvals and pending timers from `machines.fire` to `machines.deliver`, together with any library-table compatibility checks, before deployment. Existing pending rows cannot just omit the new field. No backend was started and no migration was performed.
 
 ## Checks and limits
 
-From scenarios-a/, I ran these exact commands:
+From `scenarios-a/`, I ran:
 
 ```bash
 npm run typecheck
 npm test
 npm run lint
+npx prettier --write --print-width 150 convex/approval/review.ts convex/approval/approval.test.ts convex/approval/types.check.ts convex/order/types.check.ts convex/isolationProbe.fixture.ts convex/test.code.ts convex/v6.test.ts scripts/measure.ts
 npm run measure -- --write
 npm run diagrams
 npm run check
 ```
 
-The final check passes both TypeScript projects, **76 tests in 8 files**, v5 ESLint, all **nine state diagrams and three linked diagrams**, and the saved measurement snapshot. The diagrams above and in [docs/diagrams.md](docs/diagrams.md) use the unchanged library's convex/lib/mermaid.ts. Source freshness is checked; Mermaid images were not rendered.
+The final `npm run check` passes both TypeScript projects, **90 tests in 9 files**, v6 ESLint, **nine state diagrams and three linked diagrams** and the measurement snapshot. Compile probes still require every ts-expect-error to be an actual error; intentionally compiling probes pin the remaining holes. The generated diagrams above and in [docs/diagrams.md](docs/diagrams.md) come from the unchanged `convex/lib/mermaid.ts`. Diagram source freshness is checked; no Mermaid images were rendered.
 
-Tests use convex-test, fake time, real scenario definitions, scheduled actions and timer handlers. Deliberately malformed links/effects and isolated timer fixtures exercise negative contracts. Expected compile errors must fail; intentionally compiling probes document remaining holes. No live backend, external provider, contention, latency or throughput benchmark was run.
+Tests use convex-test, fake time, the real scenario definitions, scheduled actions and timer/delivery handlers. New probes cover receiver sub-transaction rollback including a scheduled job, a downstream rollback beneath a timer, frozen inputs, unavailable effect runners, operator branding, same-kind stale cancellation intentions after renewal, escalated reassignment and narrowed error handling. Malformed JavaScript is injected only in tests. This is not a production migration, external provider test or latency/throughput/contended-workload benchmark.

@@ -22,27 +22,27 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Awaiting payment" as awaiting
-  state "Authorised" as authorised
+  state "awaiting" as awaiting
+  state "authorised" as authorised
   authorised : authorisationId
-  state "Capturing" as capturing
+  state "capturing" as capturing
   capturing : authorisationId
-  state "Captured" as captured
+  state "captured" as captured
   captured : chargeId, capturedAt
-  state "Refunding" as refunding
+  state "refunding" as refunding
   refunding : chargeId
-  state "Refunded" as refunded
+  state "refunded" as refunded
   refunded : chargeId, refundedAt
-  state "Voided" as voided
+  state "voided" as voided
   voided : reason, voidedAt
   [*] --> awaiting : PLACE (customer) / reserve
-  awaiting --> authorised : AUTHORISED (server) / hold
+  awaiting --> authorised : AUTHORISED(authorisationId) (server) / hold
   awaiting --> voided : NEVER_PAID after 30 minutes / expireUnpaid, sends ORDER_CANCELLED to fulfillment (ignore)
   awaiting --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback)
   authorised --> capturing : WINDOW_CLOSED after 30 minutes / requestCapture
   authorised --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback)
-  capturing --> captured : CAPTURED (server) / recordCapture
-  capturing --> voided : CAPTURE_FAILED (server) / decline, sends ORDER_CANCELLED to fulfillment (rollback)
+  capturing --> captured : CAPTURED(chargeId) (server) / recordCapture
+  capturing --> voided : CAPTURE_FAILED(reason) (server) / decline, sends ORDER_CANCELLED to fulfillment (rollback)
   captured --> refunding : RETURNED from fulfillment / requestRefund
   refunding --> refunded : REFUNDED (server) / recordRefund
   refunded --> [*]
@@ -56,21 +56,21 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Unfulfilled" as unfulfilled
-  state "Packed" as packed
+  state "unfulfilled" as unfulfilled
+  state "packed" as packed
   packed : packedAt
-  state "Shipped" as shipped
+  state "shipped" as shipped
   shipped : carrier, trackingNumber, shippedAt
-  state "Delivered" as delivered
+  state "delivered" as delivered
   delivered : trackingNumber, deliveredAt
-  state "Returned" as returned
+  state "returned" as returned
   returned : trackingNumber, returnedAt
-  state "Cancelled" as cancelled
+  state "cancelled" as cancelled
   cancelled : cancelledAt
   [*] --> unfulfilled : PLACE (customer)
   unfulfilled --> packed : PACK (warehouse) [windowClosed] / pack
   unfulfilled --> cancelled : ORDER_CANCELLED from payment / cancel
-  packed --> shipped : SHIP (warehouse) [paymentCaptured] / ship
+  packed --> shipped : SHIP(carrier, trackingNumber) (warehouse) [paymentCaptured] / ship
   packed --> cancelled : ORDER_CANCELLED from payment / cancel
   shipped --> delivered : DELIVERED (warehouse) / deliver
   delivered --> returned : RETURN_RECEIVED (warehouse) / receiveReturn, sends RETURNED to payment (rollback)
@@ -87,37 +87,37 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Trialing" as trialing
-  state "Active" as active
+  state "trialing" as trialing
+  state "active" as active
   active : periodStart, periodEnd
-  state "Past due" as past_due
+  state "past_due" as past_due
   past_due : invoiceId, failedAt, retries, nextRetryAt
-  state "Retrying the charge" as charging
+  state "charging" as charging
   charging : invoiceId, failedAt, retries
-  state "Grace period" as grace
+  state "grace" as grace
   grace : invoiceId, endsAt
-  state "Paused" as paused
+  state "paused" as paused
   paused : resumeAt
-  state "Canceled" as canceled
+  state "canceled" as canceled
   canceled : canceledAt, reason
   [*] --> trialing : SUBSCRIBE (customer)
   trialing --> active : TRIAL_OVER after 14 days / startPeriod
-  trialing --> trialing : CHANGE_PLAN (customer) [otherPlan] / switchPlan
+  trialing --> trialing : CHANGE_PLAN(plan) (customer) [otherPlan] / switchPlan
   trialing --> canceled : CANCEL (customer) / cancelRequested
-  active --> active : RENEWED (server) [newer] / renew
-  active --> past_due : PAYMENT_FAILED (server) [newer] / startDunning
-  active --> active : CHANGE_PLAN (customer) [otherPlan] / prorate
-  active --> paused : PAUSE (customer) [futureDate] / pause
+  active --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
+  active --> past_due : PAYMENT_FAILED(occurredAt, invoiceId) (server) [newer] / startDunning
+  active --> active : CHANGE_PLAN(plan) (customer) [otherPlan] / prorate
+  active --> paused : PAUSE(resumeAt) (customer) [futureDate] / pause
   active --> canceled : CANCEL (customer) / cancelRequested
   past_due --> charging : RETRY_DUE at nextRetryAt / retryCharge
-  past_due --> active : RENEWED (server) [newer] / renew
+  past_due --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
   past_due --> canceled : CANCEL (customer) / cancelRequested
-  charging --> past_due : PAYMENT_FAILED (server) [1. newer, retriesLeft] / nextRetry
-  charging --> grace : PAYMENT_FAILED (server) [2. newer] / startGrace
-  charging --> active : RENEWED (server) [newer] / renew
+  charging --> past_due : PAYMENT_FAILED(occurredAt, invoiceId) (server) [1. newer, retriesLeft] / nextRetry
+  charging --> grace : PAYMENT_FAILED(occurredAt, invoiceId) (server) [2. newer] / startGrace
+  charging --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
   charging --> canceled : CANCEL (customer) / cancelRequested
   grace --> canceled : GRACE_OVER at endsAt / cancelUnpaid
-  grace --> active : RENEWED (server) [newer] / renew
+  grace --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
   grace --> canceled : CANCEL (customer) / cancelRequested
   paused --> active : RESUME_DUE at resumeAt / resume
   paused --> active : RESUME (customer) / resume
@@ -133,7 +133,7 @@ The machines and the declared links between them (dotted).
 flowchart LR
   review["review<br/>documents.state"]
   approval["approval<br/>approvals.state"]
-  review -->|"creates by REQUEST"| approval
+  review -->|"creates 1+ by REQUEST"| approval
   review -.->|"ROUND_CLOSED (ignore)"| approval
   approval -.->|"APPROVED (rollback)"| review
   approval -.->|"REJECTED (rollback)"| review
@@ -146,19 +146,19 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Draft" as draft
-  state "In review" as in_review
+  state "draft" as draft
+  state "in_review" as in_review
   in_review : round, submittedAt
-  state "Approved" as approved
+  state "approved" as approved
   approved : round, approvedAt
-  state "Rejected" as rejected
+  state "rejected" as rejected
   rejected : round, rejectedBy, reason, rejectedAt
   [*] --> draft : CREATE (owner)
-  draft --> in_review : SUBMIT (owner) [hasApprovers] / submit, creates a approval by REQUEST
+  draft --> in_review : SUBMIT(approvers) (owner) [hasApprovers] / submit, creates 1+ approval by REQUEST
   in_review --> approved : APPROVED from approval [1. allApproved] / approve
   in_review --> in_review : APPROVED from approval [else]
   in_review --> rejected : REJECTED from approval / reject, sends ROUND_CLOSED to approval (ignore)
-  rejected --> in_review : SUBMIT (owner) [hasApprovers] / submit, creates a approval by REQUEST
+  rejected --> in_review : SUBMIT(approvers) (owner) [hasApprovers] / submit, creates 1+ approval by REQUEST
   approved --> [*]
 ```
 
@@ -169,24 +169,25 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Pending" as pending
-  state "Escalated" as escalated
+  state "pending" as pending
+  pending : overdueAt
+  state "escalated" as escalated
   escalated : escalatedAt
-  state "Approved" as approved
+  state "approved" as approved
   approved : decidedAt
-  state "Rejected" as rejected
+  state "rejected" as rejected
   rejected : reason, decidedAt
-  state "Not needed" as cancelled
+  state "cancelled" as cancelled
   cancelled : cancelledAt
   [*] --> pending : REQUEST from review / request
   pending --> approved : APPROVE (approver) / approve, sends APPROVED to review (rollback)
-  pending --> rejected : REJECT (approver) / reject, sends REJECTED to review (rollback)
-  pending --> pending : REASSIGN (manager) [notOnRound] / reassign
+  pending --> rejected : REJECT(reason) (approver) / reject, sends REJECTED to review (rollback)
+  pending --> pending : REASSIGN(approverId) (manager) [notOnRound] / reassign
   pending --> cancelled : ROUND_CLOSED from review / close
-  pending --> escalated : OVERDUE after 2 days / escalate
+  pending --> escalated : OVERDUE at overdueAt / escalate
   escalated --> approved : APPROVE (approver) / approve, sends APPROVED to review (rollback)
-  escalated --> rejected : REJECT (approver) / reject, sends REJECTED to review (rollback)
-  escalated --> pending : REASSIGN (manager) [notOnRound] / reassign
+  escalated --> rejected : REJECT(reason) (approver) / reject, sends REJECTED to review (rollback)
+  escalated --> pending : REASSIGN(approverId) (manager) [notOnRound] / reassign
   escalated --> cancelled : ROUND_CLOSED from review / close
   approved --> [*]
   rejected --> [*]
@@ -216,19 +217,19 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Open" as open
-  state "Waiting on the customer" as pending_customer
+  state "open" as open
+  state "pending_customer" as pending_customer
   pending_customer : askedAt
-  state "On hold" as on_hold
+  state "on_hold" as on_hold
   on_hold : reason
-  state "Solved" as solved
+  state "solved" as solved
   solved : solvedAt
-  state "Closed" as closed
+  state "closed" as closed
   closed : closedAt
   [*] --> open : OPEN (customer)
   open --> open : AGENT_REPLY (agent), sends RESPONDED to firstResponse (ignore)
   open --> pending_customer : ASK_CUSTOMER (agent) / ask, sends RESPONDED to firstResponse (ignore), sends PAUSE to resolution (ignore)
-  open --> on_hold : HOLD (agent) / hold
+  open --> on_hold : HOLD(reason) (agent) / hold
   open --> solved : SOLVE (agent) / solve, sends RESPONDED to firstResponse (ignore), sends SOLVED to resolution (ignore)
   open --> open : CUSTOMER_REPLY (customer)
   pending_customer --> open : CUSTOMER_REPLY (customer), sends RESUME to resolution (ignore)
@@ -248,11 +249,11 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Due" as due
+  state "due" as due
   due : dueAt
-  state "Met" as met
+  state "met" as met
   met : respondedAt
-  state "Breached" as breached
+  state "breached" as breached
   breached : breachedAt
   [*] --> due : OPEN (customer) / startClock
   due --> met : RESPONDED from lifecycle / meet
@@ -268,13 +269,13 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Running" as running
+  state "running" as running
   running : dueAt
-  state "Paused" as paused
+  state "paused" as paused
   paused : remainingMs
-  state "Breached" as breached
+  state "breached" as breached
   breached : breachedAt
-  state "Met" as met
+  state "met" as met
   met : remainingMs
   [*] --> running : OPEN (customer) / startClock
   running --> paused : PAUSE from lifecycle / pause
@@ -295,25 +296,25 @@ Under each state are its own data fields. Each event names its caller role, serv
 ```mermaid
 stateDiagram-v2
   direction LR
-  state "Queued" as queued
+  state "queued" as queued
   queued : attempt
-  state "Running" as running
+  state "running" as running
   running : attempt, workerId, startedAt, deadline
-  state "Backing off" as retrying
+  state "retrying" as retrying
   retrying : attempt, lastError, retryAt
-  state "Succeeded" as succeeded
+  state "succeeded" as succeeded
   succeeded : attempt, output, finishedAt
-  state "Failed" as failed
+  state "failed" as failed
   failed : attempts, error, failedAt
-  state "Cancelled" as cancelled
+  state "cancelled" as cancelled
   cancelled : cancelledAt
   [*] --> queued : ENQUEUE (owner) / enqueue
-  queued --> running : START (server) [underLimit] / claim
+  queued --> running : START(workerId) (server) [underLimit] / claim
   queued --> cancelled : CANCEL (owner) / cancel
-  running --> running : HEARTBEAT (server) [currentRun] / beat
-  running --> succeeded : SUCCEEDED (server) [currentRun] / succeed
-  running --> retrying : FAILED (server) [1. currentRun, retriesLeft] / backOff
-  running --> failed : FAILED (server) [2. currentRun] / giveUp
+  running --> running : HEARTBEAT(attempt) (server) [currentRun] / beat
+  running --> succeeded : SUCCEEDED(attempt, output) (server) [currentRun] / succeed
+  running --> retrying : FAILED(attempt, error) (server) [1. currentRun, retriesLeft] / backOff
+  running --> failed : FAILED(attempt, error) (server) [2. currentRun] / giveUp
   running --> retrying : STALLED at deadline [1. retriesLeft] / backOff
   running --> failed : STALLED at deadline [else] / giveUp
   running --> cancelled : CANCEL (owner) / cancel

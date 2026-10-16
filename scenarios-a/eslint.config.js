@@ -2,7 +2,7 @@ import tseslint from "typescript-eslint";
 import machines from "../eslint-rules/index.js";
 
 // This app has its own DataModel. The root deliberately skips scenario
-// ports, so run the v5 rules here; the internal ctx enforces the server boundary.
+// ports, so run the v6 rules here; the internal ctx enforces the server boundary.
 export default [
   { ignores: ["convex/_generated/**", "node_modules/**"] },
   {

@@ -80,7 +80,7 @@ describe("the clocks", () => {
     expect((await historyOf(s.t, "lifecycle", s.id)).at(-1)).toMatchObject({
       event: "AGENT_REPLY",
       kind: "ignored",
-      reasons: [`firstResponse ${s.id} refused RESPONDED: Breached is final. Nothing more can happen.`],
+      reasons: [`firstResponse ${s.id} refused RESPONDED: breached is final. Nothing more can happen.`],
     });
   });
 
@@ -143,13 +143,13 @@ describe("the edges", () => {
     const s = await setup();
     expect(await s.cara.mutation(api.ticket.tickets.agent, { ticketId: s.id, event: { type: "SOLVE" } })).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only support agents can do that."],
     });
     const dave = s.t.withIdentity({ subject: "dave" });
     expect(await dave.mutation(api.ticket.tickets.customerReply, { ticketId: s.id })).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the ticket's customer can do that."],
     });
   });

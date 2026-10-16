@@ -1,5 +1,5 @@
 {
-  "name": "convex-native-v5-scenarios-a",
+  "name": "convex-native-v6-scenarios-a",
   "private": true,
   "type": "module",
   "//": "No node_modules of its own: everything resolves from the root's. Listed for the Convex CLI, which wants it.",

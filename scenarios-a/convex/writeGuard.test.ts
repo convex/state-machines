@@ -81,7 +81,7 @@ test("approverId outside the union can hand over a decision without REASSIGN or 
   await t.mutation(write, { op: "patch", table: "approvals", id: row!._id, value: { approverId: "mallory" } });
   expect(await t.withIdentity({ subject: "ben" }).run((ctx) => approval.send(ctx, row!._id, { type: "APPROVE" }))).toMatchObject({
     status: "rejected",
-    code: "not_allowed",
+    code: "NOT_ALLOWED",
   });
   expect(await t.withIdentity({ subject: "mallory" }).run((ctx) => approval.send(ctx, row!._id, { type: "APPROVE" }))).toMatchObject({
     status: "done",

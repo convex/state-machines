@@ -1,3 +1,4 @@
+import type { Code } from "../test.code";
 import { v } from "convex/values";
 import { defineMachine } from "../../../convex/lib/machine";
 import type { Id } from "../_generated/dataModel";
@@ -86,11 +87,31 @@ defineMachine(
       ...ends,
     },
   },
-  { links: { "payment.SHIPPED": { targets: () => orderId } } },
+  { links: { "payment.SHIPPED": () => orderId } },
 );
 
-type CancelArgs = Parameters<typeof payment.implementation.effects.cancelFree>[1];
+type CancelArgs = Parameters<Code<typeof payment>["effects"]["cancelFree"]>[1];
 assert<Equal<CancelArgs["state"]["kind"], "awaiting" | "authorised">>();
-assert<Equal<CancelArgs["event"], { type: "CANCEL" }>>();
-type ExpireArgs = Parameters<typeof payment.implementation.effects.expireUnpaid>[1];
-assert<Equal<ExpireArgs["event"], { type: "NEVER_PAID" }>>();
+assert<Equal<CancelArgs["event"], Readonly<{ type: "CANCEL" }>>>();
+type ExpireArgs = Parameters<Code<typeof payment>["effects"]["expireUnpaid"]>[1];
+assert<Equal<ExpireArgs["event"], Readonly<{ type: "NEVER_PAID" }>>>();
+
+export async function callbackInputs(ctx: Parameters<Code<typeof payment>["effects"]["cancelFree"]>[0], args: CancelArgs) {
+  // @ts-expect-error callback state is readonly
+  args.state.kind = "awaiting";
+  // @ts-expect-error callback event is readonly
+  args.event.type = "CANCEL";
+  // @ts-expect-error callback row is readonly
+  args.row.total = 0;
+  // @ts-expect-error effects cannot run another mutation outside their step
+  await ctx.runMutation({});
+  // @ts-expect-error effects cannot run another query
+  await ctx.runQuery({});
+  // Readonly is shallow in the types; the runtime deep-freezes this too.
+  args.row.lines[0].quantity++;
+}
+
+export async function oldSnapshot() {
+  // @ts-expect-error v6 send has no expectedState option
+  await payment.send(ctx, orderId, { type: "CANCEL" }, { expectedState: { kind: "awaiting" } });
+}

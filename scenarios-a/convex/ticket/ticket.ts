@@ -32,22 +32,12 @@ const reopened = { machine: "resolution", event: "REOPENED", onRefused: "ignore"
 const solvable = { SOLVE: { to: "solved", effect: "solve", sends: [responded, solved] } } as const;
 const addsReply = { CUSTOMER_REPLY: {} } as const;
 // Every link goes to the same row.
-const sameTicket = { targets: ({ id }: { id: Id<"tickets"> }) => id };
+const sameTicket = ({ id }: { id: Id<"tickets"> }) => id;
 
 export const lifecycle = defineMachine(
   schema,
   {
     name: "lifecycle",
-    labels: {
-      OPEN: "Open",
-      AGENT_REPLY: "Agent replies",
-      CUSTOMER_REPLY: "Customer replies",
-      ASK_CUSTOMER: "Ask the customer",
-      HOLD: "Put on hold",
-      RELEASE: "Release",
-      SOLVE: "Solve",
-      AUTO_CLOSE: "7 days",
-    },
     table: "tickets",
     field: "lifecycleState",
     callers: {
@@ -62,7 +52,6 @@ export const lifecycle = defineMachine(
     states: {
       start: { on: { OPEN: { to: "open" } } },
       open: {
-        label: "Open",
         on: {
           // Stays open, and tells the first-response clock.
           AGENT_REPLY: { sends: [responded] },
@@ -73,25 +62,22 @@ export const lifecycle = defineMachine(
         },
       },
       pending_customer: {
-        label: "Waiting on the customer",
         on: {
           CUSTOMER_REPLY: { to: "open", sends: [resume] },
           ...solvable,
         },
       },
       on_hold: {
-        label: "On hold",
         on: { RELEASE: { to: "open" }, ...solvable, ...addsReply },
       },
       solved: {
-        label: "Solved",
         timers: { AUTO_CLOSE: { after: AUTO_CLOSE_MS } },
         on: {
           AUTO_CLOSE: { to: "closed", effect: "close" },
           CUSTOMER_REPLY: { to: "open", sends: [reopened] },
         },
       },
-      closed: { label: "Closed" },
+      closed: {},
     },
   },
   {
@@ -118,7 +104,6 @@ export const firstResponse = defineMachine(
   schema,
   {
     name: "firstResponse",
-    labels: { OPEN: "Open", RESPONDED: "Responded", MISSED: "Missed" },
     table: "tickets",
     field: "firstResponseState",
     // Only to be born: a row's machines all take its first event.
@@ -127,15 +112,14 @@ export const firstResponse = defineMachine(
     states: {
       start: { on: { OPEN: { to: "due", effect: "startClock" } } },
       due: {
-        label: "Due",
         timers: { MISSED: { at: "dueAt" } },
         on: {
           RESPONDED: { to: "met", effect: "meet" },
           MISSED: { to: "breached", effect: "breach" },
         },
       },
-      met: { label: "Met" },
-      breached: { label: "Breached" },
+      met: {},
+      breached: {},
     },
   },
   {
@@ -155,7 +139,6 @@ export const resolution = defineMachine(
   schema,
   {
     name: "resolution",
-    labels: { OPEN: "Open", PAUSE: "Waiting on the customer", SOLVED: "Solved", MISSED: "Missed", RESUME: "Customer replied", REOPENED: "Reopened" },
     table: "tickets",
     field: "resolutionState",
     callers: { customer: "Only the ticket's customer can do that." },
@@ -163,7 +146,6 @@ export const resolution = defineMachine(
     states: {
       start: { on: { OPEN: { to: "running", effect: "startClock" } } },
       running: {
-        label: "Running",
         timers: { MISSED: { at: "dueAt" } },
         on: {
           PAUSE: { to: "paused", effect: "pause" },
@@ -172,15 +154,14 @@ export const resolution = defineMachine(
         },
       },
       paused: {
-        label: "Paused",
         on: {
           RESUME: { to: "running", effect: "resume" },
           SOLVED: { to: "met", effect: "meet" },
         },
       },
-      met: { label: "Met", on: { REOPENED: { to: "running", effect: "resume" } } },
+      met: { on: { REOPENED: { to: "running", effect: "resume" } } },
       // Missed is missed: the lifecycle's later news is refused.
-      breached: { label: "Breached" },
+      breached: {},
     },
   },
   {

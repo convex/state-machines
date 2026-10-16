@@ -23,7 +23,7 @@ const undecided = {
   APPROVE: { to: "approved", effect: "approve", sends: [{ machine: "review", event: "APPROVED", onRefused: "rollback" }] },
   REJECT: { to: "rejected", effect: "reject", sends: [{ machine: "review", event: "REJECTED", onRefused: "rollback" }] },
   // Back to pending, for someone else, with a fresh 48 hours.
-  REASSIGN: { to: "pending", guard: "notOnRound", effect: "reassign" },
+  REASSIGN: { guard: "notOnRound", effect: "reassign" },
   ROUND_CLOSED: { to: "cancelled", effect: "close" },
 } as const;
 
@@ -32,14 +32,6 @@ export const approval = defineMachine(
   {
     name: "approval",
     table: "approvals",
-    labels: {
-      REQUEST: "Requested",
-      APPROVE: "Approve",
-      REJECT: "Reject",
-      REASSIGN: "Reassign",
-      ROUND_CLOSED: "Round over",
-      OVERDUE: "No decision in 48 hours",
-    },
     callers: {
       approver: "Only the assigned approver can decide.",
       manager: "Only the document's owner or an admin can reassign an approval.",
@@ -54,15 +46,14 @@ export const approval = defineMachine(
     states: {
       start: { on: { REQUEST: { to: "pending", effect: "request" } } },
       pending: {
-        label: "Pending",
-        // Explicit `to: "pending"` re-enters and starts a fresh 48 hours.
-        timers: { OVERDUE: { after: ESCALATE_AFTER_MS } },
+        // Moving the deadline restarts the wait without re-entering.
+        timers: { OVERDUE: { at: "overdueAt" } },
         on: { ...undecided, OVERDUE: { to: "escalated", effect: "escalate" } },
       },
-      escalated: { label: "Escalated", on: { ...undecided } },
-      approved: { label: "Approved" },
-      rejected: { label: "Rejected" },
-      cancelled: { label: "Not needed" },
+      escalated: { on: { ...undecided, REASSIGN: { ...undecided.REASSIGN, to: "pending" } } },
+      approved: {},
+      rejected: {},
+      cancelled: {},
     },
   },
   {
@@ -79,14 +70,14 @@ export const approval = defineMachine(
         (await roundOf(ctx.db, row.documentId, row.round)).every((other) => other.approverId !== event.approverId),
     },
     effects: {
-      request: async () => ({ kind: "pending" }),
+      request: async () => ({ kind: "pending", overdueAt: Date.now() + ESCALATE_AFTER_MS }),
       approve: async () => ({ kind: "approved", decidedAt: Date.now() }),
       reject: async (_ctx, { event }) => ({ kind: "rejected", reason: event.reason, decidedAt: Date.now() }),
       reassign: async (ctx, { id, row, event }) => {
         const document = (await ctx.db.get("documents", row.documentId))!;
         await ctx.db.patch("approvals", id, { approverId: event.approverId });
         await ctx.db.insert("notifications", { to: event.approverId, text: `Please review "${document.title}".` });
-        return { kind: "pending" };
+        return { kind: "pending", overdueAt: Date.now() + ESCALATE_AFTER_MS };
       },
       escalate: async (ctx, { row }) => {
         const document = (await ctx.db.get("documents", row.documentId))!;
@@ -100,11 +91,8 @@ export const approval = defineMachine(
     },
     // Each decision tells the document; a rejection says who and why.
     links: {
-      "review.APPROVED": { targets: ({ row }) => row.documentId },
-      "review.REJECTED": {
-        targets: ({ row }) => row.documentId,
-        payload: ({ row, event }) => ({ approverId: row.approverId, reason: event.reason }),
-      },
+      "review.APPROVED": ({ row }) => row.documentId,
+      "review.REJECTED": ({ row }) => row.documentId,
     },
   },
 );

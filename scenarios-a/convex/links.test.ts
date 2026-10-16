@@ -8,8 +8,8 @@ import { payment } from "./order/payment";
 import { subscription } from "./subscription/subscription";
 import { firstResponse, lifecycle, resolution } from "./ticket/ticket";
 
-// The catalog checks link names and sender roles together. Payload shapes
-// and target tables still need runtime validation (approval.test.ts).
+// The catalog checks link names and sender roles together. Receiver table
+// IDs still need runtime validation (approval.test.ts).
 const all = [payment, fulfillment, subscription, review, approval, lifecycle, firstResponse, resolution, job];
 
 test("every declared link names an event its target receives from the sender, and every received event is sent", () => {

@@ -33,16 +33,6 @@ export const job = defineMachine(
     table: "jobs",
     // No job-history reader: keep diagnostics, skip every heartbeat step.
     history: false,
-    labels: {
-      ENQUEUE: "Enqueue",
-      CANCEL: "Cancel",
-      START: "Claimed",
-      HEARTBEAT: "Heartbeat",
-      SUCCEEDED: "Succeeded",
-      FAILED: "Failed",
-      STALLED: "Stalled",
-      RETRY_DUE: "Backoff over",
-    },
     callers: { owner: "Only the job's owner can do that." },
     events: {
       owner: { ENQUEUE: {}, CANCEL: {} },
@@ -64,11 +54,9 @@ export const job = defineMachine(
     states: {
       start: { on: { ENQUEUE: { to: "queued", effect: "enqueue" } } },
       queued: {
-        label: "Queued",
         on: { START: { to: "running", guard: "underLimit", effect: "claim" }, ...cancellable },
       },
       running: {
-        label: "Running",
         timers: { STALLED: { at: "deadline" } },
         on: {
           // Stays running, with a later deadline: the timer moves with it.
@@ -87,13 +75,12 @@ export const job = defineMachine(
         },
       },
       retrying: {
-        label: "Backing off",
         timers: { RETRY_DUE: { at: "retryAt" } },
         on: { RETRY_DUE: { to: "queued", effect: "requeue" }, ...cancellable },
       },
-      succeeded: { label: "Succeeded" },
-      failed: { label: "Failed" },
-      cancelled: { label: "Cancelled" },
+      succeeded: {},
+      failed: {},
+      cancelled: {},
     },
   },
   {

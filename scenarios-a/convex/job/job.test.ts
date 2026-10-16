@@ -113,10 +113,10 @@ describe("one job", () => {
     const late = await t.report(id, { type: "SUCCEEDED", attempt: 1, output: "stale" });
     expect(late).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: ["That report is from an earlier run of this job."],
     });
-    expect(await t.heartbeat(id, 1)).toMatchObject({ status: "rejected", code: "guard_blocked" });
+    expect(await t.heartbeat(id, 1)).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED" });
     expect(await t.report(id, { type: "SUCCEEDED", attempt: 2, output: "fresh" })).toMatchObject({ to: "succeeded" });
   });
 
@@ -142,7 +142,7 @@ describe("one job", () => {
     await t.claim();
     expect(await t.ben.mutation(api.job.jobs.cancel, { jobId: id })).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the job's owner can do that."],
     });
     expect(await t.ana.mutation(api.job.jobs.cancel, { jobId: id })).toMatchObject({
@@ -152,8 +152,8 @@ describe("one job", () => {
     });
     expect(await t.report(id, { type: "SUCCEEDED", attempt: 1, output: "too late" })).toMatchObject({
       status: "rejected",
-      code: "not_accepted",
-      reasons: ["Cancelled is final. Nothing more can happen."],
+      code: "NOT_ACCEPTED",
+      reasons: ["cancelled is final. Nothing more can happen."],
     });
     // Leaving `running` dropped the heartbeat timeout.
     expect(await t.timers(id)).toEqual([]);
@@ -190,7 +190,7 @@ describe("many jobs", () => {
     expect(steps!.events.map((step) => step.event)).toEqual(["CANCEL"]);
     expect(await internalRun(t.t, (ctx) => job.send(ctx, anas[3], { type: "START", workerId: "w4" }))).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: ["3 of this user's jobs are already running."],
     });
 

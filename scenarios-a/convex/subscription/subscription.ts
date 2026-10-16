@@ -39,19 +39,6 @@ export const subscription = defineMachine(
   {
     name: "subscription",
     table: "subscriptions",
-    labels: {
-      SUBSCRIBE: "Subscribe",
-      CANCEL: "Cancel",
-      RENEWED: "Paid",
-      CHANGE_PLAN: "Change plan",
-      TRIAL_OVER: "Trial ends",
-      PAYMENT_FAILED: "Payment fails",
-      PAUSE: "Pause",
-      RETRY_DUE: "Retry due",
-      GRACE_OVER: "Grace ends",
-      RESUME_DUE: "Resume date",
-      RESUME: "Resume now",
-    },
     callers: { customer: "Only the subscribed account can do that." },
     events: {
       customer: { SUBSCRIBE: {}, CHANGE_PLAN: { plan }, PAUSE: { resumeAt: v.number() }, RESUME: {}, CANCEL: {} },
@@ -71,7 +58,6 @@ export const subscription = defineMachine(
     states: {
       start: { on: { SUBSCRIBE: { to: "trialing" } } },
       trialing: {
-        label: "Trialing",
         timers: { TRIAL_OVER: { after: TRIAL_MS } },
         on: {
           TRIAL_OVER: { to: "active", effect: "startPeriod" },
@@ -81,7 +67,6 @@ export const subscription = defineMachine(
         },
       },
       active: {
-        label: "Active",
         on: {
           RENEWED: { guard: "newer", effect: "renew" },
           PAYMENT_FAILED: { to: "past_due", guard: "newer", effect: "startDunning" },
@@ -91,12 +76,10 @@ export const subscription = defineMachine(
         },
       },
       past_due: {
-        label: "Past due",
         timers: { RETRY_DUE: { at: "nextRetryAt" } },
         on: { RETRY_DUE: { to: "charging", effect: "retryCharge" }, ...paid, ...cancellable },
       },
       charging: {
-        label: "Retrying the charge",
         on: {
           PAYMENT_FAILED: [
             { to: "past_due", guard: ["newer", "retriesLeft"], effect: "nextRetry" },
@@ -107,12 +90,10 @@ export const subscription = defineMachine(
         },
       },
       grace: {
-        label: "Grace period",
         timers: { GRACE_OVER: { at: "endsAt" } },
         on: { GRACE_OVER: { to: "canceled", effect: "cancelUnpaid" }, ...paid, ...cancellable },
       },
       paused: {
-        label: "Paused",
         timers: { RESUME_DUE: { at: "resumeAt" } },
         on: {
           RESUME_DUE: { to: "active", effect: "resume" },
@@ -120,7 +101,7 @@ export const subscription = defineMachine(
           ...cancellable,
         },
       },
-      canceled: { label: "Canceled" },
+      canceled: {},
     },
   },
   {

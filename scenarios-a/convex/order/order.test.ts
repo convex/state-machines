@@ -1,3 +1,4 @@
+import { codeOf } from "../test.code";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -56,7 +57,7 @@ describe("the order's two machines", () => {
     // Packing waits for the window: the guard reads the payment's field.
     expect(await t.fulfill(id, { type: "PACK" })).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: [expect.stringContaining("can still cancel for free")],
     });
 
@@ -78,7 +79,7 @@ describe("the order's two machines", () => {
     expect(await t.stock(t.mug)).toBe(3);
   });
 
-  test("shipping needs captured payment; inspect explains it with or without a payload", async () => {
+  test("shipping needs captured payment; inspect needs tracking input before checking the guard", async () => {
     const t = await setup();
     const id = await t.place(t.ana, t.mug, 1);
     await t.authorise(id, "slow_1"); // the provider won't answer the capture by itself
@@ -88,21 +89,21 @@ describe("the order's two machines", () => {
 
     expect(await t.fulfill(id, t.ship)).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: ["The payment hasn't been captured, so it can't ship yet."],
     });
     // SHIP needs a payload to execute, but this guard only reads the row.
-    // v5 explains the payment refusal without asking for tracking details.
+    // v6 asks for any required input before evaluating even row-only guards.
     const steps = await t.warehouse.query(api.order.orders.nextSteps, { orderId: id });
     expect(steps.fulfillment!.events.find((step) => step.event === "SHIP")).toMatchObject({
-      allowed: false,
-      code: "guard_blocked",
-      reasons: ["The payment hasn't been captured, so it can't ship yet."],
+      allowed: "needs_input",
+      to: null,
+      reasons: [],
     });
     const tried = await t.warehouse.run((ctx) => fulfillment.inspect(ctx, id, [t.ship]));
     expect(tried!.events.find((step) => step.event === "SHIP")).toMatchObject({
       allowed: false,
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: ["The payment hasn't been captured, so it can't ship yet."],
     });
     // inspect lists only the caller's roles' events: the customer sees none of the warehouse's.
@@ -144,19 +145,19 @@ describe("the order's two machines", () => {
     await advance(t.t, WINDOW_MS + 1_000);
     expect(await t.ana.mutation(api.order.orders.cancel, { orderId: id })).toMatchObject({
       status: "rejected",
-      code: "not_accepted",
-      reasons: [`"Cancel" isn't possible while Captured. It's possible from Awaiting payment, Authorised.`],
+      code: "NOT_ACCEPTED",
+      reasons: ["CANCEL isn't possible while captured. It's possible from awaiting, authorised."],
     });
     // Someone else's order: the payment's `customer` role, before any guard.
     expect(await t.ben.mutation(api.order.orders.cancel, { orderId: id })).toEqual({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the customer who placed the order can do that."],
     });
     // And the warehouse is a role too.
     expect(await t.ana.mutation(api.order.orders.fulfill, { orderId: id, event: { type: "PACK" } })).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the warehouse can do that."],
     });
   });
@@ -255,7 +256,7 @@ describe("what v4 changed about links", () => {
     const id = await t.place(t.ana, t.mug, 1);
     // On v3 an effect that forgot to call `send` left the fulfillment
     // unfulfilled. Here the effect has no `send`: the transition's `sends` is the send.
-    vi.spyOn(payment.implementation.effects, "expireUnpaid").mockImplementation(async () => ({
+    vi.spyOn(codeOf(payment).effects, "expireUnpaid").mockImplementation(async () => ({
       kind: "voided",
       reason: "unpaid",
       voidedAt: Date.now(),
@@ -271,10 +272,10 @@ describe("what v4 changed about links", () => {
 describe("birth is one transaction", () => {
   test("a sibling's role refusal runs before the stock effect, leaving nothing behind", async () => {
     const t = await setup();
-    vi.spyOn(fulfillment.implementation.callers, "customer").mockResolvedValue(false);
+    vi.spyOn(codeOf(fulfillment).callers, "customer").mockResolvedValue(false);
     expect(await t.ana.mutation(api.order.orders.placeOrder, { lines: [{ productId: t.mug, quantity: 2 }] })).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
     });
     expect(await t.stock(t.mug)).toBe(5);
     expect(await t.t.run((ctx) => ctx.db.query("orders").collect())).toEqual([]);

@@ -10,11 +10,13 @@ import { job } from "./job";
 // send accepts only with the internal ctx.
 
 export const enqueue = mutation({
+  returns: job.results.create,
   args: { event: v.optional(job.startEvents.owner), prompt: v.string() },
   handler: async (ctx, { event, prompt }) => await job.create(ctx, { userId: (await actorOf(ctx)).id, prompt }, event ?? { type: "ENQUEUE" }),
 });
 
 export const cancel = mutation({
+  returns: job.results.send,
   args: { jobId: v.id("jobs") },
   handler: async (ctx, { jobId }) => await job.send(ctx, jobId, { type: "CANCEL" }),
 });
@@ -38,11 +40,13 @@ export const claim = internalMutation({
 });
 
 export const heartbeat = internalMutation({
+  returns: job.results.send,
   args: { jobId: v.id("jobs"), attempt: v.number() },
   handler: async (ctx, { jobId, attempt }) => await job.send(ctx, jobId, { type: "HEARTBEAT", attempt }),
 });
 
 export const report = internalMutation({
+  returns: job.results.send,
   args: {
     jobId: v.id("jobs"),
     event: v.union(
@@ -67,6 +71,7 @@ export const mine = query({
 });
 
 export const nextSteps = query({
+  returns: job.results.inspect,
   args: { jobId: v.id("jobs") },
   handler: async (ctx, { jobId }) => await job.inspect(ctx, jobId),
 });

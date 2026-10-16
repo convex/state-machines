@@ -1,3 +1,4 @@
+import type { Code } from "../test.code";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../functions";
 import { subscription } from "./subscription";
@@ -7,7 +8,7 @@ import { subscription } from "./subscription";
 declare const ctx: MutationCtx;
 declare const row: Doc<"subscriptions">;
 type Kind = (typeof subscription)["~types"]["kind"];
-type Effects = typeof subscription.implementation.effects;
+type Effects = Code<typeof subscription>["effects"];
 
 export async function writes() {
   // @ts-expect-error a state belongs to its machine

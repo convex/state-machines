@@ -1,3 +1,4 @@
+import { codeOf } from "../test.code";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -20,10 +21,14 @@ async function setup(approvers = ["ana", "ben", "cat"]) {
   const as = (subject: string, roles?: string[]) => t.withIdentity({ subject, roles });
   const owner = as("olivia");
   const documentId = await created(owner.mutation(api.approval.approvals.createDocument, { title: "Q3 budget" }));
-  expect(await owner.mutation(api.approval.approvals.submit, { documentId, approvers })).toMatchObject({
+  const submitted = await owner.mutation(api.approval.approvals.submit, { documentId, approvers });
+  expect(submitted).toMatchObject({
     status: "done",
     to: "in_review",
   });
+  if (submitted.status !== "done") throw new Error("Review was not submitted.");
+  const ids = submitted.created.approvals ?? [];
+  expect(ids).toHaveLength(approvers.length);
   const document = () => t.run(async (ctx) => (await ctx.db.get("documents", documentId))!);
   const approvals = (round = 1) =>
     t.run((ctx) =>
@@ -33,7 +38,7 @@ async function setup(approvers = ["ana", "ben", "cat"]) {
         .collect(),
     );
   const decisionOf = async (approverId: string, round = 1) => (await approvals(round)).find((row) => row.approverId === approverId);
-  const idOf = async (approverId: string): Promise<Id<"approvals">> => (await decisionOf(approverId))!._id;
+  const idOf = async (approverId: string): Promise<Id<"approvals">> => ids[approvers.indexOf(approverId)];
   const approve = (who: string) => as(who).mutation(api.approval.approvals.decide, { documentId, decision: { type: "APPROVE" } });
   const reject = (who: string, reason: string) =>
     as(who).mutation(api.approval.approvals.decide, { documentId, decision: { type: "REJECT", reason } });
@@ -51,7 +56,9 @@ describe("the join", () => {
   test("three approvers: the last approval approves the document, in its own transaction", async () => {
     const s = await setup();
     // Each approval was born by the review's SUBMIT, pending for 48 hours.
-    expect((await s.approvals()).map((row) => [row.approverId, row.state])).toEqual(["ana", "ben", "cat"].map((id) => [id, { kind: "pending" }]));
+    expect((await s.approvals()).map((row) => [row.approverId, row.state])).toEqual(
+      ["ana", "ben", "cat"].map((id) => [id, { kind: "pending", overdueAt: Date.now() + ESCALATE_AFTER_MS }]),
+    );
     // Each approval tells the document; the guard says it isn't the last yet.
     expect(await s.approve("ana")).toMatchObject({
       to: "approved",
@@ -80,7 +87,7 @@ describe("the join", () => {
       status: "done",
       to: "rejected",
     });
-    // The reason came with the link.
+    // The receiver read the reason from the sending approval.
     expect((await s.document()).state).toEqual({
       kind: "rejected",
       round: 1,
@@ -93,7 +100,7 @@ describe("the join", () => {
       event: "REJECTED",
       by: `approval:${await s.idOf("ben")}`,
       kind: "ignored",
-      reasons: [`approval ${ana} refused ROUND_CLOSED: Approved is final. Nothing more can happen.`],
+      reasons: [`approval ${ana} refused ROUND_CLOSED: approved is final. Nothing more can happen.`],
     });
     expect((await s.approvals()).map((row) => row.state.kind)).toEqual(["approved", "rejected", "cancelled"]);
     // Cat's escalation timer went with her pending state.
@@ -103,8 +110,8 @@ describe("the join", () => {
     expect(await errorOf(s.approve("cat"))).toMatchObject({ code: "NOT_FOUND" });
     expect(await s.as("cat").run((ctx) => approval.send(ctx, cat, { type: "APPROVE" }))).toMatchObject({
       status: "rejected",
-      code: "not_accepted",
-      reasons: ["Not needed is final. Nothing more can happen."],
+      code: "NOT_ACCEPTED",
+      reasons: ["cancelled is final. Nothing more can happen."],
     });
   });
 
@@ -131,7 +138,7 @@ describe("who can decide", () => {
     const anas = (await s.decisionOf("ana"))!;
     expect(await s.as("dan").run((ctx) => approval.send(ctx, anas._id, { type: "APPROVE" }))).toEqual({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the assigned approver can decide."],
     });
     const steps = await s.as("ana").query(api.approval.approvals.waitingForMe, {});
@@ -153,7 +160,7 @@ describe("who can decide", () => {
     const documentId = await created(t.withIdentity({ subject: "olivia" }).mutation(api.approval.approvals.createDocument, { title: "Plan" }));
     expect(await t.withIdentity({ subject: "ana" }).mutation(api.approval.approvals.submit, { documentId, approvers: ["ana"] })).toEqual({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the document's owner can do that."],
     });
   });
@@ -167,17 +174,17 @@ describe("who can decide", () => {
 
     expect(await reassign(s.as("ben"), "dan")).toMatchObject({
       status: "rejected",
-      code: "not_allowed",
+      code: "NOT_ALLOWED",
       reasons: ["Only the document's owner or an admin can reassign an approval."],
     });
     expect(await reassign(s.owner, "ben")).toMatchObject({
       status: "rejected",
-      code: "guard_blocked",
+      code: "GUARD_BLOCKED",
       reasons: ["They're already an approver in this round."],
     });
     expect(await reassign(s.as("root", ["admin"]), "dan")).toMatchObject({ from: "pending", to: "pending" });
     expect(await s.decisionOf("dan")).toMatchObject({ approverId: "dan", state: { kind: "pending" } });
-    // Re-entering pending restarts its native `after` timer.
+    // Moving overdueAt restarts the deadline while pending stays pending.
     expect(await timersOf(s.t, "approval", anas)).toMatchObject([{ event: "OVERDUE", dueAt: Date.now() + ESCALATE_AFTER_MS }]);
     expect(await s.notifications("dan")).toMatchObject([{ text: 'Please review "Q3 budget".' }]);
     expect(await errorOf(s.approve("ana"))).toMatchObject({ code: "NOT_FOUND" });
@@ -200,23 +207,19 @@ describe("who can decide", () => {
   });
 });
 
-describe("what v4 doesn't check", () => {
-  test("a link's payload isn't typed by what the receiver takes: a wrong one compiles, then rolls the step back", async () => {
-    const s = await setup(["ana", "ben"]);
-    // On v3 the effect's `send` was typed against the review's REJECTED. The
-    // link's `payload` returns any Convex object (types.check.ts), so this is
-    // found by the receiver's validator, on the first rejection.
-    vi.spyOn(approval.implementation.links["review.REJECTED"], "payload").mockImplementation(() => ({ approverId: "ben" }));
-    expect(await errorOf(s.reject("ben", "No."))).toMatchObject({ code: "INVALID_EVENT" });
-    expect((await s.approvals()).map((row) => row.state.kind)).toEqual(["pending", "pending"]);
-  });
+test("a rejection's reason must be valid on the sender before its link runs", async () => {
+  const s = await setup(["ana", "ben"]);
+  vi.spyOn(codeOf(approval).effects, "reject").mockImplementation(async () => ({ kind: "rejected", decidedAt: Date.now() }) as never);
+  expect(await errorOf(s.reject("ben", "No."))).toMatchObject({ code: "WRONG_STATE" });
+  expect((await s.approvals()).map((row) => row.state.kind)).toEqual(["pending", "pending"]);
+  expect((await s.document()).state.kind).toBe("in_review");
 });
 
 test("a link with the wrong table's ID compiles, then rolls back the decision, history and timers", async () => {
   const s = await setup(["ana"]);
   const id = await s.idOf("ana");
   const before = await timersOf(s.t, "approval", id);
-  vi.spyOn(approval.implementation.links["review.APPROVED"], "targets").mockReturnValue(id);
+  vi.spyOn(codeOf(approval).links, "review.APPROVED").mockReturnValue(id);
   expect(await errorOf(s.approve("ana"))).toMatchObject({ code: "LINK_TARGET" });
   expect((await s.document()).state.kind).toBe("in_review");
   expect((await s.decisionOf("ana"))!.state.kind).toBe("pending");
@@ -224,26 +227,35 @@ test("a link with the wrong table's ID compiles, then rolls back the decision, h
   expect((await historyOf(s.t, "approval", id)).map((step) => step.event)).toEqual(["REQUEST"]);
 });
 
-test("fan-out resolves payload per target and receivers get the review as from", async () => {
+test("fan-out resolves IDs once and receivers read the review's saved row by from", async () => {
   const s = await setup();
   await s.approve("ana");
-  const link = review.implementation.links["approval.ROUND_CLOSED"];
-  const originalPayload = link.payload;
-  const payload = vi.fn((_args: { target: string }) => ({}));
-  link.payload = payload;
-  const originalClose = approval.implementation.effects.close;
-  const close = vi.spyOn(approval.implementation.effects, "close").mockImplementation(async (ctx, args) => {
+  const resolver = codeOf(review).links["approval.ROUND_CLOSED"];
+  const targets: string[] = [];
+  const resolve = vi.spyOn(codeOf(review).links, "approval.ROUND_CLOSED").mockImplementation(async (args) => {
+    const ids = await resolver(args);
+    targets.push(...(Array.isArray(ids) ? ids : [ids]));
+    return ids;
+  });
+  const originalClose = codeOf(approval).effects.close;
+  const close = vi.spyOn(codeOf(approval).effects, "close").mockImplementation(async (ctx, args) => {
     expect(args.from).toEqual({ machine: "review", id: s.documentId });
-    expect(await ctx.db.get("documents", s.documentId)).toMatchObject({ state: { kind: "rejected" } });
+    expect(args.event).toEqual({ type: "ROUND_CLOSED" });
+    expect(await ctx.db.get("documents", s.documentId)).toMatchObject({ state: { kind: "rejected", reason: "No.", rejectedBy: "ben" } });
     return await originalClose(ctx, args);
   });
-  try {
-    await s.reject("ben", "No.");
-    expect(payload.mock.calls.map((args) => args[0].target).sort()).toEqual([await s.idOf("ana"), await s.idOf("cat")].sort());
-    // Ana refused ROUND_CLOSED, but its payload was still resolved for her.
-    expect(close).toHaveBeenCalledTimes(1);
-  } finally {
-    if (originalPayload) link.payload = originalPayload;
-    else delete link.payload;
-  }
+  await s.reject("ben", "No.");
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(targets.sort()).toEqual([await s.idOf("ana"), await s.idOf("cat")].sort());
+  expect(close).toHaveBeenCalledTimes(1);
+  expect((await historyOf(s.t, "review", s.documentId)).at(-1)).toMatchObject({ kind: "ignored" });
+});
+
+test("an invalid ignore target is a sender wiring error and still aborts the rejection", async () => {
+  const s = await setup(["ana", "ben"]);
+  vi.spyOn(codeOf(review).links, "approval.ROUND_CLOSED").mockReturnValue([s.documentId]);
+  expect(await errorOf(s.reject("ben", "No."))).toMatchObject({ code: "LINK_TARGET" });
+  expect((await s.document()).state.kind).toBe("in_review");
+  expect((await s.decisionOf("ben"))!.state.kind).toBe("pending");
+  expect((await historyOf(s.t, "review", s.documentId)).map((row) => row.kind)).toEqual(["step", "step"]);
 });

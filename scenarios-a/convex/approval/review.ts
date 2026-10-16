@@ -9,7 +9,7 @@ import { approval, MAX_APPROVERS, roundOf } from "./approval";
 // the effect uses its supplied `create`.
 // each decision comes back as a link from it. The join: APPROVED moves the
 // document only when every approval of the round is approved (a guard that
-// reads them); REJECTED moves it at once, with the reason in its payload,
+// reads them); REJECTED reads the deciding approval for its reason,
 // and closes the round's other approvals with one fan-out link. Those that
 // have decided already refuse it, the rejection stands, and their refusals
 // are recorded in the review's history.
@@ -22,12 +22,11 @@ export const review = defineMachine(
   {
     name: "review",
     table: "documents",
-    labels: { CREATE: "Create", SUBMIT: "Submit", APPROVED: "Approval received", REJECTED: "Rejected" },
     callers: { owner: "Only the document's owner can do that." },
     events: {
       owner: { CREATE: {}, SUBMIT: { approvers: v.array(v.string()) } },
       // Only an approval's links can deliver these.
-      approval: { APPROVED: {}, REJECTED: { approverId: v.string(), reason: v.string() } },
+      approval: { APPROVED: {}, REJECTED: {} },
     },
     guards: {
       hasApprovers: `Name between 1 and ${MAX_APPROVERS} approvers, each once.`,
@@ -36,9 +35,8 @@ export const review = defineMachine(
 
     states: {
       start: { on: { CREATE: { to: "draft" } } },
-      draft: { label: "Draft", on: { SUBMIT: submit } },
+      draft: { on: { SUBMIT: submit } },
       in_review: {
-        label: "In review",
         on: {
           APPROVED: [
             { to: "approved", guard: "allApproved", effect: "approve" },
@@ -52,8 +50,8 @@ export const review = defineMachine(
           },
         },
       },
-      approved: { label: "Approved" },
-      rejected: { label: "Rejected", on: { SUBMIT: submit } },
+      approved: {},
+      rejected: { on: { SUBMIT: submit } },
     },
   },
   {
@@ -70,20 +68,23 @@ export const review = defineMachine(
         return { kind: "in_review", round, submittedAt: Date.now() };
       },
       approve: async (_ctx, { state }) => ({ kind: "approved", round: state.round, approvedAt: Date.now() }),
-      reject: async (_ctx, { state, event }) => ({
-        kind: "rejected",
-        round: state.round,
-        rejectedBy: event.approverId,
-        reason: event.reason,
-        rejectedAt: Date.now(),
-      }),
+      reject: async (ctx, { state, from }) => {
+        const id = ctx.db.normalizeId("approvals", from.id);
+        const decision = id && (await ctx.db.get("approvals", id));
+        if (!decision || decision.state.kind !== "rejected") throw new Error("Rejecting approval is missing its decision.");
+        return {
+          kind: "rejected",
+          round: state.round,
+          rejectedBy: decision.approverId,
+          reason: decision.state.reason,
+          rejectedAt: Date.now(),
+        };
+      },
     },
     links: {
       // The round's other approvals: a fan-out, found by a query.
-      "approval.ROUND_CLOSED": {
-        targets: async ({ db, id, state, event }) =>
-          (await roundOf(db, id, state.round)).filter((item) => item.approverId !== event.approverId).map((item) => item._id),
-      },
+      "approval.ROUND_CLOSED": async ({ db, id, next }) =>
+        (await roundOf(db, id, next.round)).filter((item) => item.approverId !== next.rejectedBy).map((item) => item._id),
     },
   },
 );

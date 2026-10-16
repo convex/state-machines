@@ -1,3 +1,4 @@
+import { codeOf } from "./test.code";
 import { defineSchema, defineTable, makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 import { defineMachine, defineMachines, machineTables } from "../../convex/lib/machine";
@@ -32,8 +33,8 @@ async function orderSetup() {
 test("a caught machine error still rolls back stock, state, history and the handler's later writes", async () => {
   const s = await orderSetup();
   const before = await historyOf(s.t, "payment", s.id);
-  const original = payment.implementation.effects.cancelFree;
-  vi.spyOn(payment.implementation.effects, "cancelFree").mockImplementationOnce(async (ctx, args) => {
+  const original = codeOf(payment).effects.cancelFree;
+  vi.spyOn(codeOf(payment).effects, "cancelFree").mockImplementationOnce(async (ctx, args) => {
     await original(ctx, args);
     throw new Error("failure after restocking");
   });
@@ -42,13 +43,13 @@ test("a caught machine error still rolls back stock, state, history and the hand
   expect(await s.t.run((ctx) => ctx.db.get("orders", s.id))).toMatchObject({ paymentState: { kind: "awaiting" } });
   expect(await historyOf(s.t, "payment", s.id)).toEqual(before);
   expect(await s.t.run((ctx) => ctx.db.query("notifications").collect())).toEqual([]);
-  expect(await s.ana.mutation(caught, { orderId: s.id })).toEqual({ status: "done", from: "awaiting", to: "voided" });
+  expect(await s.ana.mutation(caught, { orderId: s.id })).toEqual({ status: "done", from: "awaiting", to: "voided", created: {} });
 });
 
 test("the internal brand survives destructuring and never bypasses the customer's birth role", async () => {
   const s = await orderSetup();
   expect(await errorOf(s.ana.mutation(publicServer, { orderId: s.id }))).toMatchObject({ code: "INTERNAL_ONLY" });
-  expect(await s.t.mutation(internalPlace, { customerId: "ana", productId: s.productId })).toMatchObject({ status: "rejected", code: "not_allowed" });
+  expect(await s.t.mutation(internalPlace, { customerId: "ana", productId: s.productId })).toMatchObject({ status: "rejected", code: "NOT_ALLOWED" });
   expect(await s.ana.mutation(internalPlace, { customerId: "ana", productId: s.productId })).toMatchObject({ status: "done" });
   expect(await s.t.run((ctx) => ctx.db.get("products", s.productId))).toMatchObject({ stock: 3 });
 });
@@ -93,7 +94,7 @@ test("job history is disabled while its lifecycle and timer still work", async (
 
 const probeFire = makeFunctionReference<"mutation", { machine: string; id: string; event: string; dueAt: number }>("timerProbe.fixture:fire");
 const probeCreate = makeFunctionReference<"mutation", {}, { status: "done"; id: string }>("timerProbe.fixture:create");
-const probeReenter = makeFunctionReference<"mutation", { id: string }>("timerProbe.fixture:reenter");
+const probeKeep = makeFunctionReference<"mutation", { id: string }>("timerProbe.fixture:keep");
 const probePurge = makeFunctionReference<"mutation", { id: string }>("timerProbe.fixture:purge");
 
 test("a stay-put after timer repeats, a refused one is spent and recorded even with history off", async () => {
@@ -113,18 +114,17 @@ test("a stay-put after timer repeats, a refused one is spent and recorded even w
   await t.mutation(probePurge, { id });
 });
 
-test("explicit same-state re-entry restarts every after timer", async () => {
+test("staying in the state preserves existing after timers and leaves refused timers spent", async () => {
   const t = convexTest(probeSchema, modules);
   const { id } = await t.mutation(probeCreate, {});
   vi.advanceTimersByTime(2_000);
   await t.finishInProgressScheduledFunctions();
   expect(await t.run((ctx) => ctx.db.query("machineHistory").collect())).toMatchObject([{ kind: "refused" }]);
   vi.advanceTimersByTime(500);
-  await t.mutation(probeReenter, { id });
+  await t.mutation(probeKeep, { id });
   const timers = await t.run((ctx) => ctx.db.query("machineTimers").collect());
   expect(timers.map((timer) => [timer.event, timer.dueAt - Date.now()]).sort()).toEqual([
-    ["REFUSED", 1_500],
-    ["TICK", 1_000],
+    ["TICK", 500],
   ]);
   await t.mutation(probePurge, { id });
 });
@@ -163,8 +163,8 @@ test("definition checks require refusal policies and prohibit links or creates a
       done: {},
     },
   };
-  const implementation = { effects: { start: async () => ({ kind: "running", ticks: 0 }) }, links: { "other.PING": { targets: () => [] } } };
-  expect(() => unchecked(probeSchema, rules, implementation)).toThrow("say what a refusal does");
+  const implementation = { effects: { start: async () => ({ kind: "running", ticks: 0 }) }, links: { "other.PING": () => [] } };
+  expect(() => unchecked(probeSchema, rules, implementation)).toThrow("onRefused");
   for (const addition of [{ sends: [{ machine: "other", event: "PING", onRefused: "ignore" }] }, { creates: { machine: "other", event: "CREATE" } }])
     expect(() =>
       unchecked(
@@ -178,7 +178,7 @@ test("definition checks require refusal policies and prohibit links or creates a
     ).toThrow(/can't send|can't create/);
 });
 
-test("the catalog refuses a rollback two links down a timer chain", () => {
+test("the catalog accepts rollback below an isolated timer receiver", () => {
   const state = v.union(v.object({ kind: v.literal("running") }), v.object({ kind: v.literal("done") }));
   const schema = defineSchema({ ...machineTables, sources: defineTable({ state }), receivers: defineTable({ state }) });
   const source = defineMachine(
@@ -199,7 +199,7 @@ test("the catalog refuses a rollback two links down a timer chain", () => {
         done: {},
       },
     },
-    { links: { "receiver.HOP": { targets: () => [] } } },
+    { links: { "receiver.HOP": () => [] } },
   );
   const receiver = defineMachine(
     schema,
@@ -213,9 +213,9 @@ test("the catalog refuses a rollback two links down a timer chain", () => {
         done: {},
       },
     },
-    { links: { "source.BACK": { targets: () => [] } } },
+    { links: { "source.BACK": () => [] } },
   );
-  expect(() => defineMachines(schema, [source, receiver], { timers: probeFire })).toThrow("runs in a timer's step");
+  expect(() => defineMachines(schema, [source, receiver], { deliver: probeFire })).not.toThrow();
 });
 
 

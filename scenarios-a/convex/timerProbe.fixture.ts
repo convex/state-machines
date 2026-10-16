@@ -2,7 +2,7 @@
 import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { v } from "convex/values";
 import { customMutation } from "convex-helpers/server/customFunctions";
-import { defineMachine, defineMachines, machineTables, timerArgs } from "../../convex/lib/machine";
+import { defineMachine, defineMachines, machineTables, deliveryArgs } from "../../convex/lib/machine";
 
 export const probeSchema = defineSchema({
   ...machineTables,
@@ -14,7 +14,7 @@ export const counter = defineMachine(
     name: "counter",
     table: "counters",
     history: false,
-    events: { server: { CREATE: {}, REENTER: {}, FINISH: {} } },
+    events: { server: { CREATE: {}, KEEP: {}, FINISH: {} } },
     guards: { never: "Deliberately refused." },
     states: {
       start: { on: { CREATE: { to: "running", effect: "start" } } },
@@ -23,7 +23,7 @@ export const counter = defineMachine(
         on: {
           TICK: { effect: "tick" },
           REFUSED: { guard: "never" },
-          REENTER: { to: "running", effect: "keep" },
+          KEEP: { effect: "keep" },
           FINISH: { to: "done" },
         },
       },
@@ -48,11 +48,11 @@ const fireRef = makeFunctionReference<
     dueAt: number;
   }
 >("timerProbe.fixture:fire");
-export const probeCatalog = defineMachines(probeSchema, [counter], { timers: fireRef });
+export const probeCatalog = defineMachines(probeSchema, [counter], { deliver: fireRef });
 const internal = customMutation(internalMutationGeneric, probeCatalog.internal);
-export const fire = internalMutationGeneric({ args: timerArgs, handler: probeCatalog.fire });
+export const fire = internal({ args: deliveryArgs, handler: probeCatalog.deliver });
 export const create = internal({ args: {}, handler: async (ctx) => await counter.create(ctx, {}, { type: "CREATE" }) });
-export const reenter = internal({ args: { id: v.id("counters") }, handler: async (ctx, { id }) => await counter.send(ctx, id, { type: "REENTER" }) });
+export const keep = internal({ args: { id: v.id("counters") }, handler: async (ctx, { id }) => await counter.send(ctx, id, { type: "KEEP" }) });
 export const purge = internal({ args: { id: v.id("counters") }, handler: async (ctx, { id }) => await counter.purge(ctx, id, { force: true }) });
 
 const publicMutation = customMutation(mutationGeneric, probeCatalog.guard);

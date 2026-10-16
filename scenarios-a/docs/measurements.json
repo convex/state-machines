@@ -1,9 +1,14 @@
 {
-  "baseline": "8442a6436391127fb9464b791d15c261ef653053",
+  "baseline": "5bba9a04aa52ac1ae22e08bf2d044b93a44b31d9",
   "versions": [
-    "v4",
-    "v5"
+    "v5",
+    "v6"
   ],
+  "v4Source": "8442a6436391127fb9464b791d15c261ef653053",
+  "v4Shared": {
+    "raw": 133,
+    "normalized": 131
+  },
   "v3Source": "eb21b2059a7188e169649d53140c5ec72e6bb39b",
   "v3Shared": {
     "raw": 93,
@@ -22,32 +27,41 @@
         "machine": 209,
         "endpoints": 102
       },
+      "v4": {
+        "machine": 222,
+        "endpoints": 94
+      },
+      "v4Normalized": {
+        "machine": 222,
+        "endpoints": 94
+      },
       "v3Normalized": {
         "machine": 209,
         "endpoints": 99
       },
       "raw": [
         {
-          "machine": 222,
-          "endpoints": 94
-        },
-        {
           "machine": 242,
           "endpoints": 92
+        },
+        {
+          "machine": 214,
+          "endpoints": 95
         }
       ],
       "normalized": [
         {
-          "machine": 222,
-          "endpoints": 94
-        },
-        {
           "machine": 242,
           "endpoints": 92
+        },
+        {
+          "machine": 214,
+          "endpoints": 95
         }
       ],
       "workarounds": [
         3,
+        1,
         1,
         1,
         1
@@ -67,32 +81,41 @@
         "machine": 217,
         "endpoints": 80
       },
+      "v4": {
+        "machine": 199,
+        "endpoints": 49
+      },
+      "v4Normalized": {
+        "machine": 199,
+        "endpoints": 49
+      },
       "v3Normalized": {
         "machine": 217,
         "endpoints": 80
       },
       "raw": [
         {
-          "machine": 199,
+          "machine": 212,
           "endpoints": 49
         },
         {
-          "machine": 212,
-          "endpoints": 49
+          "machine": 193,
+          "endpoints": 52
         }
       ],
       "normalized": [
         {
-          "machine": 199,
+          "machine": 212,
           "endpoints": 49
         },
         {
-          "machine": 212,
-          "endpoints": 49
+          "machine": 193,
+          "endpoints": 52
         }
       ],
       "workarounds": [
         4,
+        1,
         1,
         1,
         1
@@ -112,32 +135,41 @@
         "machine": 195,
         "endpoints": 56
       },
+      "v4": {
+        "machine": 185,
+        "endpoints": 51
+      },
+      "v4Normalized": {
+        "machine": 179,
+        "endpoints": 51
+      },
       "v3Normalized": {
         "machine": 188,
         "endpoints": 54
       },
       "raw": [
         {
-          "machine": 185,
+          "machine": 190,
           "endpoints": 51
         },
         {
-          "machine": 190,
-          "endpoints": 51
+          "machine": 179,
+          "endpoints": 56
         }
       ],
       "normalized": [
         {
-          "machine": 179,
+          "machine": 187,
           "endpoints": 51
         },
         {
-          "machine": 187,
-          "endpoints": 51
+          "machine": 176,
+          "endpoints": 56
         }
       ],
       "workarounds": [
         2,
+        0,
         0,
         0,
         0
@@ -157,33 +189,42 @@
         "machine": 180,
         "endpoints": 52
       },
+      "v4": {
+        "machine": 177,
+        "endpoints": 26
+      },
+      "v4Normalized": {
+        "machine": 177,
+        "endpoints": 26
+      },
       "v3Normalized": {
         "machine": 180,
         "endpoints": 52
       },
       "raw": [
         {
-          "machine": 177,
+          "machine": 189,
           "endpoints": 26
         },
         {
-          "machine": 189,
-          "endpoints": 26
+          "machine": 170,
+          "endpoints": 29
         }
       ],
       "normalized": [
         {
-          "machine": 177,
+          "machine": 189,
           "endpoints": 26
         },
         {
-          "machine": 189,
-          "endpoints": 26
+          "machine": 170,
+          "endpoints": 29
         }
       ],
       "workarounds": [
         3,
         1,
+        0,
         0,
         0
       ],
@@ -202,32 +243,41 @@
         "machine": 137,
         "endpoints": 60
       },
+      "v4": {
+        "machine": 139,
+        "endpoints": 57
+      },
+      "v4Normalized": {
+        "machine": 139,
+        "endpoints": 57
+      },
       "v3Normalized": {
         "machine": 137,
         "endpoints": 60
       },
       "raw": [
         {
-          "machine": 139,
+          "machine": 150,
           "endpoints": 57
         },
         {
-          "machine": 150,
-          "endpoints": 57
+          "machine": 137,
+          "endpoints": 62
         }
       ],
       "normalized": [
         {
-          "machine": 139,
+          "machine": 150,
           "endpoints": 57
         },
         {
-          "machine": 150,
-          "endpoints": 57
+          "machine": 137,
+          "endpoints": 62
         }
       ],
       "workarounds": [
         4,
+        0,
         0,
         0,
         0
@@ -240,12 +290,12 @@
   ],
   "shared": [
     {
-      "raw": 133,
-      "normalized": 131
-    },
-    {
       "raw": 136,
       "normalized": 136
+    },
+    {
+      "raw": 138,
+      "normalized": 138
     }
   ],
   "boundaryWorkaround": {
