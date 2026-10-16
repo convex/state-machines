@@ -658,17 +658,10 @@ function checked(validator: AnyValidator, value: unknown, db: Db, code: ErrorCod
 // throws NEEDS_INPUT, and one that doesn't gets its real answer.
 const NEEDS_INPUT = Symbol("needs input");
 function untried(type: string, payload: PropertyValidators): Event {
-  if (!Object.keys(payload).length) return { type };
   const touch = (key: string | symbol) => {
     if (typeof key === "string" && key in payload) throw NEEDS_INPUT;
   };
-  return new Proxy({ type } as Event, {
-    get: (target, key) => (touch(key), Reflect.get(target, key)),
-    has: (target, key) => (touch(key), Reflect.has(target, key)),
-    ownKeys: () => {
-      throw NEEDS_INPUT;
-    },
-  });
+  return new Proxy({ type } as Event, { get: (target, key) => (touch(key), Reflect.get(target, key)), has: (target, key) => (touch(key), Reflect.has(target, key)) });
 }
 
 /**
@@ -1233,25 +1226,21 @@ function linkProblems(machines: Manifest[]): string[] {
 function timerChains(machines: Manifest[]): string[] {
   const problems: string[] = [];
   const byName = new Map(machines.map((machine) => [machine.name, machine]));
-  for (const machine of machines)
-    for (const state of machine.states)
-      for (const timer of state.timers) {
-        const seen = new Set<string>();
-        const follow = (sends: Manifest["transitions"][number]["sends"], path: string) => {
-          for (const send of sends) {
-            if (seen.has(`${send.machine}.${send.event}`)) continue;
-            seen.add(`${send.machine}.${send.event}`);
-            for (const item of byName.get(send.machine)?.transitions ?? [])
-              if (item.event === send.event) {
-                const where = `${path}, then ${send.machine} ${item.from} on ${send.event}`;
-                for (const next of item.sends)
-                  if (next.onRefused === "rollback")
-                    problems.push(`${where} sends ${next.event} to ${next.machine} with onRefused "rollback", but it runs in a timer's step, where nobody receives the error. Use "ignore".`);
-                follow(item.sends, where);
-              }
-          }
-        };
-        for (const item of machine.transitions) if (item.from === state.kind && item.event === timer.event) follow(item.sends, `${machine.name}'s ${timer.event} timer in ${state.kind}`);
+  const seen = new Set<string>();
+  const follow = (sends: Manifest["transitions"][number]["sends"], path: string) => {
+    for (const send of sends.filter((send) => !seen.has(`${send.machine}.${send.event}`))) {
+      seen.add(`${send.machine}.${send.event}`);
+      for (const item of byName.get(send.machine)?.transitions.filter((item) => item.event === send.event) ?? []) {
+        const where = `${path}, then ${send.machine} ${item.from} on ${send.event}`;
+        for (const next of item.sends.filter((next) => next.onRefused === "rollback"))
+          problems.push(`${where} sends ${next.event} to ${next.machine} with onRefused "rollback", but it runs in a timer's step, where nobody receives the error. Use "ignore".`);
+        follow(item.sends, where);
       }
+    }
+  };
+  for (const machine of machines)
+    for (const item of machine.transitions)
+      if (machine.states.some((state) => state.kind === item.from && state.timers.some((timer) => timer.event === item.event)))
+        follow(item.sends, `${machine.name}'s ${item.event} timer in ${item.from}`);
   return problems;
 }
