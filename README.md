@@ -6,7 +6,7 @@ v7 is v6 with round 4 applied: three reviews of v6 (Fable, Astra/Codex and Muse,
 
 ```bash
 npm install
-npm run check        # tsc on convex/, scripts/ and eslint-rules/; 102 tests; the lint rules and their 111 tests; the diagrams up to date
+npm run check        # tsc on convex/, scripts/ and eslint-rules/; 103 tests; the lint rules and their 111 tests; the diagrams up to date
 npm run diagrams     # rewrite docs/diagrams.md from the catalog
 npx -p @mermaid-js/mermaid-cli@11 mmdc -i docs/diagrams.md -o docs/diagrams/diagram.md -e png   # the same, as PNGs
 CONVEX_AGENT_MODE=anonymous npx convex dev --local-cloud-port 3300 --local-site-port 3301      # a local backend
@@ -224,7 +224,7 @@ convex/
   fixtures/             test-only tables and machines (lamps, jobs, polls, rooms, guests, pings, kits, parts, testers), bad writes and a failing db, not deployed
   test.setup.ts         convex-test on either schema, fake time, and the tests' way to the brand
   letsBuildIt.test.ts   36 tests: the lifecycle, the watchdog, LBI's bugs, roles, reads, endpoints, the reproductions
-  machine.test.ts       59 tests: births, timers, effects, creates, roles, links and their limits, purge, the operator, the checks, diagrams
+  machine.test.ts       60 tests: births, timers, effects, creates, roles, links and their limits, purge, the operator, the checks, diagrams
   writeGuard.test.ts    7 tests: the runtime write guard, the raw db, the internal boundary, and both halves of the rethrow
   types.check.ts        compile-time probes: each @ts-expect-error must be an error, and each was read to fail for its reason
 eslint-rules/           the lint rules (see its README)
