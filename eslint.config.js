@@ -3,7 +3,8 @@ import machines from "./eslint-rules/index.js";
 
 // The machines rules (eslint-rules/README.md): no optional or nullable fields
 // next to a machine's state union, no db writes to a machine's state or rows,
-// and a reason on any eslint-disable that turns one off. They find machines by the union's shape and the field's
+// no way round the internal brand, and a reason on any eslint-disable that
+// turns one off. They find machines by the union's shape and the field's
 // name, and with types (convex/ is linted with them) by the app's DataModel.
 export default [
   // The scenario ports are v3's, waiting to be re-ported to v5: not linted for now.
@@ -15,6 +16,7 @@ export default [
     rules: {
       "machines/no-optional-on-machine-tables": "error",
       "machines/no-direct-state-writes": "error",
+      "machines/no-brand-bypass": "error",
       "machines/require-disable-reason": "error",
     },
   },
@@ -55,8 +57,15 @@ export default [
     files: ["convex/lib/machine.ts", "convex/**/*.test.ts", "convex/types.check.ts", "convex/fixtures/**"],
     rules: { "machines/no-direct-state-writes": "off" },
   },
+  // convex/machines.ts registers the delivery. The tests, their setup, the
+  // probes and the fixtures run it, and reach for `_handler`, on purpose.
+  { files: ["convex/machines.ts"], rules: { "machines/no-brand-bypass": ["error", { deliver: false }] } },
+  {
+    files: ["convex/**/*.test.ts", "convex/test.setup.ts", "convex/types.check.ts", "convex/fixtures/**"],
+    rules: { "machines/no-brand-bypass": "off" },
+  },
   {
     files: ["eslint-rules/**"],
-    rules: { "machines/no-optional-on-machine-tables": "off", "machines/no-direct-state-writes": "off" },
+    rules: { "machines/no-optional-on-machine-tables": "off", "machines/no-direct-state-writes": "off", "machines/no-brand-bypass": "off" },
   },
 ];

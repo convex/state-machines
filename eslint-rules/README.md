@@ -10,9 +10,10 @@ npm run lint             # eslint, then the rules' tests
 | --- | --- |
 | `no-optional-on-machine-tables.js` | No optional or nullable fields next to a machine's state union, however deep, and no `v.any()` or `v.record` there |
 | `no-direct-state-writes.js` | No `ctx.db.insert`, `patch`, `replace` or `delete` that writes a machine's state or skips its machine, no writes to the library's tables, and no write it can't read |
-| `require-disable-reason.js` | An `eslint-disable` that turns either of them off must say why |
+| `no-brand-bypass.js` | No direct call to the machines' delivery outside `convex/machines.ts`, and no `_handler` outside tests: the two ways round the internal brand |
+| `require-disable-reason.js` | An `eslint-disable` that turns any of them off must say why |
 
-The root `eslint.config.js` turns all three on, with type information for `convex/` and `scripts/`. There's nothing to configure. v3 needed `ownership.json`, generated from the machines, to know which tables they own; since v4 they're found the way the library finds them. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
+The root `eslint.config.js` turns all four on, with type information for `convex/` and `scripts/`. There's nothing to configure but where `no-brand-bypass` is off (below). v3 needed `ownership.json`, generated from the machines, to know which tables they own; since v4 they're found the way the library finds them. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
 
 ## `no-optional-on-machine-tables`
 
@@ -60,6 +61,18 @@ A write it can't read, it reports rather than passes: a call with spread argumen
 
 Without types it can't tell a delete's table, or a replace whose value it can't see, so it misses those (convex/ is linted with types, which see both). With or without, it misses a key only known at runtime, a helper that wraps the db, and writes in another function through `ctx.runMutation`. The compile-time types and the runtime guard (`STATE_WRITE_OUTSIDE_MACHINE`) still cover the app's mutations. The rule's value on top of them is the cast: when the types refuse a write, an agent's next move is often `ctx.db as any`, and this catches that before a test does.
 
+## `no-brand-bypass`
+
+The internal brand stops a public function from sending `server` events, purging, or running the operator's functions by accident: a type error, and `INTERNAL_ONLY` at runtime. Two ways round it are left, and only deliberate code takes them, as Convex lets any server function call an internal one and keeps a registered function's handler where code can reach it. This rule refuses both (round 5, Fable and Muse):
+
+```ts
+await ctx.runMutation(internal.machines.deliver, { machine: "project", id, event: "BUILD_SUCCEEDED", link: { machine: "version", id: versionId, depth: 0, budget: 100 } });   // a forged link's event
+await ctx.runMutation(internal.machines.deliver, { machine: "version", id, event: "TIMED_OUT", dueAt });   // a timer, fired early
+const ctxWithBrand = await internalMutation({ args: {}, handler: async (ctx) => ctx })._handler(ctx, {});   // the brand, on a public ctx
+```
+
+It finds the delivery as `machines.deliver` (the catalog, under any import name or a const that holds it), `internal.machines.deliver`, computed or destructured, and `makeFunctionReference("machines:deliver")`; and `_handler` as any member or destructured key of that name. `convex/machines.ts` registers the delivery, so it has `{ deliver: false }`; the tests, `test.setup.ts`, `types.check.ts` and the fixtures run the delivery and reach for `_handler` on purpose, so it's off for them. It misses a catalog the file can't show is one (a parameter, a property of something else), `Reflect.get`, and a reference built from a string at runtime.
+
 ## What isn't a lint rule any more
 
 v4 had two more. `server-sends-in-internal` kept `sendServer` inside an `internalMutation` by the builder's name, so a destructured method or a public builder imported under the internal one's name got past it (Astra and Muse, round 2). Since v5 there's no `sendServer`: a `server` event needs the internal ctx's brand, which only the app's `internalMutation` builder puts on a ctx (since v7 the catalog makes that builder, and nothing else hands out what adds the brand). That's a type error at the call and `INTERNAL_ONLY` at runtime, from a destructured method or a renamed builder alike, so the rule went rather than stay as a weaker copy. `schema-check.ts` did the optional-field rule's job a second time, on the schema object; two definitions of one policy drift (Muse), and the lint rule is the gate.
@@ -75,4 +88,4 @@ nickname: v.optional(v.string()),
 
 ## Tests
 
-`npm run lint` runs them (`vitest.config.ts`, in Node): RuleTester cases for each rule, with the mistakes an agent makes and code that must pass, syntax-only and with types (`fixture/`, which has its own `_generated/dataModel.d.ts`), and the escape hatch end to end. 111 in all. v6 added the holes Muse found in round 3: arrays, union members, `v.any()` and records on a machine's table, and writes the rule can't read.
+`npm run lint` runs them (`vitest.config.ts`, in Node): RuleTester cases for each rule, with the mistakes an agent makes and code that must pass, syntax-only and with types (`fixture/`, which has its own `_generated/dataModel.d.ts`), and the escape hatch end to end. 138 in all. v6 added the holes Muse found in round 3: arrays, union members, `v.any()` and records on a machine's table, and writes the rule can't read. v7 added `no-brand-bypass`, with round 5's probes.
