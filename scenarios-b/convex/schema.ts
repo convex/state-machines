@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { machineTables } from "../../convex/lib/machine";
 import { bookingState } from "./booking/states";
 import { deliveryState } from "./dispatch/states";
 import { accessState, kycState, onboardingState } from "./kyc/states";
@@ -9,8 +10,11 @@ import { postState, revisionState } from "./publishing/states";
 // Scenarios 6 to 10, one app. Each machine's states are a union tagged with
 // `kind`, on its table's `state` field (each scenario's states.ts), or on
 // `<name>State` when a row holds two machines. Nothing else about a machine
-// is on the row: no rev, no timer. Everything else is plain app data.
+// is on the row: its timers and history are the library's two tables, spread
+// in first. Everything else is plain app data.
 export default defineSchema({
+  ...machineTables,
+
   // ------------------------------------------------------------ 6. Booking
   slots: defineTable({
     label: v.string(),
@@ -20,6 +24,7 @@ export default defineSchema({
   }),
   bookings: defineTable({
     slotId: v.id("slots"),
+    // The identity's subject: the `customer` role checks it.
     customer: v.string(),
     state: bookingState,
   })
@@ -64,6 +69,10 @@ export default defineSchema({
   // ------------------------------------------------- 9. Onboarding / KYC
   users: defineTable({
     email: v.string(),
+    // The identity's subject. A role's check sees the row's own fields, not
+    // its _id (it runs at birth too, before there is one), so "this user"
+    // needs the subject stored here.
+    subject: v.string(),
     state: kycState,
   })
     .index("by_email", ["email"])
@@ -74,9 +83,13 @@ export default defineSchema({
   // The same, as two machines on one row (kyc/parallel.ts), to compare.
   members: defineTable({
     email: v.string(),
+    subject: v.string(),
     onboardingState,
     accessState,
   }).index("by_inquiry", ["onboardingState.inquiryId"]),
+  // The provider's webhook deliveries seen, by its own event ID, so a
+  // redelivery runs once. v3 kept request receipts; v4 leaves this to the app.
+  identityEvents: defineTable({ eventId: v.string() }).index("by_eventId", ["eventId"]),
 
   // -------------------------------------------------- 10. Delivery dispatch
   drivers: defineTable({

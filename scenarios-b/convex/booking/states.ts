@@ -3,13 +3,12 @@ import { v } from "convex/values";
 // A booking for one place in a time slot. Holding a place, paying and turning
 // up are one machine, and so is waiting for a place: a waitlisted booking
 // becomes an ordinary one once it's offered a place and pays. The hold's and
-// the offer's timers are the machine's (booking.ts), kept in the machineStore
-// component, so neither state carries one.
+// the offer's timers are the machine's (booking.ts), in the library's
+// machineTimers table, so neither state carries one.
+//
+// No `requested`: v3 needed it because `create` ran no guards. A booking is
+// born by REQUEST now, held or waitlisted by the start's guards.
 export const bookingState = v.union(
-  // Just created. REQUEST holds a place or joins the line, in the same
-  // mutation: which start is right depends on the guards, and `create`
-  // doesn't run any (see booking.ts).
-  v.object({ kind: v.literal("requested") }),
   // A place is held for 10 minutes while the customer pays.
   v.object({ kind: v.literal("held") }),
   // The slot was full. The line is first in, first offered, by joinedAt.

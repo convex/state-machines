@@ -2,16 +2,15 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { advance, asServer, codeOf, historyOf, initConvexTest } from "../test.setup";
+import { advance, codeOf, historyOf, initConvexTest, jobOf } from "../test.setup";
 import { booking, HOLD_MS, OFFER_MS } from "./booking";
 
 // Scenario 6: holds, payment, the waitlist and its offers, on convex-test's
 // fake clock and real scheduler.
 
-type BookingEvent = Parameters<typeof booking.send>[2];
-const patch = makeFunctionReference<"mutation", { table: string; id: string; value: unknown }>(
-  "writes.fixture:patch",
-);
+type CustomerEvent = (typeof booking)["events"]["customer"]["type"];
+type DeskEvent = (typeof booking)["events"]["desk"]["type"];
+const patch = makeFunctionReference<"mutation", { table: string; id: string; value: unknown }>("writes.fixture:patch");
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -20,6 +19,7 @@ afterEach(() => {
 });
 
 const HOUR = 60 * 60_000;
+const DESK = { subject: "desk_1", role: "desk" };
 
 async function setup(capacity: number) {
   const t = initConvexTest();
@@ -29,24 +29,30 @@ async function setup(capacity: number) {
     capacity,
     price: 40,
   });
-  const request = async (customer: string) =>
-    (await t.mutation(api.booking.functions.request, { slotId, customer })).id;
-  const send = (bookingId: Id<"bookings">, event: BookingEvent) =>
-    t.mutation(api.booking.functions.send, { bookingId, event: event as never });
+  // Each customer is signed in as themselves: the identity's subject is their name.
+  const as = (customer: string) => t.withIdentity({ subject: customer });
+  const customers = new Map<string, string>();
+  const request = async (customer: string) => {
+    const result = await as(customer).mutation(api.booking.functions.request, { slotId, customer });
+    if (result.status !== "done") throw new Error(`${customer} wasn't booked: ${JSON.stringify(result)}`);
+    customers.set(result.id, customer);
+    return result.id;
+  };
+  const send = (bookingId: Id<"bookings">, event: CustomerEvent, customer = customers.get(bookingId)!) =>
+    as(customer).mutation(api.booking.functions.send, { bookingId, event });
+  const desk = (bookingId: Id<"bookings">, event: DeskEvent) => t.withIdentity(DESK).mutation(api.booking.functions.desk, { bookingId, event });
   // The payment provider's webhook.
-  const pay = (bookingId: Id<"bookings">, paymentId = "pay_1") =>
-    t.mutation(internal.booking.functions.paid, { bookingId, paymentId });
-  const state = async (bookingId: Id<"bookings">) =>
-    (await t.run((ctx) => ctx.db.get("bookings", bookingId)))!.state;
+  const pay = (bookingId: Id<"bookings">, paymentId = "pay_1") => t.mutation(internal.booking.functions.paid, { bookingId, paymentId });
+  const state = async (bookingId: Id<"bookings">) => (await t.run((ctx) => ctx.db.get("bookings", bookingId)))!.state;
   const kinds = async (...ids: Id<"bookings">[]) => Promise.all(ids.map(async (id) => (await state(id)).kind));
-  return { t, slotId, request, send, pay, state, kinds };
+  return { t, slotId, as, request, send, desk, pay, state, kinds };
 }
 
 describe("a booking", () => {
-  test("is held, paid for, checked in and completed, and each state holds only its own data", async () => {
+  test("is held, paid for, checked in and completed, and history says who sent each step", async () => {
     const b = await setup(2);
     const mia = await b.request("Mia");
-    // No timer on the row: the machineStore component keeps it.
+    // Born held by its start's guards, in one call. No timer on the row.
     expect(await b.state(mia)).toEqual({ kind: "held" });
 
     await advance(b.t, HOLD_MS - 60_000);
@@ -57,9 +63,15 @@ describe("a booking", () => {
     await advance(b.t, 2 * 60_000);
     expect((await b.state(mia)).kind).toBe("confirmed");
 
-    await b.send(mia, { type: "CHECK_IN" });
-    await b.send(mia, { type: "COMPLETE" });
+    await b.desk(mia, { type: "CHECK_IN" });
+    await b.desk(mia, { type: "COMPLETE" });
     expect(await b.state(mia)).toEqual({ kind: "completed", paymentId: "pay_1", completedAt: Date.now() });
+    expect((await historyOf(b.t, "booking", mia)).reverse().map(({ event, from, to, by }) => [event, from, to, by])).toEqual([
+      ["REQUEST", "start", "held", "customer"],
+      ["PAY", "held", "confirmed", "server"],
+      ["CHECK_IN", "confirmed", "checked_in", "desk"],
+      ["COMPLETE", "checked_in", "completed", "desk"],
+    ]);
   });
 
   test("a hold runs out after 10 minutes, and paying after that is refused", async () => {
@@ -77,12 +89,10 @@ describe("a booking", () => {
   test("a customer can't say they paid: PAY is a server event", async () => {
     const b = await setup(1);
     const mia = await b.request("Mia");
-    // The public endpoint's validator is the machine's public events.
-    expect(await codeOf(b.send(mia, { type: "PAY", paymentId: "made_up" }))).toMatch(/Validator error/);
-    // And a public mutation that calls the machine itself is refused at runtime.
-    expect(
-      await codeOf(b.t.run((ctx) => booking.send(ctx as never, mia, { type: "PAY", paymentId: "made_up" }))),
-    ).toBe("SERVER_EVENT");
+    // The endpoint's validator is the customer's events.
+    expect(await codeOf(b.send(mia, { type: "PAY", paymentId: "made_up" } as never))).toMatch(/Validator error/);
+    // And `send` itself refuses it, whoever calls it.
+    expect(await codeOf(b.as("Mia").run((ctx) => booking.send(ctx, mia, { type: "PAY", paymentId: "made_up" } as never)))).toBe("INVALID_EVENT");
     expect((await b.state(mia)).kind).toBe("held");
   });
 
@@ -90,14 +100,38 @@ describe("a booking", () => {
     const b = await setup(1);
     const mia = await b.request("Mia");
     await b.pay(mia);
-    expect(await b.send(mia, { type: "NO_SHOW" })).toMatchObject({
+    expect(await b.desk(mia, { type: "NO_SHOW" })).toMatchObject({
       status: "rejected",
       code: "guard_blocked",
       reasons: ["The slot hasn't started yet."],
     });
     await advance(b.t, 2 * HOUR);
-    expect((await b.send(mia, { type: "NO_SHOW" })).status).toBe("done");
+    expect((await b.desk(mia, { type: "NO_SHOW" })).status).toBe("done");
     expect((await b.state(mia)).kind).toBe("no_show");
+  });
+});
+
+describe("who may send what", () => {
+  test("only a booking's customer can cancel it, only the desk checks in, and nobody books for someone else", async () => {
+    const b = await setup(1);
+    const mia = await b.request("Mia");
+    await b.pay(mia);
+    // v3's endpoints took anyone's CANCEL for any booking.
+    expect(await b.send(mia, { type: "CANCEL" }, "Sam")).toEqual({
+      status: "rejected",
+      code: "not_allowed",
+      reasons: ["Only the customer who made this booking can do that."],
+    });
+    expect(await b.as("Mia").mutation(api.booking.functions.desk, { bookingId: mia, event: { type: "CHECK_IN" } })).toMatchObject({
+      code: "not_allowed",
+      reasons: ["Only the front desk can do that."],
+    });
+    // The role's check runs on create too, against the fields the row would have.
+    expect(await b.as("Sam").mutation(api.booking.functions.request, { slotId: b.slotId, customer: "Mia" })).toMatchObject({
+      status: "rejected",
+      code: "not_allowed",
+    });
+    expect((await b.state(mia)).kind).toBe("confirmed");
   });
 });
 
@@ -107,12 +141,11 @@ describe("capacity and the waitlist", () => {
     // At once. convex-test runs mutations one at a time, so this checks the
     // guards' arithmetic; under real concurrency, Convex's serializable
     // mutations make two REQUESTs that counted the same places conflict,
-    // and one counts again (see the README for a run on a local backend).
+    // and one counts again (scripts/concurrency.ts, on a local backend).
     const ids = await Promise.all(Array.from({ length: 12 }, (_, index) => b.request(`Customer ${index}`)));
     const all = await b.kinds(...ids);
     expect(all.filter((kind) => kind === "held")).toHaveLength(3);
     expect(all.filter((kind) => kind === "waitlisted")).toHaveLength(9);
-    // The first three in, in order.
     expect(all.slice(0, 3)).toEqual(["held", "held", "held"]);
   });
 
@@ -136,7 +169,8 @@ describe("capacity and the waitlist", () => {
     expect(await b.state(ann)).toEqual({ kind: "offered", offeredAt: Date.now() });
     expect((await b.state(bo)).kind).toBe("waitlisted");
     const steps = await b.t.query(api.booking.functions.nextSteps, { bookingId: ann });
-    expect(steps!.timers).toMatchObject([{ event: "OFFER_LAPSED", dueAt: Date.now() + OFFER_MS, stuck: false }]);
+    expect(steps!.timers).toEqual([{ event: "OFFER_LAPSED", dueAt: Date.now() + OFFER_MS, job: "pending" }]);
+    expect((await historyOf(b.t, "booking", ann))[0]).toMatchObject({ event: "OFFER", by: `booking:${mia}` });
 
     // Ann takes it.
     await b.pay(ann, "pay_2");
@@ -167,34 +201,57 @@ describe("capacity and the waitlist", () => {
     const mia = await b.request("Mia");
     const ann = await b.request("Ann");
     const bo = await b.request("Bo");
-    // No caller can send it: not the public endpoint, and not the server.
+    // No caller can send it: not the endpoint, not `send`, and not the server.
     expect(await codeOf(b.send(bo, { type: "OFFER" } as never))).toMatch(/Validator error/);
-    expect(await codeOf(b.t.run((ctx) => booking.send(asServer(ctx), bo, { type: "OFFER" } as never)))).toBe(
-      "INVALID_EVENT",
-    );
-    // v2's follow-up only ran where it was wired in, so a plain `send` left
-    // Mia's place free with two people waiting. The link is the step's own.
-    await b.t.run((ctx) => booking.send(ctx, mia, { type: "CANCEL" }));
+    expect(await codeOf(b.t.run((ctx) => booking.sendServer(ctx, bo, { type: "OFFER" } as never)))).toBe("INVALID_EVENT");
+    // The link is the transition's own, sent by the library: a plain `send`
+    // can't skip it, as v2's follow-up could be skipped.
+    await b.as("Mia").run((ctx) => booking.send(ctx, mia, { type: "CANCEL" }));
     expect(await b.kinds(ann, bo)).toEqual(["offered", "waitlisted"]);
     expect((await b.state(await b.request("Cy"))).kind).toBe("waitlisted");
   });
 
-  test("a refused offer doesn't roll the cancel back, and with no history nothing records it", async () => {
+  test("a refused offer doesn't roll the cancel back, and the canceller's history records it", async () => {
     const b = await setup(1);
     const mia = await b.request("Mia");
     const ann = await b.request("Ann");
-    // Say OFFER's guards refuse (a bug in the sender, or a race they lose).
+    // Say OFFER's guards refuse (a bug in the sender, or a race it lost).
     vi.spyOn(booking.implementation.guards, "firstInLine").mockImplementationOnce(async () => false);
     expect(await b.send(mia, { type: "CANCEL" })).toMatchObject({
       status: "done",
-      sent: [{ machine: "booking", id: ann, status: "rejected", reasons: ["Someone joined the waitlist before this booking."] }],
+      sent: [{ machine: "booking", id: ann, status: "ignored", reasons: ["Someone joined the waitlist before this booking."] }],
     });
-    // The place is free and Ann is still waiting. Only the caller's result
-    // says so: this machine keeps no history, so the refusal isn't recorded,
-    // and nothing offers the place again.
+    // The place is free and Ann is still waiting, as in v3, but now it's on
+    // the record whether or not anyone asked for history. Nothing offers it again.
     expect(await b.kinds(mia, ann)).toEqual(["cancelled", "waitlisted"]);
-    expect(await historyOf(b.t, "booking", ann)).toEqual([]);
-    expect((await b.state(await b.request("Cy"))).kind).toBe("waitlisted");
+    expect((await historyOf(b.t, "booking", mia))[0]).toMatchObject({
+      event: "CANCEL",
+      ignored: [`booking ${ann} refused OFFER: Someone joined the waitlist before this booking.`],
+    });
+  });
+
+  test("a slot whose capacity was lowered: the hold still lapses, and the offer it can't make is on the record", async () => {
+    const b = await setup(2);
+    const mia = await b.request("Mia");
+    const ann = await b.request("Ann");
+    await b.pay(ann);
+    const bo = await b.request("Bo");
+    // The organiser lowers the capacity: app data, an ordinary patch.
+    await b.t.mutation(patch, { table: "slots", id: b.slotId, value: { capacity: 1 } });
+
+    // Mia's hold lapses. The place it frees isn't free at the new capacity,
+    // so Bo's placeFree refuses OFFER. That's a real outcome, not a bug: with
+    // the default `onRefused`, the timer's step would throw LINK_REFUSED and
+    // roll back, the hold would stay `held` with a failed job, and rearming
+    // it would refuse again. The publishing tests show that happening.
+    await advance(b.t, HOLD_MS);
+    expect(await b.kinds(mia, ann, bo)).toEqual(["expired", "confirmed", "waitlisted"]);
+    expect(await jobOf(b.t, "booking", mia, "HOLD_LAPSED")).toBe("none");
+    expect((await historyOf(b.t, "booking", mia))[0]).toMatchObject({
+      event: "HOLD_LAPSED",
+      by: "timer",
+      ignored: [`booking ${bo} refused OFFER: The slot is full.`],
+    });
   });
 
   test("leaving the waitlist frees nothing, and the next offer still goes in order", async () => {
@@ -202,7 +259,7 @@ describe("capacity and the waitlist", () => {
     const mia = await b.request("Mia");
     const ann = await b.request("Ann");
     const bo = await b.request("Bo");
-    // Leaving the line sends nothing: only a place-taking state offers its place.
+    // Leaving the line sends nothing: only a place-taking state's CANCEL declares the link.
     expect(await b.send(ann, { type: "CANCEL" })).toMatchObject({ status: "done", sent: [] });
     expect(await b.state(ann)).toEqual({ kind: "cancelled", refunded: 0, cancelledAt: Date.now() });
     expect(await b.kinds(mia, bo)).toEqual(["held", "waitlisted"]);
@@ -212,17 +269,21 @@ describe("capacity and the waitlist", () => {
 });
 
 describe("what inspect and the write guard say", () => {
-  test("inspect gives every button an answer, and lists the hold's timer", async () => {
+  test("inspect gives each caller their own buttons, and lists the hold's timer", async () => {
     const b = await setup(1);
     const mia = await b.request("Mia");
-    const steps = (await b.t.query(api.booking.functions.nextSteps, { bookingId: mia }))!;
-    expect(steps.timers).toMatchObject([{ event: "HOLD_LAPSED", dueAt: Date.now() + HOLD_MS, attempt: 0, stuck: false }]);
-    const byEvent = Object.fromEntries(steps.events.map((step) => [step.event, step]));
-    // PAY is listed as a server event; OFFER isn't listed at all.
-    expect(byEvent.PAY).toMatchObject({ caller: "server", allowed: "needs_input", to: "confirmed" });
-    expect(byEvent.OFFER).toBeUndefined();
-    expect(byEvent.CANCEL).toMatchObject({ allowed: true, to: "cancelled" });
-    expect(byEvent.CHECK_IN.reasons).toEqual([`"Check in" isn't possible while Held. It's possible from Confirmed.`]);
+    const steps = async (identity: { subject: string; role?: string }) =>
+      (await b.t.withIdentity(identity).query(api.booking.functions.nextSteps, { bookingId: mia }))!;
+    const asMia = await steps({ subject: "Mia" });
+    expect(asMia.timers).toEqual([{ event: "HOLD_LAPSED", dueAt: Date.now() + HOLD_MS, job: "pending" }]);
+    // Mia's buttons are the customer's: no PAY (the server's), no OFFER (a booking's), no desk events.
+    expect(asMia.events.map((step) => [step.event, step.allowed])).toEqual([
+      ["REQUEST", false],
+      ["CANCEL", true],
+    ]);
+    const atDesk = await steps(DESK);
+    expect(atDesk.events.find((step) => step.event === "CHECK_IN")!.reasons).toEqual([`"Check in" isn't possible while Held. It's possible from Confirmed.`]);
+    expect((await steps({ subject: "Sam" })).events).toEqual([]);
   });
 
   test("an agent's shortcut, offering the place by writing the state, is refused", async () => {
@@ -231,11 +292,9 @@ describe("what inspect and the write guard say", () => {
     const ann = await b.request("Ann");
     await b.send(mia, { type: "CANCEL" });
     expect(
-      await codeOf(
-        b.t.mutation(patch, { table: "bookings", id: ann, value: { state: { kind: "confirmed", paymentId: "x", paid: 0 } } }),
-      ),
+      await codeOf(b.t.mutation(patch, { table: "bookings", id: ann, value: { state: { kind: "confirmed", paymentId: "x", paid: 0 } } })),
     ).toBe("STATE_WRITE_OUTSIDE_MACHINE");
     // The app's own fields are the app's.
-    await b.t.mutation(patch, { table: "bookings", id: ann, value: { customer: "Ann Lee" } });
+    expect(await codeOf(b.t.mutation(patch, { table: "bookings", id: ann, value: { customer: "Ann Lee" } }))).toBe("ok");
   });
 });

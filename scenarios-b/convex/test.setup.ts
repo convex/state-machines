@@ -2,29 +2,19 @@
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { vi } from "vitest";
-import { components } from "./_generated/api";
-import storeSchema from "./machineStore/schema";
-import { serverCtx } from "./machines";
 import schema from "./schema";
+import "./machines";
 
-// Multiple dots in the file name, so the Convex bundler skips this file.
-export const modules = import.meta.glob(["./**/*.*s", "!./machineStore/**"]);
-export const storeModules = import.meta.glob("./machineStore/**/*.*s");
+// Multiple dots in the file name, so the Convex bundler skips this file. No
+// component to register: the library's tables are in the app's schema.
+export const modules = import.meta.glob("./**/*.*s");
 
-export function initConvexTest() {
-  const t = convexTest(schema, modules);
-  t.registerComponent("machineStore", storeSchema, storeModules);
-  return t;
-}
+export const initConvexTest = () => convexTest(schema, modules);
 export type Test = ReturnType<typeof initConvexTest>;
-
-/** A ctx as the app's internalMutation would give it: allowed to send server events. */
-export const asServer = <Ctx extends { db: unknown }>(ctx: Ctx) => ({ ...ctx, ...serverCtx(ctx) });
 
 // Moves fake time on by `ms`, jumping from one due job to the next so a
 // three-day wait doesn't take three days of 50 ms steps. Each job runs at its
-// own due time (a timer's delivery and its sub-transaction settle before the
-// clock moves again), so what it schedules is due from then.
+// own due time, so what it schedules is due from then.
 export async function advance(t: Test, ms: number) {
   const until = Date.now() + ms;
   for (;;) {
@@ -57,11 +47,35 @@ export async function codeOf(promise: Promise<unknown>) {
   }
 }
 
-/** A machine's history in the machineStore component, newest first. */
+/** A machine's history, from the library's machineHistory table, newest first. */
 export async function historyOf(t: Test, machine: string, subject: string) {
-  return (
-    await t.run((ctx) =>
-      ctx.runQuery(components.machineStore.history.list, { machine, subject, paginationOpts: { numItems: 50, cursor: null } }),
-    )
-  ).page;
+  return await t.run((ctx) =>
+    ctx.db
+      .query("machineHistory")
+      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
+      .order("desc")
+      .collect(),
+  );
+}
+
+/** A row's pending timers, from the library's machineTimers table. */
+export async function timersOf(t: Test, machine: string, subject: string) {
+  const rows = await t.run((ctx) =>
+    ctx.db
+      .query("machineTimers")
+      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
+      .collect(),
+  );
+  return rows.map(({ event, dueAt }) => ({ event, dueAt }));
+}
+
+/** A scheduled job's state: "pending", "failed", "success", "canceled". */
+export async function jobOf(t: Test, machine: string, subject: string, event: string) {
+  return await t.run(async (ctx) => {
+    const timer = await ctx.db
+      .query("machineTimers")
+      .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject).eq("event", event))
+      .unique();
+    return timer ? (await ctx.db.system.get(timer.job))?.state.kind : "none";
+  });
 }

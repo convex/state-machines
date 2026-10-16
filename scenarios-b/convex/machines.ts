@@ -1,16 +1,29 @@
-import { machinesFor, type AppCtx } from "../../convex/lib/machine";
-import { components } from "./_generated/api";
-import type { DataModel } from "./_generated/dataModel";
+import { v } from "convex/values";
+import { defineMachines, timerArgs } from "../../convex/lib/machine";
+import { internalMutation } from "./_generated/server";
+import { booking } from "./booking/booking";
+import { delivery } from "./dispatch/delivery";
+import { kyc } from "./kyc/kyc";
+import { access, onboarding } from "./kyc/parallel";
+import { match } from "./lobby/match";
+import { player } from "./lobby/player";
+import { post } from "./publishing/post";
+import { revision } from "./publishing/revision";
 import schema from "./schema";
 
-// The root's machine library, bound to this app's schema, as the root's
-// convex/machines.ts does. History, receipts and timers' bookkeeping go to
-// this folder's copy of the machineStore component, and every machine's
-// timers are delivered by convex/timers.ts.
-export const { defineMachine, publicCtx, serverCtx, timer } = machinesFor(schema, {
-  store: components.machineStore,
-  timers: "timers:fire",
+// Every machine, in one list, as the root's convex/machines.ts. The write
+// guard (functions.ts), the timer mutation below and the diagrams take them
+// from here, and it throws at load if a state field has no machine or two, or
+// if a link or a create doesn't line up. v3 filled a registry by import.
+export const machines = defineMachines(schema, [booking, match, player, post, revision, kyc, onboarding, access, delivery], {
+  timers: "machines:fire",
 });
 
-/** The ctx of the app's mutations and of effects: its db can't write a machine's state. */
-export type MutationCtx = AppCtx<DataModel>;
+// Every machine's timers. One delivery each: if its step throws, the job
+// shows as failed and the timer stays pending until an operator rearms it.
+export const fire = internalMutation({ args: timerArgs, handler: machines.fire });
+
+export const rearmTimer = internalMutation({
+  args: { machine: v.string(), id: v.string(), event: v.string() },
+  handler: machines.rearmTimer,
+});

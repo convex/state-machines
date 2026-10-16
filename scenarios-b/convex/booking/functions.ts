@@ -1,39 +1,41 @@
 import { v } from "convex/values";
 import { query } from "../_generated/server";
 import { internalMutation, mutation } from "../functions";
-import { bookingState } from "./states";
 import { booking } from "./booking";
+import { bookingState } from "./states";
 
-// Booking's endpoints. Like the root's, these don't authenticate.
+// Booking's endpoints. Who's asking is the identity: a customer's subject,
+// which the `customer` role checks against the booking, or the front desk's
+// role, which the `desk` role checks.
 
 export const createSlot = mutation({
   args: { label: v.string(), startsAt: v.number(), capacity: v.number(), price: v.number() },
   handler: async (ctx, args) => await ctx.db.insert("slots", args),
 });
 
-// A new booking holds a place if one's free and nobody's waiting, and joins
-// the line if not. Two steps in one mutation: create in `requested`, then
-// REQUEST, whose guards choose.
+// A booking is born by REQUEST: held if a place is free and nobody's
+// waiting, waitlisted if not. One call: v3 created it `requested`, then sent REQUEST.
 export const request = mutation({
   args: { slotId: v.id("slots"), customer: v.string() },
-  handler: async (ctx, { slotId, customer }) => {
-    const id = await booking.create(ctx, { slotId, customer, state: { kind: "requested" } });
-    const result = await booking.send(ctx, id, { type: "REQUEST" });
-    return { id, kind: result.status === "done" ? result.to : "requested" };
-  },
+  handler: async (ctx, { slotId, customer }) => await booking.create(ctx, { slotId, customer }, { type: "REQUEST" }),
 });
 
-// What a customer or the front desk can send: the machine's public events.
-// PAY and OFFER aren't among them.
+// A customer's events: CANCEL (REQUEST too, which a booking that exists refuses).
 export const send = mutation({
-  args: { bookingId: v.id("bookings"), event: booking.publicEvents, expectedState: v.optional(bookingState) },
+  args: { bookingId: v.id("bookings"), event: booking.events.customer, expectedState: v.optional(bookingState) },
   handler: async (ctx, { bookingId, event, expectedState }) => await booking.send(ctx, bookingId, event, { expectedState }),
+});
+
+// The front desk's.
+export const desk = mutation({
+  args: { bookingId: v.id("bookings"), event: booking.events.desk },
+  handler: async (ctx, { bookingId, event }) => await booking.send(ctx, bookingId, event),
 });
 
 // The payment provider's webhook, after an HTTP action checked its signature.
 export const paid = internalMutation({
   args: { bookingId: v.id("bookings"), paymentId: v.string() },
-  handler: async (ctx, { bookingId, paymentId }) => await booking.send(ctx, bookingId, { type: "PAY", paymentId }),
+  handler: async (ctx, { bookingId, paymentId }) => await booking.sendServer(ctx, bookingId, { type: "PAY", paymentId }),
 });
 
 export const nextSteps = query({

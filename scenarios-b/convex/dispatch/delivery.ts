@@ -1,55 +1,36 @@
-import type { Auth } from "convex/server";
 import { v } from "convex/values";
-import type { LinkSend } from "../../../convex/lib/machine";
+import { defineMachine } from "../../../convex/lib/machine";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { QueryCtx } from "../_generated/server";
-import { defineMachine, type MutationCtx } from "../machines";
+import type { DatabaseReader } from "../_generated/server";
+import type { MutationCtx } from "../functions";
+import schema from "../schema";
 
-// Scenario 10. A delivery is offered to one driver at a time for 30 seconds,
-// then to the next; an accepted one is picked up and delivered, or fails and
-// goes back to the shop.
+// Scenario 10. One driver's offer at a time, then pickup, delivery or return.
+// A timeout and a decline take the same guarded list: offer to the next
+// free driver, or wait. Drivers' availability is ordinary app data.
 //
-// "After 30 seconds, offer it to the next driver, or wait if nobody's free"
-// is a timer with two outcomes. The timer is an event, so it takes a guarded
-// list like any other: the next driver, or back to waiting. A decline goes
-// the same way. v2's timer could only hand the delivery back, and a
-// follow-up offered it on.
-//
-// A driver who comes free is offered the oldest delivery waiting: the step
-// that frees them finds it and tells it (DRIVER_FREE). Drivers aren't a
-// machine here: `available` is app data the effects set.
+// v4 doesn't re-enter on `to: "offered"`, so an `after` timer would fire
+// only for the first driver. Keep an explicit deadline and use `at` instead.
+// The driver's app can also show that deadline as its countdown.
 
 export const OFFER_MS = 30_000;
+const freed = [{ machine: "delivery", event: "DRIVER_FREE" }] as const;
 
 export const delivery = defineMachine(
+  schema,
   {
     name: "delivery",
     table: "deliveries",
-    initial: "ready_for_pickup",
+    callers: { driver: "Only the driver holding this delivery can do that." },
     events: {
-      public: {
-        // The dispatcher's: a new order, a new driver. Its guard finds a
-        // free driver or refuses, so it's safe from anyone.
-        OFFER: {},
-        // The driver's app. The caller's identity is the driver.
-        ACCEPT: {},
-        DECLINE: {},
-        // Where it was picked up: the first position of the trip.
-        PICK_UP: { lat: v.number(), lng: v.number() },
-        DELIVER: {},
-        FAIL: { reason: v.string() },
-        RETURN: {},
-      },
-      // Another delivery's step freed its driver. The same rule as OFFER,
-      // but an event has one kind of sender, so it has a name of its own.
+      driver: { ACCEPT: {}, DECLINE: {}, PICK_UP: { lat: v.number(), lng: v.number() }, DELIVER: {}, FAIL: { reason: v.string() }, RETURN: {} },
+      // Only dispatch endpoints offer an order. These aren't driver's events.
+      server: { CREATE: {}, OFFER: {} },
       delivery: { DRIVER_FREE: {} },
     },
-    guards: {
-      driverFree: "No driver is free who hasn't already passed on it.",
-      isOfferedDriver: "It's offered to another driver.",
-      isAssignedDriver: "Another driver has it.",
-    },
+    guards: { driverFree: "No driver is free who hasn't already passed on it." },
     states: {
+      start: { on: { CREATE: { to: "ready_for_pickup", effect: "ready", label: "Create" } } },
       ready_for_pickup: {
         label: "Ready for pickup",
         on: {
@@ -59,13 +40,12 @@ export const delivery = defineMachine(
       },
       offered: {
         label: "Offered to a driver",
-        timers: { NO_ANSWER: { after: OFFER_MS } },
+        timers: { NO_ANSWER: { at: "expiresAt" } },
         on: {
-          ACCEPT: { to: "assigned", guard: "isOfferedDriver", effect: "assign", label: "Accept" },
-          // Back into `offered` restarts the 30 seconds, for the next driver.
+          ACCEPT: { to: "assigned", effect: "assign", label: "Accept" },
           DECLINE: [
-            { to: "offered", guard: ["isOfferedDriver", "driverFree"], effect: "offerToNext", label: "Decline" },
-            { to: "ready_for_pickup", guard: "isOfferedDriver", effect: "passOn", label: "Decline" },
+            { to: "offered", guard: "driverFree", effect: "offerToNext", label: "Decline" },
+            { to: "ready_for_pickup", effect: "passOn", label: "Decline" },
           ],
           NO_ANSWER: [
             { to: "offered", guard: "driverFree", effect: "offerToNext", label: "No answer" },
@@ -75,54 +55,69 @@ export const delivery = defineMachine(
       },
       assigned: {
         label: "Assigned",
-        on: { PICK_UP: { to: "picked_up", guard: "isAssignedDriver", effect: "pickUp", label: "Pick up" } },
+        on: { PICK_UP: { to: "picked_up", effect: "pickUp", label: "Pick up" } },
       },
       picked_up: {
         label: "Picked up",
         on: {
-          DELIVER: { to: "delivered", guard: "isAssignedDriver", effect: "deliver", sends: "delivery.DRIVER_FREE", label: "Deliver" },
-          FAIL: { to: "failed_delivery", guard: "isAssignedDriver", effect: "fail", label: "Can't deliver" },
+          DELIVER: { to: "delivered", effect: "deliver", sends: freed, label: "Deliver" },
+          FAIL: { to: "failed_delivery", effect: "fail", label: "Can't deliver" },
         },
       },
       failed_delivery: {
         label: "Delivery failed",
-        on: {
-          RETURN: { to: "returned", guard: "isAssignedDriver", effect: "giveBack", sends: "delivery.DRIVER_FREE", label: "Back at the shop" },
-        },
+        on: { RETURN: { to: "returned", effect: "giveBack", sends: freed, label: "Back at the shop" } },
       },
       delivered: { label: "Delivered" },
       returned: { label: "Returned" },
     },
   },
   {
-    guards: {
-      driverFree: async (ctx, { state }) => (await nextDriver(ctx, passedOn(state))) !== null,
-      isOfferedDriver: async (ctx, { state }) => (await caller(ctx)) === state.driver,
-      isAssignedDriver: async (ctx, { state }) => (await caller(ctx)) === state.driver,
+    callers: {
+      // CallerFn only types the fields supplied at birth, but send/inspect
+      // supply the full row. Narrow that extra _id, then read a typed row.
+      // A driver can't create this machine, so a start has no driver role.
+      driver: async (ctx, row) => {
+        if (!("_id" in row) || typeof row._id !== "string") return false;
+        const id = ctx.db.normalizeId("deliveries", row._id);
+        const current = id && (await ctx.db.get("deliveries", id));
+        return !!current && "driver" in current.state && (await ctx.auth.getUserIdentity())?.subject === current.state.driver;
+      },
     },
+    guards: { driverFree: async (ctx, { state }) => (await nextDriver(ctx.db, passedOn(state))) !== null },
     effects: {
-      // From waiting, or from an offer the driver passed on.
+      ready: async () => ({ kind: "ready_for_pickup", passedOn: [] }),
       offerToNext: async (ctx, { state }) => ({
-        driver: (await nextDriver(ctx, passedOn(state)))!._id,
+        kind: "offered",
+        driver: (await nextDriver(ctx.db, passedOn(state)))!._id,
         passedOn: passedOn(state),
+        expiresAt: Date.now() + OFFER_MS,
       }),
-      passOn: async (_ctx, { state }) => ({ passedOn: passedOn(state) }),
+      passOn: async (_ctx, { state }) => ({ kind: "ready_for_pickup", passedOn: passedOn(state) }),
       assign: async (ctx, { state }) => {
         await ctx.db.patch("drivers", state.driver, { available: false });
-        return { driver: state.driver };
+        return { kind: "assigned", driver: state.driver };
       },
       pickUp: async (ctx, { id, state, event }) => {
         await track(ctx, id, event.lat, event.lng);
-        return { driver: state.driver, pickedUpAt: Date.now() };
+        return { kind: "picked_up", driver: state.driver, pickedUpAt: Date.now() };
       },
-      deliver: async (ctx, { state, send }) => {
-        await free(ctx, state.driver, send);
-        return { driver: state.driver, deliveredAt: Date.now() };
+      deliver: async (ctx, { state }) => {
+        await ctx.db.patch("drivers", state.driver, { available: true });
+        return { kind: "delivered", driver: state.driver, deliveredAt: Date.now() };
       },
-      fail: async (_ctx, { state, event }) => ({ driver: state.driver, reason: event.reason }),
-      giveBack: async (ctx, { state, send }) => {
-        await free(ctx, state.driver, send);
-        return { returnedAt: Date.now() };
+      fail: async (_ctx, { state, event }) => ({ kind: "failed_delivery", driver: state.driver, reason: event.reason }),
+      giveBack: async (ctx, { state }) => {
+        await ctx.db.patch("drivers", state.driver, { available: true });
+        return { kind: "returned", returnedAt: Date.now() };
+      },
+    },
+    links: {
+      // The driver is already free and this delivery is saved. If there's
+      // no eligible waiting order the declaration sends to nobody.
+      "delivery.DRIVER_FREE": {
+        to: async ({ db, state }) =>
+          (await waiting(db)).find((item) => item.state.kind === "ready_for_pickup" && !item.state.passedOn.includes(state.driver))?._id ?? [],
       },
     },
   },
@@ -131,17 +126,13 @@ export const delivery = defineMachine(
 type Waiting = Extract<Doc<"deliveries">["state"], { kind: "ready_for_pickup" | "offered" }>;
 /** Who's passed on it, counting the driver it's offered to now. */
 const passedOn = (state: Waiting) => (state.kind === "offered" ? [...state.passedOn, state.driver] : state.passedOn);
-const caller = async (ctx: { auth: Auth }) => (await ctx.auth.getUserIdentity())?.subject;
 
-/**
- * The first available driver who hasn't passed on this delivery and isn't
- * holding another offer. Two deliveries choosing at once both read the
- * "offered to this driver" range, so one of them conflicts and chooses again.
- */
-export async function nextDriver(ctx: QueryCtx, passed: readonly Id<"drivers">[]) {
-  for await (const driver of ctx.db.query("drivers").withIndex("by_available", (q) => q.eq("available", true))) {
+// Choosing an offer reads the driver's other offers. Convex's conflict
+// detection retries concurrent choices, so one driver never holds two.
+export async function nextDriver(db: DatabaseReader, passed: readonly Id<"drivers">[]) {
+  for await (const driver of db.query("drivers").withIndex("by_available", (q) => q.eq("available", true))) {
     if (passed.includes(driver._id)) continue;
-    const holding = await ctx.db
+    const holding = await db
       .query("deliveries")
       .withIndex("by_state_driver", (q) => q.eq("state.kind", "offered").eq("state.driver", driver._id))
       .first();
@@ -150,29 +141,15 @@ export async function nextDriver(ctx: QueryCtx, passed: readonly Id<"drivers">[]
   return null;
 }
 
-/** Deliveries nobody has, oldest first. */
-export async function waiting(ctx: QueryCtx) {
-  return await ctx.db
-    .query("deliveries")
-    .withIndex("by_state_driver", (q) => q.eq("state.kind", "ready_for_pickup"))
-    .take(20);
+/** Deliveries nobody has, oldest first. The 20-row bound is a demo limit. */
+export async function waiting(db: DatabaseReader) {
+  return await db.query("deliveries").withIndex("by_state_driver", (q) => q.eq("state.kind", "ready_for_pickup")).take(20);
 }
 
-// The driver's free again, and the oldest delivery waiting that they haven't
-// passed on is told. It arrives once this step's row is saved.
-async function free(ctx: MutationCtx, driverId: Id<"drivers">, send: LinkSend<"delivery">) {
-  await ctx.db.patch("drivers", driverId, { available: true });
-  const next = (await waiting(ctx)).find((item) => item.state.kind === "ready_for_pickup" && !item.state.passedOn.includes(driverId));
-  if (next) send(delivery, next._id, { type: "DRIVER_FREE" });
-}
-
-/** The driver's position, on its own row: a write that never touches the delivery. */
+/** A ping writes its own row and never touches the delivery. */
 export async function track(ctx: MutationCtx, deliveryId: Id<"deliveries">, lat: number, lng: number) {
   const at = Date.now();
-  const row = await ctx.db
-    .query("driverLocations")
-    .withIndex("by_delivery", (q) => q.eq("deliveryId", deliveryId))
-    .unique();
+  const row = await ctx.db.query("driverLocations").withIndex("by_delivery", (q) => q.eq("deliveryId", deliveryId)).unique();
   if (row) await ctx.db.patch("driverLocations", row._id, { lat, lng, at });
   else await ctx.db.insert("driverLocations", { deliveryId, lat, lng, at });
 }

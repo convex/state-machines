@@ -1,5 +1,7 @@
+import type { Auth } from "convex/server";
 import { v } from "convex/values";
-import { defineMachine } from "../machines";
+import { defineMachine } from "../../../convex/lib/machine";
+import schema from "../schema";
 import { isAdmin, LINK_MS, MAX_RESENDS, newToken } from "./kyc";
 
 // Scenario 9 the other way, to compare with kyc.ts: suspension is a second
@@ -7,18 +9,25 @@ import { isAdmin, LINK_MS, MAX_RESENDS, newToken } from "./kyc";
 // onboarding and lifting is one step. What it costs instead: every step a
 // user takes checks `accessState` itself (the `active` guard), as XState's
 // parallel regions would with `in()`. Regions can react to each other here
-// only through guards, and nothing checks that a new user step has one.
+// only through guards, and nothing checks that a new user step has one. A
+// role can't do it: a role's check sees the row's fields, not its states.
 //
-// Smaller than kyc.ts (no appeal), since it's only here to compare.
+// Both machines are born by the same event, SIGN_UP, as the catalog requires
+// of machines that share a row. Smaller than kyc.ts (no appeal), since it's
+// only here to compare.
+
+// Both machines' `user` role: the identity is the member's.
+const user = async (ctx: { auth: Auth }, row: { subject: string }) => (await ctx.auth.getUserIdentity())?.subject === row.subject;
 
 export const onboarding = defineMachine(
+  schema,
   {
     name: "onboarding",
     table: "members",
     field: "onboardingState",
-    initial: "email_unverified",
+    callers: { user: "Only the user themselves can do that." },
     events: {
-      public: { VERIFY_EMAIL: { token: v.string() }, RESEND: {}, START_IDENTITY: {} },
+      user: { SIGN_UP: {}, VERIFY_EMAIL: { token: v.string() }, RESEND: {}, START_IDENTITY: {} },
       server: {
         IDENTITY_APPROVED: { inquiryId: v.string() },
         IDENTITY_DECLINED: { inquiryId: v.string(), reason: v.string() },
@@ -31,10 +40,11 @@ export const onboarding = defineMachine(
       sameInquiry: "That result is for another inquiry.",
     },
     states: {
+      start: { on: { SIGN_UP: { to: "email_unverified", effect: "sendFirstLink", label: "Sign up" } } },
       email_unverified: {
         label: "Email not verified",
         // Runs on while suspended: a suspension doesn't stop the link expiring.
-        timers: { LINK_EXPIRED: { after: LINK_MS } },
+        timers: { LINK_EXPIRED: { at: "expiresAt" } },
         on: {
           VERIFY_EMAIL: { to: "email_verified", guard: ["active", "tokenMatches"], effect: "verifyEmail" },
           RESEND: { to: "email_unverified", guard: ["active", "canResend"], effect: "sendLink" },
@@ -63,6 +73,7 @@ export const onboarding = defineMachine(
     },
   },
   {
+    callers: { user },
     guards: {
       // The other machine's state is on the same row.
       active: (_ctx, { row }) => row.accessState.kind === "active",
@@ -71,35 +82,34 @@ export const onboarding = defineMachine(
       sameInquiry: (_ctx, { state, event }) => state.inquiryId === event.inquiryId,
     },
     effects: {
-      sendLink: async (_ctx, { state }) => ({ token: newToken(), resends: state.resends + 1 }),
-      expireLink: async (_ctx, { state }) => ({ resends: state.resends }),
-      verifyEmail: async () => ({ verifiedAt: Date.now() }),
-      startIdentity: async () => ({ inquiryId: `inq_${newToken()}` }),
-      approve: async (_ctx, { state }) => ({ inquiryId: state.inquiryId, verifiedAt: Date.now() }),
-      decline: async (_ctx, { state, event }) => ({ inquiryId: state.inquiryId, reason: event.reason, appealed: false }),
+      sendFirstLink: async () => ({ kind: "email_unverified", token: newToken(), resends: 0, expiresAt: Date.now() + LINK_MS }),
+      sendLink: async (_ctx, { state }) => ({ kind: "email_unverified", token: newToken(), resends: state.resends + 1, expiresAt: Date.now() + LINK_MS }),
+      expireLink: async (_ctx, { state }) => ({ kind: "link_expired", resends: state.resends }),
+      verifyEmail: async () => ({ kind: "email_verified", verifiedAt: Date.now() }),
+      startIdentity: async () => ({ kind: "identity_pending", inquiryId: `inq_${newToken()}` }),
+      approve: async (_ctx, { state }) => ({ kind: "verified", inquiryId: state.inquiryId, verifiedAt: Date.now() }),
+      decline: async (_ctx, { state, event }) => ({ kind: "rejected", inquiryId: state.inquiryId, reason: event.reason, appealed: false }),
     },
   },
 );
 
 export const access = defineMachine(
+  schema,
   {
     name: "access",
     table: "members",
     field: "accessState",
-    initial: "active",
-    events: { public: { SUSPEND: { reason: v.string() }, LIFT: {} } },
-    guards: { isAdmin: "Only an admin can do that." },
+    callers: { user: "Only the user themselves can do that.", admin: "Only an admin can do that." },
+    events: { user: { SIGN_UP: {} }, admin: { SUSPEND: { reason: v.string() }, LIFT: {} } },
     states: {
-      active: {
-        label: "Active",
-        on: { SUSPEND: { to: "suspended", guard: "isAdmin", effect: "suspend", label: "Suspend" } },
-      },
+      start: { on: { SIGN_UP: { to: "active" } } },
+      active: { label: "Active", on: { SUSPEND: { to: "suspended", effect: "suspend", label: "Suspend" } } },
       // One way back, whatever onboarding is doing.
-      suspended: { label: "Suspended", on: { LIFT: { to: "active", guard: "isAdmin", label: "Lift" } } },
+      suspended: { label: "Suspended", on: { LIFT: { to: "active", label: "Lift" } } },
     },
   },
   {
-    guards: { isAdmin: (ctx) => isAdmin(ctx) },
-    effects: { suspend: async (_ctx, { event }) => ({ reason: event.reason, suspendedAt: Date.now() }) },
+    callers: { user, admin: (ctx) => isAdmin(ctx) },
+    effects: { suspend: async (_ctx, { event }) => ({ kind: "suspended", reason: event.reason, suspendedAt: Date.now() }) },
   },
 );

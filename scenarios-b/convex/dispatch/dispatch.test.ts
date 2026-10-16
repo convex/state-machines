@@ -1,6 +1,6 @@
 import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "../_generated/api";
+import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { advance, codeOf, initConvexTest } from "../test.setup";
 import { type delivery, OFFER_MS } from "./delivery";
@@ -8,7 +8,7 @@ import { type delivery, OFFER_MS } from "./delivery";
 // Scenario 10: offers to drivers in turn with a 30-second timeout, the trip,
 // and the driver's position on a table of its own, on convex-test's fake clock.
 
-type DriverEvent = (typeof delivery)["publicEvents"]["type"];
+type DriverEvent = (typeof delivery)["events"]["driver"]["type"];
 const patch = makeFunctionReference<"mutation", { table: string; id: string; value: unknown }>(
   "writes.fixture:patch",
 );
@@ -22,8 +22,8 @@ const PICK_UP = { type: "PICK_UP", lat: -31.95, lng: 115.86 } as const;
 async function setup(...names: string[]) {
   const t = initConvexTest();
   const drivers: Id<"drivers">[] = [];
-  for (const name of names) drivers.push(await t.mutation(api.dispatch.functions.addDriver, { name }));
-  const order = (name: string) => t.mutation(api.dispatch.functions.createDelivery, { order: name });
+  for (const name of names) drivers.push(await t.mutation(internal.dispatch.functions.addDriver, { name }));
+  const order = (name: string) => t.mutation(internal.dispatch.functions.createDelivery, { order: name });
   // The driver's app: the driver's identity is who's asking.
   const as = (driverId: Id<"drivers">, deliveryId: Id<"deliveries">, event: DriverEvent, expectedState?: unknown) =>
     t
@@ -40,8 +40,8 @@ describe("dispatch", () => {
     const d = await setup("Dee", "Eli");
     const [dee, eli] = d.drivers;
     const pizza = await d.order("Pizza");
-    expect(await d.state(pizza)).toEqual({ kind: "offered", driver: dee, passedOn: [] });
-    expect(await d.as(eli, pizza, ACCEPT)).toMatchObject({ reasons: ["It's offered to another driver."] });
+    expect(await d.state(pizza)).toEqual({ kind: "offered", driver: dee, passedOn: [], expiresAt: Date.now() + OFFER_MS });
+    expect(await d.as(eli, pizza, ACCEPT)).toMatchObject({ reasons: ["Only the driver holding this delivery can do that."] });
 
     await advance(d.t, 20_000);
     await d.as(dee, pizza, ACCEPT);
@@ -63,7 +63,7 @@ describe("dispatch", () => {
     const pizza = await d.order("Pizza");
     await advance(d.t, OFFER_MS);
     // The timer chose: the next driver, with a fresh 30 seconds.
-    expect(await d.state(pizza)).toEqual({ kind: "offered", driver: eli, passedOn: [dee] });
+    expect(await d.state(pizza)).toEqual({ kind: "offered", driver: eli, passedOn: [dee], expiresAt: Date.now() + OFFER_MS });
     const steps = await d.t.query(api.dispatch.functions.nextSteps, { deliveryId: pizza });
     expect(steps!.timers).toMatchObject([{ event: "NO_ANSWER", dueAt: Date.now() + OFFER_MS }]);
     expect(await d.as(eli, pizza, { type: "DECLINE" })).toMatchObject({ status: "done", to: "ready_for_pickup" });
@@ -90,8 +90,42 @@ describe("dispatch", () => {
 
     // A new driver is offered what's waiting too, by the endpoint that adds them.
     const tea = await d.order("Tea");
-    const fay = await d.t.mutation(api.dispatch.functions.addDriver, { name: "Fay" });
+    const fay = await d.t.mutation(internal.dispatch.functions.addDriver, { name: "Fay" });
     expect(await d.state(tea)).toMatchObject({ kind: "offered", driver: fay });
+  });
+
+  test("every timeout gets a fresh deadline, including the second and third drivers", async () => {
+    const d = await setup("Dee", "Eli", "Fay");
+    const pizza = await d.order("Pizza");
+    for (let index = 0; index < d.drivers.length; index++) {
+      expect(await d.state(pizza)).toMatchObject({ kind: "offered", driver: d.drivers[index], expiresAt: Date.now() + OFFER_MS });
+      await advance(d.t, OFFER_MS - 1);
+      expect((await d.state(pizza)).kind).toBe("offered");
+      await advance(d.t, 1);
+    }
+    expect(await d.state(pizza)).toEqual({ kind: "ready_for_pickup", passedOn: d.drivers });
+  });
+
+  test("declining halfway through an offer gives the next driver a full 30 seconds", async () => {
+    const d = await setup("Dee", "Eli");
+    const pizza = await d.order("Pizza");
+    await advance(d.t, OFFER_MS / 2);
+    await d.as(d.drivers[0], pizza, { type: "DECLINE" });
+    await advance(d.t, OFFER_MS / 2);
+    expect(await d.state(pizza)).toMatchObject({ kind: "offered", driver: d.drivers[1] });
+    await advance(d.t, OFFER_MS / 2);
+    expect((await d.state(pizza)).kind).toBe("ready_for_pickup");
+  });
+
+  test("inspect shows driver events only to the driver holding the offer or assignment", async () => {
+    const d = await setup("Dee", "Eli");
+    const pizza = await d.order("Pizza");
+    const steps = (subject: string) => d.t.withIdentity({ subject }).query(api.dispatch.functions.nextSteps, { deliveryId: pizza });
+    expect((await steps(d.drivers[1]))!.events).toEqual([]);
+    expect((await steps(d.drivers[0]))!.events.map((step) => step.event)).toEqual(["ACCEPT", "DECLINE", "PICK_UP", "DELIVER", "FAIL", "RETURN"]);
+    await d.as(d.drivers[0], pizza, ACCEPT);
+    expect(await d.as(d.drivers[1], pizza, PICK_UP)).toMatchObject({ code: "not_allowed" });
+    expect(await codeOf(d.as(d.drivers[0], pizza, { type: "OFFER" } as never))).toMatch(/Validator error/);
   });
 
   test("a failed delivery goes back to the shop, and frees the driver", async () => {
@@ -130,7 +164,7 @@ describe("the driver's position, every few seconds, on a row of its own", () => 
     const before = await d.row(d.pizza);
     for (let step = 1; step <= 3; step++) {
       await advance(d.t, 3_000);
-      await d.t.mutation(api.dispatch.functions.ping, { deliveryId: d.pizza, ...ping(step) });
+      await d.t.withIdentity({ subject: d.dee }).mutation(api.dispatch.functions.ping, { deliveryId: d.pizza, ...ping(step) });
     }
     expect(await d.row(d.pizza)).toEqual(before);
     const rows = await d.t.run((ctx) => ctx.db.query("driverLocations").collect());
@@ -147,6 +181,15 @@ describe("the driver's position, every few seconds, on a row of its own", () => 
     ]);
     const seen = { kind: "assigned", driver: d.dee };
     expect(await d.as(d.dee, d.pizza, { type: "DELIVER" }, seen)).toEqual({ status: "stale" });
+  });
+
+  test("only the current trip's driver can report its position", async () => {
+    const d = await onTheWay();
+    const args = { deliveryId: d.pizza, ...ping(1) };
+    expect(await codeOf(d.t.mutation(api.dispatch.functions.ping, args))).toBe("NOT_YOUR_TRIP");
+    expect(await codeOf(d.t.withIdentity({ subject: "someone_else" }).mutation(api.dispatch.functions.ping, args))).toBe("NOT_YOUR_TRIP");
+    await d.as(d.dee, d.pizza, { type: "DELIVER" });
+    expect(await codeOf(d.t.withIdentity({ subject: d.dee }).mutation(api.dispatch.functions.ping, args))).toBe("NOT_YOUR_TRIP");
   });
 
   test("an agent's shortcut, writing the position into the state, is refused", async () => {

@@ -1,36 +1,37 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { query } from "../_generated/server";
-import { mutation } from "../functions";
+import { internalMutation, mutation } from "../functions";
 import { delivery, track, waiting } from "./delivery";
 import { deliveryState } from "./states";
 
 // Dispatch's endpoints. The driver's identity is who's asking: the
-// delivery's driver guards read it.
+// delivery's driver role checks it.
 
 // Drivers aren't a machine, so a new one is no step a link could hang on:
 // the endpoint offers it what's waiting.
-export const addDriver = mutation({
+export const addDriver = internalMutation({
   args: { name: v.string() },
   handler: async (ctx, { name }) => {
     const id = await ctx.db.insert("drivers", { name, available: true });
-    for (const item of await waiting(ctx)) await delivery.send(ctx, item._id, { type: "OFFER" });
+    for (const item of await waiting(ctx.db)) await delivery.sendServer(ctx, item._id, { type: "OFFER" });
     return id;
   },
 });
 
 // Create, then OFFER, whose guard finds a driver or leaves it waiting.
-export const createDelivery = mutation({
+export const createDelivery = internalMutation({
   args: { order: v.string() },
   handler: async (ctx, { order }) => {
-    const id = await delivery.create(ctx, { order, state: { kind: "ready_for_pickup", passedOn: [] } });
-    await delivery.send(ctx, id, { type: "OFFER" });
-    return id;
+    const result = await delivery.createServer(ctx, { order }, { type: "CREATE" });
+    if (result.status !== "done") throw new Error(`Not created: ${JSON.stringify(result)}`);
+    await delivery.sendServer(ctx, result.id, { type: "OFFER" });
+    return result.id;
   },
 });
 
 // The driver's app. `expectedState` is the state it last showed.
 export const driverSends = mutation({
-  args: { deliveryId: v.id("deliveries"), event: delivery.publicEvents, expectedState: v.optional(deliveryState) },
+  args: { deliveryId: v.id("deliveries"), event: delivery.events.driver, expectedState: v.optional(deliveryState) },
   handler: async (ctx, { deliveryId, event, expectedState }) => await delivery.send(ctx, deliveryId, event, { expectedState }),
 });
 
@@ -39,7 +40,12 @@ export const driverSends = mutation({
 // over deliveries doesn't run again for it.
 export const ping = mutation({
   args: { deliveryId: v.id("deliveries"), lat: v.number(), lng: v.number() },
-  handler: async (ctx, { deliveryId, lat, lng }) => await track(ctx, deliveryId, lat, lng),
+  handler: async (ctx, { deliveryId, lat, lng }) => {
+    const row = await ctx.db.get("deliveries", deliveryId);
+    if (row?.state.kind !== "picked_up" || (await ctx.auth.getUserIdentity())?.subject !== row.state.driver)
+      throw new ConvexError({ code: "NOT_YOUR_TRIP", message: "Only this trip's driver can report its position." });
+    await track(ctx, deliveryId, lat, lng);
+  },
 });
 
 // A dispatcher's board: everything on the road, and when it was worked out.

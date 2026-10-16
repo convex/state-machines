@@ -28,7 +28,6 @@ import type * as publishing_functions from "../publishing/functions.js";
 import type * as publishing_post from "../publishing/post.js";
 import type * as publishing_revision from "../publishing/revision.js";
 import type * as publishing_states from "../publishing/states.js";
-import type * as timers from "../timers.js";
 
 import type {
   ApiFromModules,
@@ -57,7 +56,6 @@ declare const fullApi: ApiFromModules<{
   "publishing/post": typeof publishing_post;
   "publishing/revision": typeof publishing_revision;
   "publishing/states": typeof publishing_states;
-  timers: typeof timers;
 }>;
 
 /**
@@ -86,6 +84,4 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {
-  machineStore: import("../machineStore/_generated/component.js").ComponentApi<"machineStore">;
-};
+export declare const components: {};

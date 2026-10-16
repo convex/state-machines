@@ -1,7 +1,8 @@
 import { v } from "convex/values";
+import { defineMachine } from "../../../convex/lib/machine";
 import type { Id } from "../_generated/dataModel";
-import type { QueryCtx } from "../_generated/server";
-import { defineMachine, type MutationCtx } from "../machines";
+import type { DatabaseReader } from "../_generated/server";
+import schema from "../schema";
 import { player } from "./player";
 
 // Scenario 7, the parent. A lobby fills up, the host starts a 10-second
@@ -13,18 +14,21 @@ import { player } from "./player";
 // Conditions over children are guards that count the players' rows. Which
 // branch of PLAYER_LEFT runs is decided after the leaving player's row is
 // saved, so the count already leaves them out. Starting the players and
-// telling the winner are links the match's own effects send, to rows they
-// found: v2's two follow-ups are gone.
+// telling the winner are declared links: the library sends them once the
+// match's row is saved, to the rows their `to` finds.
 
 export const COUNTDOWN_MS = 10_000;
 
 export const match = defineMachine(
+  schema,
   {
     name: "match",
     table: "matches",
-    initial: "empty",
+    // Nobody signs in to a lobby: v3's events were public, and isHost reads
+    // the identity's subject as the player's ID.
+    callers: { anyone: "Anyone can." },
     events: {
-      public: { JOIN: { name: v.string() }, START: {} },
+      anyone: { CREATE: {}, JOIN: { name: v.string() }, START: {} },
       player: { PLAYER_LEFT: { player: v.id("players") } },
     },
     guards: {
@@ -36,6 +40,7 @@ export const match = defineMachine(
       oneLeft: "More than one player is still playing.",
     },
     states: {
+      start: { on: { CREATE: { to: "empty", label: "Create" } } },
       empty: {
         label: "Empty",
         on: { JOIN: { to: "waiting", effect: "seatHost", creates: "player", label: "Join" } },
@@ -45,12 +50,7 @@ export const match = defineMachine(
         on: {
           // No `to`: stays waiting, with a player more.
           JOIN: { guard: "hasRoom", effect: "seatPlayer", creates: "player", label: "Join" },
-          START: {
-            to: "countdown",
-            guard: ["isHost", "enoughPlayers", "everyoneReady"],
-            effect: "startCountdown",
-            label: "Start",
-          },
+          START: { to: "countdown", guard: ["isHost", "enoughPlayers", "everyoneReady"], effect: "startCountdown", label: "Start" },
           PLAYER_LEFT: [
             { to: "abandoned", guard: "nobodyLeft", effect: "abandon", label: "Last one leaves" },
             { effect: "passHost", label: "A player leaves" },
@@ -61,7 +61,7 @@ export const match = defineMachine(
         label: "Counting down",
         timers: { GO: { after: COUNTDOWN_MS } },
         on: {
-          GO: { to: "in_progress", effect: "startMatch", sends: "player.MATCH_STARTED", label: "Go" },
+          GO: { to: "in_progress", effect: "startMatch", sends: [{ machine: "player", event: "MATCH_STARTED" }], label: "Go" },
           PLAYER_LEFT: [
             { to: "abandoned", guard: "nobodyLeft", effect: "abandon", label: "Last one leaves" },
             // Leaving the state cancels its timer; the host passes on if needed.
@@ -72,10 +72,13 @@ export const match = defineMachine(
       in_progress: {
         label: "In progress",
         on: {
-          // With others still playing, the guard refuses: the refusal is
-          // recorded and the player's leave stands. v2 had to accept the news
-          // with a stay-put step that wrote the row, or the leave rolled back.
-          PLAYER_LEFT: { to: "finished", guard: "oneLeft", effect: "finish", sends: "player.WON", label: "One left" },
+          PLAYER_LEFT: [
+            { to: "finished", guard: "oneLeft", effect: "finish", sends: [{ machine: "player", event: "WON" }], label: "One left" },
+            // Others are still playing: noted, nothing to do. It writes no
+            // row (a step that changes nothing writes nothing), only history.
+            // v3 refused the news instead, so every mid-game leave was a refusal.
+            { label: "A player leaves" },
+          ],
         },
       },
       finished: { label: "Finished" },
@@ -83,64 +86,68 @@ export const match = defineMachine(
     },
   },
   {
+    callers: { anyone: () => true },
     guards: {
-      hasRoom: async (ctx, { row }) => (await inMatch(ctx, row._id)).length < row.maxPlayers,
-      // Who's asking is the caller's identity: here, the player's ID stands in for a user.
+      hasRoom: async (ctx, { id, row }) => (await inMatch(ctx.db, id)).length < row.maxPlayers,
+      // Who's asking is the identity: its subject stands in for a player's ID.
+      // A role can't say this: its check sees the row's fields, not its state.
       isHost: async (ctx, { state }) => (await ctx.auth.getUserIdentity())?.subject === state.host,
-      enoughPlayers: async (ctx, { row }) => (await inMatch(ctx, row._id)).length >= row.minPlayers,
-      everyoneReady: async (ctx, { row }) => (await inMatch(ctx, row._id)).every((item) => item.state.kind === "ready"),
-      nobodyLeft: async (ctx, { row }) => (await inMatch(ctx, row._id)).length === 0,
-      oneLeft: async (ctx, { row }) => (await playing(ctx, row._id)).length === 1,
+      enoughPlayers: async (ctx, { id, row }) => (await inMatch(ctx.db, id)).length >= row.minPlayers,
+      everyoneReady: async (ctx, { id }) => (await inMatch(ctx.db, id)).every((item) => item.state.kind === "ready"),
+      nobodyLeft: async (ctx, { id }) => (await inMatch(ctx.db, id)).length === 0,
+      oneLeft: async (ctx, { id }) => (await playing(ctx.db, id)).length === 1,
     },
+    // Each returns the whole state it enters, or the one it stays in.
     effects: {
-      seatHost: async (ctx, { id, event }) => ({ host: await seat(ctx, id, event.name) }),
-      // Staying put: nothing changes but the players.
-      seatPlayer: async (ctx, { id, event }) => {
-        await seat(ctx, id, event.name);
+      seatHost: async (_ctx, { id, event, create }) => ({
+        kind: "waiting",
+        host: await create(player, { matchId: id, name: event.name }, { type: "SEAT" }),
+      }),
+      seatPlayer: async (_ctx, { id, state, event, create }) => {
+        await create(player, { matchId: id, name: event.name }, { type: "SEAT" });
+        return state;
       },
-      startCountdown: async (_ctx, { state }) => ({ host: state.host }),
+      startCountdown: async (_ctx, { state }) => ({ kind: "countdown", host: state.host }),
       // From waiting (stays) and countdown (back to waiting). The payload
       // says who left; nobodyLeft ran first, so someone's still in.
       passHost: async (ctx, { id, state, event }) => ({
-        host: state.host === event.player ? (await inMatch(ctx, id))[0]._id : state.host,
+        kind: "waiting",
+        host: state.host === event.player ? (await inMatch(ctx.db, id))[0]._id : state.host,
       }),
-      // Every ready player starts playing, once the match's row says so.
-      startMatch: async (ctx, { id, send }) => {
-        const ready = await ctx.db
-          .query("players")
-          .withIndex("by_match_state", (q) => q.eq("matchId", id).eq("state.kind", "ready"))
-          .take(100);
-        send(player, ready.map((item) => item._id), { type: "MATCH_STARTED" });
-        return { startedAt: Date.now() };
-      },
-      // The last one standing, told in the same step.
-      finish: async (ctx, { id, send }) => {
-        const [winner] = await playing(ctx, id);
-        send(player, winner._id, { type: "WON" });
-        return { winner: winner._id, finishedAt: Date.now() };
-      },
-      abandon: async () => ({ abandonedAt: Date.now() }),
+      startMatch: async () => ({ kind: "in_progress", startedAt: Date.now() }),
+      // The last one standing.
+      finish: async (ctx, { id }) => ({ kind: "finished", winner: (await playing(ctx.db, id))[0]._id, finishedAt: Date.now() }),
+      abandon: async () => ({ kind: "abandoned", abandonedAt: Date.now() }),
     },
-    // Keeps the refusals too: a PLAYER_LEFT with others still playing.
-    history: {},
+    links: {
+      // Every ready player starts playing, once the match's row says so.
+      "player.MATCH_STARTED": {
+        to: async ({ db, id }) =>
+          (
+            await db
+              .query("players")
+              .withIndex("by_match_state", (q) => q.eq("matchId", id).eq("state.kind", "ready"))
+              .take(100)
+          ).map((item) => item._id),
+      },
+      // The winner is the finished state's own data: the step can't finish
+      // without naming her, and the library tells her.
+      "player.WON": { to: ({ next }) => next.winner },
+    },
   },
 );
 
-function seat(ctx: MutationCtx, matchId: Id<"matches">, name: string) {
-  return player.create(ctx, { matchId, name, state: { kind: "joined" } });
-}
-
 /** Players still in the match (not left), in the order they joined. */
-async function inMatch(ctx: QueryCtx, matchId: Id<"matches">) {
-  const rows = await ctx.db
+async function inMatch(db: DatabaseReader, matchId: Id<"matches">) {
+  const rows = await db
     .query("players")
     .withIndex("by_match", (q) => q.eq("matchId", matchId))
     .take(100);
   return rows.filter((item) => item.state.kind !== "left");
 }
 
-async function playing(ctx: QueryCtx, matchId: Id<"matches">) {
-  return await ctx.db
+async function playing(db: DatabaseReader, matchId: Id<"matches">) {
+  return await db
     .query("players")
     .withIndex("by_match_state", (q) => q.eq("matchId", matchId).eq("state.kind", "playing"))
     .take(100);

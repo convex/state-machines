@@ -14,6 +14,21 @@ const url = process.env.CONVEX_URL ?? "http://127.0.0.1:3260";
 const requests = Number(process.argv[2] ?? 40);
 const capacity = Number(process.argv[3] ?? 3);
 
+// Local anonymous deployments accept test identities signed by their admin
+// key. Read it from the local config without printing it or putting it in argv.
+const { readFileSync } = await import("node:fs");
+const config = JSON.parse(readFileSync(new URL("../.convex/local/default/config.json", import.meta.url), "utf8"));
+const endpoint = new URL(url);
+if (!["localhost", "127.0.0.1"].includes(endpoint.hostname) || endpoint.port !== String(config.ports.cloud))
+  throw new Error("This check only targets the configured local backend.");
+// setAdminAuth is the Convex client's local test identity API.
+type AdminClient = ConvexHttpClient & { setAdminAuth(token: string, identity: { subject: string; issuer: string }): void };
+const client = (subject: string) => {
+  const client = new ConvexHttpClient(url) as AdminClient;
+  client.setAdminAuth(config.adminKey, { subject, issuer: "https://scenarios-b.test" });
+  return client;
+};
+
 const admin = new ConvexHttpClient(url);
 const slotId = await admin.mutation(api.booking.functions.createSlot, {
   label: `Concurrency check ${new Date().toISOString()}`,
@@ -21,24 +36,27 @@ const slotId = await admin.mutation(api.booking.functions.createSlot, {
   capacity,
   price: 10,
 });
-const client = () => new ConvexHttpClient(url);
 
 const started = Date.now();
-const results = await Promise.all(
+const attempts = await Promise.all(
   Array.from({ length: requests }, (_, index) =>
-    client().mutation(api.booking.functions.request, { slotId, customer: `Customer ${index}` }, { skipQueue: true }),
+    client(`Customer ${index}`).mutation(api.booking.functions.request, { slotId, customer: `Customer ${index}` }, { skipQueue: true }),
   ),
 );
-const count = (kind: string) => results.filter((result) => result.kind === kind).length;
+const results = attempts.map((result, index) => {
+  if (result.status !== "done") throw new Error(`Booking ${index} refused: ${JSON.stringify(result)}`);
+  return { ...result, customer: `Customer ${index}` };
+});
+const count = (kind: string) => results.filter((result) => result.to === kind).length;
 console.log(
   `${requests} requests at once for ${capacity} places, in ${Date.now() - started} ms: ` +
     `${count("held")} held, ${count("waitlisted")} waitlisted, ${requests - count("held") - count("waitlisted")} other.`,
 );
 
-const held = results.filter((result) => result.kind === "held").map((result) => result.id);
+const held = results.filter((result) => result.to === "held");
 await Promise.all(
-  held.map((bookingId) =>
-    client().mutation(api.booking.functions.send, { bookingId, event: { type: "CANCEL" } }, { skipQueue: true }),
+  held.map(({ id: bookingId, customer }) =>
+    client(customer).mutation(api.booking.functions.send, { bookingId, event: { type: "CANCEL" } }, { skipQueue: true }),
   ),
 );
 const kinds = await Promise.all(
