@@ -916,7 +916,7 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
           );
         for (const timer of await timersOn(db, id)) await dropTimer(ctx, timer);
         for (const machine of machines)
-          await machine.record(ctx, { subject: id, kind: "purged", event: "", from: String((row[machine.field] as State)?.kind), to: "", by: { kind: "server" }, reasons: options.force ? ["forced"] : [] });
+          await machine.record(ctx, { subject: id, kind: "purged", event: "", from: String((row[machine.field] as State)?.kind), to: "", by: { kind: "server" }, reasons: busy.includes(machine) ? ["forced"] : [] });
         await db.delete(normal as GenericId<string>);
       }),
     record,
