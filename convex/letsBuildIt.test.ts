@@ -491,7 +491,7 @@ describe("who may send what", () => {
     // The pipeline's reports are server events: only an internalMutation's ctx sends them.
     expect(await attempt(version, v1, "SUCCEEDED")).toMatchObject({
       code: "INTERNAL_ONLY",
-      message: "SUCCEEDED is a server event: send it from an internalMutation built with machines.internal (convex/functions.ts).",
+      message: "SUCCEEDED is a server event: send it from an internalMutation built with machines.internal.",
     });
     expect((await t.state()).kind).toBe("building");
   });

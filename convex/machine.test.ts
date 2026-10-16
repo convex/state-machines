@@ -192,9 +192,9 @@ describe("timers", () => {
     // `after: 0` with a step that stays would fire it in a loop.
     for (const after of [0, -1, NaN, Infinity])
       expect(defineThing(states({ timers: { LATE: { after } }, on: { LATE: {}, AGAIN: { to: "gone" } } }))).toContain(
-        `"here"'s timer LATE is after ${after} ms: it must be a finite number above 0`,
+        `"here"'s timer LATE is after ${after} ms: it must be finite and above 0.`,
       );
-    expect(defineThing(states({ on: { AGAIN: { to: "here" } } }))).toContain(`"here" on AGAIN goes to its own state: leave \`to\` out to stay put.`);
+    expect(defineThing(states({ on: { AGAIN: { to: "here" } } }))).toContain(`"here" on AGAIN goes to its own state: leave \`to\` out to stay.`);
   });
 
   test("a due time that isn't a finite number is WRONG_STATE, before anything is scheduled (Astra's repro)", async () => {
@@ -677,7 +677,7 @@ describe("the checks at definition and in the catalog", () => {
     // Color born by the server's INSTALL, power by anyone's: a public create would throw halfway through the birth.
     const serverColor = defineMachine(schema, { name: "light", table: "lamps", field: "colorState", events: { server: { INSTALL: {} } }, states: { start: { on: { INSTALL: { to: "white" } } }, ...colorStates } }, {});
     expect(thrown(() => defineMachines(schema, [power, serverColor]))).toContain(
-      "light and power share lamps, so their rows are born by one event: their starts must take the same events, from the same senders.",
+      "light and power share lamps, so their starts take the same events, from the same senders.",
     );
     // A guarded list is still one start event.
     const listColor = defineMachine(
@@ -726,7 +726,7 @@ describe("the checks at definition and in the catalog", () => {
     );
     // A link carries its event and `from`: the receiver reads the sender's row for the rest.
     expect(defineThing({ events: { anyone: { MAKE: {} }, other: { DROP: { why: v.string() } } }, states })).toContain(
-      "DROP comes from the other machine, so it has no payload: read the other's row by `from.id` instead.",
+      "DROP comes from the other machine: no payload, read its row by `from.id`.",
     );
     const twice = defineSchema({ ...machineTables, things: defineTable({ state: v.union(v.object({ kind: v.literal("here") }), v.object({ kind: v.literal("here"), extra: v.number() })) }) });
     expect(
@@ -738,13 +738,13 @@ describe("the checks at definition and in the catalog", () => {
     ).toContain(`Two members of things.state's union have kind "here": each state has one.`);
     const list = { start: { on: { MAKE: { to: "here" } } }, here: { on: { DROP: [{ to: "gone" }, { to: "gone", guard: "ok" }] } }, gone: {} };
     expect(defineThing({ events: { anyone: { MAKE: {}, DROP: {} } }, guards: { ok: "" }, states: list }, { callers: { anyone: () => true }, guards: { ok: () => true } })).toContain(
-      `"here" on DROP: item 1 of its list has no guard, so the ones after it never run. Put it last.`,
+      `"here" on DROP: item 1 has no guard, so the rest never run.`,
     );
   });
 
-  test("`on: {}` is refused: a state that takes no events is final, and is written `{}` (Fable's repro)", () => {
+  test("`on: {}` is refused: a final state takes no events, and is written `{}` (Fable's repro)", () => {
     expect(defineThing({ states: { start: { on: { MAKE: { to: "here" } } }, here: { on: {} }, gone: {} } })).toContain(
-      `"here" has \`on: {}\`: a state that takes no events is final, and is written \`{}\`.`,
+      `"here" has \`on: {}\`: a final state, which takes no events, is written \`{}\`.`,
     );
   });
 
@@ -756,10 +756,10 @@ describe("the checks at definition and in the catalog", () => {
       ...events,
     });
     expect(defineThing(sending({ LATE: { to: "gone", sends: [{ machine: "thing", event: "PING" }] } }), code)).toContain(
-      `"here" on LATE sends PING to thing: say what a refusal does, \`onRefused: "rollback"\` or \`"ignore"\`.`,
+      `"here" on LATE sends PING to thing: say \`onRefused: "rollback"\` or \`"ignore"\`.`,
     );
     expect(defineThing(sending({ LATE: { to: "gone", sends: [{ machine: "thing", event: "PING", onRefused: "rollback" }] } }), code)).toContain(
-      `"here" on LATE is a timer's transition, so its link to thing sends with \`onRefused: "ignore"\``,
+      `"here" on LATE is a timer's: its link sends with \`onRefused: "ignore"\``,
     );
   });
 
@@ -776,7 +776,7 @@ describe("the checks at definition and in the catalog", () => {
       states: { start: { on: { MAKE: { to: "waiting" } } }, waiting: { timers: { DUE: { at: "retryAt" } }, on: { DUE: { to: "done" } } }, done: {} },
     };
     expect(thrown(() => defineMachine(loose, rules as never, { callers: { anyone: () => true } } as never))).toContain(
-      `"waiting"'s timer DUE is at "retryAt", which isn't a required number field of its data.`,
+      `"waiting"'s timer DUE is at "retryAt", not a required number in its data.`,
     );
   });
 });
