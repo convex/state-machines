@@ -1,8 +1,10 @@
 import { v } from "convex/values";
-import { mutation } from "../functions";
+// The public builder under a name v4's lint rule took for internal (Astra's repro).
+import { internalMutation, mutation, mutation as internalMutationAlias } from "../functions";
+import { project } from "../project";
 import { version } from "../version";
 
-// Writes app code shouldn't make, through the app's public `mutation`
+// Writes and calls app code shouldn't make, through the app's builders
 // (convex/functions.ts), for writeGuard.test.ts. Each is a compile error
 // without the casts (types.check.ts proves that); these check the runtime
 // guard catches them anyway. Two dots in the name, so none of this deploys.
@@ -14,6 +16,7 @@ type Writer = {
   replace: (...args: unknown[]) => Promise<void>;
   delete: (...args: unknown[]) => Promise<void>;
 };
+type Loosely = (...args: unknown[]) => Promise<unknown>;
 
 export const kinds = [
   "patchState",
@@ -28,6 +31,8 @@ export const kinds = [
   "insertTimer",
   "deleteHistory",
   "sendServerEvent",
+  "destructuredSend",
+  "purgeFromPublic",
 ] as const;
 
 export const write = mutation({
@@ -78,8 +83,39 @@ export const write = mutation({
       }
       // A public endpoint claiming the pipeline's report.
       case "sendServerEvent":
-        await version.send(ctx, building!, { type: "SUCCEEDED" } as never);
+        await (version.send as Loosely)(ctx, building!, { type: "SUCCEEDED" });
         return;
+      // The same, by a method pulled off the machine: v4's lint rule missed this.
+      case "destructuredSend": {
+        const { send } = version;
+        await (send as Loosely)(ctx, building!, { type: "SUCCEEDED" });
+        return;
+      }
+      case "purgeFromPublic":
+        await (project.purge as Loosely)(ctx, projectId, { force: true });
+        return;
+    }
+  },
+});
+
+// A public mutation that only looks internal by its builder's name.
+export const renamed = internalMutationAlias({
+  args: { versionId: v.id("versions") },
+  handler: async (ctx, { versionId }) => {
+    await (version.send as Loosely)(ctx, versionId, { type: "SUCCEEDED" });
+  },
+});
+
+// Internal code that catches a machine step's error and carries on, as if
+// the step had never happened. The step's writes before it threw would
+// commit, so the builder fails the mutation anyway.
+export const catches = internalMutation({
+  args: { versionId: v.id("versions") },
+  handler: async (ctx, { versionId }) => {
+    try {
+      return await version.send(ctx, versionId, { type: "FAILED", error: "The model gave up" });
+    } catch {
+      return { status: "caught" as const };
     }
   },
 });

@@ -6,11 +6,14 @@ import { defineMachine } from "./lib/machine";
 import schema from "./schema";
 
 // One version's build: Let's Build It's watchdog lives here, per build, as
-// it does in the real app. A project's BUILD, RETRY or EDIT creates one
-// (`creates: "version"`), building. It may try fallback models, and ends
-// once: ready, failed, timed out or cancelled. The three natural ends tell
-// the project which version it was; a cancel came from the project, so it
-// tells it nothing back.
+// it does in the real app. A project's BUILD, RETRY or EDIT creates one,
+// building. It may try fallback models, and ends once: ready, failed, timed
+// out or cancelled. The three natural ends tell the project; a cancel came
+// from the project, so it tells it nothing back.
+//
+// A version ending is its own fact: the refund has happened. So its links
+// ignore a refusal (a project that's moved on, or a stray version its project
+// isn't building) and record it, rather than undo the ending.
 //
 // The states and their data are `versions.state` (convex/states.ts). These
 // are the rules, then the code behind each name in them.
@@ -27,20 +30,21 @@ export const version = defineMachine(
       // Its project: BUILD starts it, CANCEL is a delete mid-build.
       project: { BUILD: {}, CANCEL: {} },
     },
+    labels: { BUILD: "Build", SUCCEEDED: "Build succeeds", FAILED: "Build fails", TIMED_OUT: "Times out", TRY_FALLBACK: "Try another model", CANCEL: "Cancel" },
     guards: { hasFallbackModel: "There's no other model left to try." },
     states: {
-      start: { on: { BUILD: { to: "building", effect: "firstModel", label: "Build" } } },
+      start: { on: { BUILD: { to: "building", effect: "firstModel" } } },
       building: {
         label: "Building",
         timers: { TIMED_OUT: { after: BUILD_TIMEOUT_MS } },
         on: {
-          SUCCEEDED: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED" }], label: "Build succeeds" },
-          FAILED: { to: "failed", effect: "refundFailure", sends: [{ machine: "project", event: "BUILD_FAILED" }], label: "Build fails" },
-          TIMED_OUT: { to: "timedOut", effect: "refundTimeout", sends: [{ machine: "project", event: "BUILD_FAILED" }], label: "Times out" },
+          SUCCEEDED: { to: "ready", effect: "finish", sends: [{ machine: "project", event: "BUILD_SUCCEEDED", onRefused: "ignore" }] },
+          FAILED: { to: "failed", effect: "refundFailure", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "ignore" }] },
+          TIMED_OUT: { to: "timedOut", effect: "refundTimeout", sends: [{ machine: "project", event: "BUILD_FAILED", onRefused: "ignore" }] },
           // No `to`: stays building, with the same deadline.
-          TRY_FALLBACK: { guard: "hasFallbackModel", effect: "tryNextModel", label: "Try another model" },
+          TRY_FALLBACK: { guard: "hasFallbackModel", effect: "tryNextModel" },
           // The project asked, so nothing is sent back to it.
-          CANCEL: { to: "cancelled", effect: "refundCancel", label: "Cancelled" },
+          CANCEL: { to: "cancelled", effect: "refundCancel" },
         },
       },
       ready: { label: "Ready" },
@@ -62,10 +66,10 @@ export const version = defineMachine(
       refundTimeout: async (ctx, { row, state }) => ({ kind: "timedOut", model: state.model, refunded: await refund(ctx, row) }),
       refundCancel: async (ctx, { row }) => ({ kind: "cancelled", refunded: await refund(ctx, row) }),
     },
-    // A build that ends tells its project which version it was.
+    // A build that ends tells its project. The project knows it by `from`.
     links: {
-      "project.BUILD_SUCCEEDED": { to: ({ row }) => row.projectId, payload: ({ id }) => ({ version: id }) },
-      "project.BUILD_FAILED": { to: ({ row }) => row.projectId, payload: ({ id }) => ({ version: id }) },
+      "project.BUILD_SUCCEEDED": { targets: ({ row }) => row.projectId },
+      "project.BUILD_FAILED": { targets: ({ row }) => row.projectId },
     },
   },
 );

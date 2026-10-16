@@ -1,5 +1,5 @@
-import { internalMutationGeneric } from "convex/server";
-import { v } from "convex/values";
+import { internalMutationGeneric, makeFunctionReference } from "convex/server";
+import { v, type ObjectType } from "convex/values";
 import { defineMachine, defineMachines, timerArgs } from "../lib/machine";
 import schema from "./schema.fixture";
 
@@ -43,6 +43,10 @@ export const color = defineMachine(
 export const HEARTBEAT_MS = 10_000;
 export const MAX_RUN_MS = 60_000;
 
+// One transition shared by two states, as a plain constant spread into each.
+// `as const` keeps its literal types; the diagram draws it from each state.
+const cancellable = { CANCEL: { to: "failed", effect: "cancel" } } as const;
+
 export const job = defineMachine(
   schema,
   {
@@ -51,14 +55,14 @@ export const job = defineMachine(
     callers: { owner: "Only the job's owner can do that." },
     events: {
       owner: { SUBMIT: { retryAt: v.optional(v.number()) }, CANCEL: {} },
-      // The worker's reports: sendServer, from an internal mutation.
+      // The worker's reports, from an internal mutation.
       server: { START: {}, HEARTBEAT: { note: v.string() }, FINISH: {} },
     },
     guards: { later: "It has no retry time.", retriesLeft: "It has had 3 attempts." },
     states: {
       // Born waiting, if it has a retry time, or else queued: a guarded start.
       start: { on: { SUBMIT: [{ to: "waiting", guard: "later", effect: "wait" }, { to: "queued" }] } },
-      queued: { on: { START: { to: "running", effect: "start" }, CANCEL: { to: "failed", effect: "cancel" } } },
+      queued: { on: { START: { to: "running", effect: "start" }, ...cancellable } },
       running: {
         // Due at the time in the data, which a heartbeat moves; and a fixed one.
         timers: { STALLED: { at: "deadline" }, TOO_LONG: { after: MAX_RUN_MS } },
@@ -73,13 +77,13 @@ export const job = defineMachine(
           TOO_LONG: { to: "failed", effect: "giveUp" },
         },
       },
-      waiting: { timers: { RETRY: { at: "retryAt" } }, on: { RETRY: { to: "running", effect: "start" } } },
+      waiting: { timers: { RETRY: { at: "retryAt" } }, on: { RETRY: { to: "running", effect: "start" }, ...cancellable } },
       done: {},
       failed: {},
     },
   },
   {
-    callers: { owner: async (ctx, row) => (await ctx.auth.getUserIdentity())?.subject === row.owner },
+    callers: { owner: async (ctx, { row }) => (await ctx.auth.getUserIdentity())?.subject === row.owner },
     guards: {
       later: (_ctx, { event }) => event.retryAt !== undefined,
       retriesLeft: (_ctx, { state }) => state.attempt < 3,
@@ -97,7 +101,47 @@ export const job = defineMachine(
       // 4, 16 seconds: the due time is the state's own data.
       backOff: async (_ctx, { state }) => ({ kind: "waiting", attempt: state.attempt, retryAt: Date.now() + 1_000 * 4 ** state.attempt }),
       giveUp: async (_ctx, { state, event }) => ({ kind: "failed", attempt: state.attempt, reason: event.type }),
-      cancel: async () => ({ kind: "failed", attempt: 0, reason: "cancelled" }),
+      // From queued or waiting: the fragment's two states.
+      cancel: async (_ctx, { state }) => ({ kind: "failed", attempt: state.kind === "waiting" ? state.attempt : 0, reason: "cancelled" }),
+    },
+  },
+);
+
+export const TICK_MS = 1_000;
+
+// A timer whose step stays put is periodic: TICK is armed again from now
+// each time. Its guard refuses once it's ticked enough, and the timer is
+// spent. RESTART re-enters `watching`, which restarts TICK. No history, so
+// only the refusal is recorded.
+export const poll = defineMachine(
+  schema,
+  {
+    name: "poll",
+    table: "polls",
+    history: false,
+    callers: { anyone: "Anyone can." },
+    events: { anyone: { WATCH: { stopAt: v.number() }, RESTART: {}, STOP: {} } },
+    guards: { more: "It has ticked enough." },
+    states: {
+      start: { on: { WATCH: { to: "watching", effect: "watch" } } },
+      watching: {
+        timers: { TICK: { after: TICK_MS } },
+        on: {
+          TICK: { guard: "more", effect: "tick" },
+          RESTART: { to: "watching", effect: "restart" },
+          STOP: { to: "stopped" },
+        },
+      },
+      stopped: {},
+    },
+  },
+  {
+    callers: { anyone: () => true },
+    guards: { more: (_ctx, { state }) => state.ticks < state.stopAt },
+    effects: {
+      watch: async (_ctx, { event }) => ({ kind: "watching", ticks: 0, stopAt: event.stopAt }),
+      tick: async (_ctx, { state }) => ({ ...state, ticks: state.ticks + 1 }),
+      restart: async (_ctx, { state }) => ({ ...state, ticks: 0 }),
     },
   },
 );
@@ -131,7 +175,7 @@ export const room = defineMachine(
     },
     links: {
       "guest.ROOM_CLOSED": {
-        to: async ({ db, id }) => (await db.query("guests").withIndex("by_room", (q) => q.eq("roomId", id)).take(100)).map((item) => item._id),
+        targets: async ({ db, id }) => (await db.query("guests").withIndex("by_room", (q) => q.eq("roomId", id)).take(100)).map((item) => item._id),
       },
     },
   },
@@ -160,7 +204,7 @@ export const guest = defineMachine(
   {
     callers: { anyone: () => true },
     effects: { leave: async () => ({ kind: "left", leftAt: Date.now() }) },
-    links: { "room.GUEST_LEFT": { to: ({ row }) => row.roomId } },
+    links: { "room.GUEST_LEFT": { targets: ({ row }) => row.roomId } },
   },
 );
 
@@ -179,9 +223,9 @@ export const ping = defineMachine(
       start: { on: { CREATE: { to: "counting", effect: "begin" } } },
       counting: {
         on: {
-          KICK: { sends: [{ machine: "ping", event: "HIT" }] },
-          KICK_ALL: { sends: [{ machine: "ping", event: "HIT" }] },
-          HIT: [{ guard: "more", effect: "count", sends: [{ machine: "ping", event: "HIT" }] }, { effect: "count" }],
+          KICK: { sends: [{ machine: "ping", event: "HIT", onRefused: "rollback" }] },
+          KICK_ALL: { sends: [{ machine: "ping", event: "HIT", onRefused: "rollback" }] },
+          HIT: [{ guard: "more", effect: "count", sends: [{ machine: "ping", event: "HIT", onRefused: "rollback" }] }, { effect: "count" }],
         },
       },
     },
@@ -194,7 +238,7 @@ export const ping = defineMachine(
       count: async (_ctx, { state }) => ({ ...state, hits: state.hits + 1 }),
     },
     links: {
-      "ping.HIT": { to: async ({ db, id, event }) => (event.type === "KICK_ALL" ? (await db.query("pings").take(500)).map((item) => item._id) : id) },
+      "ping.HIT": { targets: async ({ db, id, event }) => (event.type === "KICK_ALL" ? (await db.query("pings").take(500)).map((item) => item._id) : id) },
     },
   },
 );
@@ -218,8 +262,7 @@ export const vault = defineMachine(
   },
 );
 
-export const machines = defineMachines(schema, [power, color, job, room, guest, ping, vault], {
-  timers: "fixtures/machines.fixture:fire",
+export const machines = defineMachines(schema, [power, color, job, poll, room, guest, ping, vault], {
+  timers: makeFunctionReference<"mutation", ObjectType<typeof timerArgs>>("fixtures/machines.fixture:fire"),
 });
 export const fire = internalMutationGeneric({ args: timerArgs, handler: machines.fire });
-export const rearmTimer = internalMutationGeneric({ args: { machine: v.string(), id: v.string(), event: v.string() }, handler: machines.rearmTimer });

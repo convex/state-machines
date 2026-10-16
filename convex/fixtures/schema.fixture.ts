@@ -33,6 +33,10 @@ export const guestState = v.union(
 // A ping that tells itself again: link cycles, depth and the budget.
 export const pingState = v.union(v.object({ kind: v.literal("counting"), hits: v.number(), stopAt: v.number() }));
 
+// A poll that ticks while it's watching: a periodic timer, re-entry, and a
+// timer its guard refuses.
+export const pollState = v.union(v.object({ kind: v.literal("watching"), ticks: v.number(), stopAt: v.number() }), v.object({ kind: v.literal("stopped") }));
+
 // Bytes, a bigint and a float, for expectedState's comparison.
 export const vaultState = v.union(v.object({ kind: v.literal("locked"), key: v.bytes(), version: v.int64(), weight: v.number() }));
 
@@ -43,5 +47,6 @@ export default defineSchema({
   rooms: defineTable({ name: v.string(), state: roomState }),
   guests: defineTable({ roomId: v.id("rooms"), name: v.string(), state: guestState }).index("by_room", ["roomId"]),
   pings: defineTable({ state: pingState }),
+  polls: defineTable({ state: pollState }),
   vaults: defineTable({ state: vaultState }),
 });

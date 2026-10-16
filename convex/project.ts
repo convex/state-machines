@@ -10,8 +10,8 @@ import { version } from "./version";
 // A Let's Build It project. The kid who owns it sends its events. Its stage
 // mostly follows its versions: BUILD, RETRY and EDIT create a version, the
 // version's build ending tells the project BUILD_SUCCEEDED or BUILD_FAILED
-// with the version's ID (version.ts), and deleting mid-build tells the
-// version to CANCEL. All in one transaction.
+// (version.ts), and deleting mid-build tells the version to CANCEL. All in
+// one transaction.
 //
 // The states and their data are `projects.state` (convex/states.ts).
 // Credits stay plain app data on `accounts`: BUILD and EDIT spend them
@@ -25,8 +25,21 @@ export const project = defineMachine(
     callers: { owner: "Only the kid who owns this project can do that." },
     events: {
       owner: { CREATE: {}, BUILD: {}, EDIT: { prompt: v.string() }, RETRY: {}, PROMOTE: {}, DELETE: {} },
-      // Only a version's links send these, with the version's ID.
-      version: { BUILD_SUCCEEDED: { version: v.id("versions") }, BUILD_FAILED: { version: v.id("versions") } },
+      // A project the server makes for a kid: an import, or the seed.
+      server: { IMPORT: {} },
+      // Only a version's links send these. `from` says which version.
+      version: { BUILD_SUCCEEDED: {}, BUILD_FAILED: {} },
+    },
+    labels: {
+      CREATE: "Create",
+      IMPORT: "Import",
+      BUILD: "Build it",
+      EDIT: "Edit it",
+      RETRY: "Retry",
+      PROMOTE: "Use the previous version",
+      DELETE: "Delete",
+      BUILD_SUCCEEDED: "Build succeeds",
+      BUILD_FAILED: "Build fails",
     },
     // Each guard's "why not".
     guards: {
@@ -36,45 +49,46 @@ export const project = defineMachine(
       isItsBuild: "That isn't the version this project is building.",
     },
     states: {
-      start: { on: { CREATE: { to: "noApp", label: "Create" } } },
+      start: { on: { CREATE: { to: "noApp" }, IMPORT: { to: "noApp" } } },
       noApp: {
         label: "Not built yet",
         on: {
-          BUILD: { to: "building", guard: "canAffordBuild", effect: "startBuild", creates: "version", label: "Build it" },
-          DELETE: { to: "deleted", effect: "markDeleted", label: "Delete" },
+          BUILD: { to: "building", guard: "canAffordBuild", effect: "startBuild", creates: { machine: "version", event: "BUILD" } },
+          DELETE: { to: "deleted", effect: "markDeleted" },
         },
       },
       building: {
         label: "Building",
         on: {
-          BUILD_SUCCEEDED: { to: "ready", guard: "isItsBuild", effect: "useBuild", label: "Build succeeds" },
-          BUILD_FAILED: { to: "failed", guard: "isItsBuild", effect: "keepFailedBuild", label: "Build fails" },
-          DELETE: { to: "deleted", effect: "markDeleted", sends: [{ machine: "version", event: "CANCEL" }], label: "Delete" },
+          BUILD_SUCCEEDED: { to: "ready", guard: "isItsBuild", effect: "useBuild" },
+          BUILD_FAILED: { to: "failed", guard: "isItsBuild", effect: "keepFailedBuild" },
+          // The project is gone whatever the version says, so a refusal (a version already ended) is ignored.
+          DELETE: { to: "deleted", effect: "markDeleted", sends: [{ machine: "version", event: "CANCEL", onRefused: "ignore" }] },
         },
       },
       failed: {
         label: "Failed",
         on: {
-          RETRY: { to: "building", guard: "canAffordBuild", effect: "startBuild", creates: "version", label: "Retry" },
-          DELETE: { to: "deleted", effect: "markDeleted", label: "Delete" },
+          RETRY: { to: "building", guard: "canAffordBuild", effect: "startBuild", creates: { machine: "version", event: "BUILD" } },
+          DELETE: { to: "deleted", effect: "markDeleted" },
         },
       },
       ready: {
         label: "Ready",
         on: {
-          EDIT: { to: "editing", guard: "canAffordEdit", effect: "startEdit", creates: "version", label: "Edit it" },
+          EDIT: { to: "editing", guard: "canAffordEdit", effect: "startEdit", creates: { machine: "version", event: "BUILD" } },
           // No `to`: stays ready, with another version current.
-          PROMOTE: { guard: "hasEarlierVersion", effect: "useEarlierVersion", label: "Use the previous version" },
-          DELETE: { to: "deleted", effect: "markDeleted", label: "Delete" },
+          PROMOTE: { guard: "hasEarlierVersion", effect: "useEarlierVersion" },
+          DELETE: { to: "deleted", effect: "markDeleted" },
         },
       },
       editing: {
         label: "Editing",
         on: {
-          BUILD_SUCCEEDED: { to: "ready", guard: "isItsBuild", effect: "useBuild", label: "Build succeeds" },
-          BUILD_FAILED: { to: "ready", guard: "isItsBuild", effect: "keepCurrent", label: "Build fails" },
+          BUILD_SUCCEEDED: { to: "ready", guard: "isItsBuild", effect: "useBuild" },
+          BUILD_FAILED: { to: "ready", guard: "isItsBuild", effect: "keepCurrent" },
           // An edit in flight is cancelled, and refunded.
-          DELETE: { to: "deleted", effect: "markDeleted", sends: [{ machine: "version", event: "CANCEL" }], label: "Delete" },
+          DELETE: { to: "deleted", effect: "markDeleted", sends: [{ machine: "version", event: "CANCEL", onRefused: "ignore" }] },
         },
       },
       deleted: { label: "Deleted" },
@@ -82,14 +96,15 @@ export const project = defineMachine(
   },
   {
     callers: {
-      owner: async (ctx, row) => (await ctx.auth.getUserIdentity())?.subject === row.accountId,
+      owner: async (ctx, { row }) => (await ctx.auth.getUserIdentity())?.subject === row.accountId,
     },
     // Read-only, and each reads only what it needs.
     guards: {
       canAffordBuild: async (ctx, { row }) => (await creditsOf(ctx.db, row.accountId)) >= BUILD_COST,
       canAffordEdit: async (ctx, { row }) => (await creditsOf(ctx.db, row.accountId)) >= EDIT_COST,
       hasEarlierVersion: async (ctx, { row, state }) => (await earlierReadyVersion(ctx.db, row._id, state.current)) !== null,
-      isItsBuild: (_ctx, { state, event }) => event.version === state.building,
+      // The library says who sent it: a stray version can't make itself current.
+      isItsBuild: (_ctx, { state, from }) => from.id === state.building,
     },
     // Each returns the whole state it enters.
     effects: {
@@ -102,8 +117,9 @@ export const project = defineMachine(
         current: state.current,
         building: await create(version, await charge(ctx, row, "edit", event.prompt), { type: "BUILD" }),
       }),
-      useBuild: async (_ctx, { event }) => ({ kind: "ready", current: event.version }),
-      keepFailedBuild: async (_ctx, { event }) => ({ kind: "failed", lastBuild: event.version }),
+      // isItsBuild passed, so the version that sent it is `state.building`.
+      useBuild: async (_ctx, { state }) => ({ kind: "ready", current: state.building }),
+      keepFailedBuild: async (_ctx, { state }) => ({ kind: "failed", lastBuild: state.building }),
       keepCurrent: async (_ctx, { state }) => ({ kind: "ready", current: state.current }),
       useEarlierVersion: async (ctx, { row, state }) => {
         const earlier = await earlierReadyVersion(ctx.db, row._id, state.current);
@@ -114,7 +130,7 @@ export const project = defineMachine(
     },
     // Deleting mid-build cancels the version it was building.
     links: {
-      "version.CANCEL": { to: ({ state }) => state.building },
+      "version.CANCEL": { targets: ({ state }) => state.building },
     },
   },
 );
