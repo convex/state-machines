@@ -201,6 +201,13 @@ export function typeHas(types, node, key) {
   return partsOf(type).some((part) => !!types.checker.getApparentType(part).getProperty(key));
 }
 
+/** Whether a value's type says nothing about its keys: any, unknown, or an index signature (`Record<string, unknown>`). */
+export function isLoose(types, node) {
+  if (!types) return false;
+  const type = types.typeAt(node);
+  return !!(type.flags & ANY_OR_UNKNOWN) || partsOf(type).some((part) => types.checker.getIndexInfosOfType(part).length > 0);
+}
+
 /** Whether a node's type looks like a Convex db writer, guarded or not. */
 export function looksLikeDb(types, node) {
   if (!types) return false;
@@ -230,6 +237,7 @@ export function validatorFromType(types, type, depth = 0) {
     if (!view.optional && view.members.some((member) => member.kind === "null")) view.optional = "nullable";
   }
   if (view.kind === "object") view.fields = fieldsFromType(types, prop("fields"), depth + 1);
+  if (view.kind === "array" && prop("element")) view.element = validatorFromType(types, prop("element"), depth + 1);
   return view;
 }
 

@@ -4,8 +4,10 @@ import { fieldsFromType, importOf, initOf, isStateName, keyName, memberName, typ
 // state's union member. An optional or nullable field next to the union is
 // state-specific data leaking out of it: `errorMessage?` on a version that
 // only a failed build has. This rule refuses one on any table that holds a
-// state union, outside the union, and a field that's optional in every
-// member of a state union, which is the same thing moved inside.
+// state union, outside the union, however deep (in an object, an array's
+// items or a union's members); a `v.any()` or `v.record` there, which can
+// carry the same data unseen; and a field that's optional in every member of
+// a state union, which is the same thing moved inside.
 //
 // A table holds a machine's states if one of its fields, or the row, is a
 // `v.union` of `v.object`s that each have `kind: v.literal(...)`. The code
@@ -31,6 +33,7 @@ export default {
       optionalState:
         "{{path}} holds {{owner}}, so it must be required: every row is in exactly one state. For 'not started yet', add a state to {{union}} instead.",
       optionalEverywhere: `{{field}} is {{how}} in every member of {{union}}, so it isn't any state's data. If every state has it, make it required; if only some do, keep it in just those states' members, with a shared spread. Only if it's app data that's optional in every state, keep it and say why: ${disable}.`,
+      loose: `{{path}} is {{how}}, on a table that holds {{owner}}, so it can carry any state's data without the schema seeing it. Give it a shape every row has, or put the data in the state's member of {{union}} that has it. Only if it's app data that's the same in every state, keep it and say why: ${disable}.`,
     },
   },
 
@@ -61,6 +64,7 @@ export default {
         return { kind: "union", members, optional: members.some((member) => member.kind === "null") ? "nullable" : null };
       }
       if (onV && name === "object") return { kind: "object", fields: first?.type === "ObjectExpression" ? fieldsOf(first, depth) : null };
+      if (onV && name === "array") return { kind: "array", element: read(first, depth + 1), optional: null };
       if (onV && name) return { kind: name, optional: null };
       // `v.string().optional()`, and convex-helpers' `nullable(v.string())`.
       if (callee.type === "MemberExpression" && name === "optional" && !node.arguments.length)
@@ -159,19 +163,18 @@ export default {
       return "this union";
     }
 
-    function checkFields(fields, path, owner, union) {
-      for (const field of fields) {
-        const where = `${path}.${field.name}`;
-        if (field.view.optional) {
-          context.report({
-            node: field.node,
-            messageId: "optional",
-            data: { path: where, how: field.view.optional, owner, union },
-          });
-        } else if (field.view.kind === "object" && field.view.fields) {
-          checkFields(field.view.fields, where, owner, union);
-        }
-      }
+    // A field outside the state union, and whatever it holds: an object's
+    // fields, an array's items, a union's members.
+    function checkFields(fields, path, owner, union, node) {
+      for (const field of fields) check(field.view, `${path}.${field.name}`, field.node ?? node, owner, union);
+    }
+    function check(view, path, node, owner, union) {
+      if (view.optional) return context.report({ node, messageId: "optional", data: { path, how: view.optional, owner, union } });
+      if (view.kind === "any" || view.kind === "record")
+        return context.report({ node, messageId: "loose", data: { path, how: view.kind === "any" ? "v.any()" : "a v.record", owner, union } });
+      if (view.kind === "object" && view.fields) checkFields(view.fields, path, owner, union, node);
+      if (view.kind === "array" && view.element) check(view.element, `${path}[]`, node, owner, union);
+      if (view.kind === "union") for (const member of view.members ?? []) check(member, path, node, owner, union);
     }
 
     return {

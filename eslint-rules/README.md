@@ -8,8 +8,8 @@ npm run lint             # eslint, then the rules' tests
 
 | | |
 | --- | --- |
-| `no-optional-on-machine-tables.js` | No optional or nullable fields next to a machine's state union |
-| `no-direct-state-writes.js` | No `ctx.db.insert`, `patch`, `replace` or `delete` that writes a machine's state or skips its machine, and no writes to the library's tables |
+| `no-optional-on-machine-tables.js` | No optional or nullable fields next to a machine's state union, however deep, and no `v.any()` or `v.record` there |
+| `no-direct-state-writes.js` | No `ctx.db.insert`, `patch`, `replace` or `delete` that writes a machine's state or skips its machine, no writes to the library's tables, and no write it can't read |
 | `require-disable-reason.js` | An `eslint-disable` that turns either of them off must say why |
 
 The root `eslint.config.js` turns all three on, with type information for `convex/` and `scripts/`. There's nothing to configure. v3 needed `ownership.json`, generated from the machines, to know which tables they own; since v4 they're found the way the library finds them. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
@@ -27,6 +27,8 @@ versions: defineTable({
   finishedAt: v.union(v.number(), v.null()),     // also v.nullable(...), nullable(...), .optional()
   ...audit,                                      // a spread whose fields are optional
   meta: v.object({ failedAt: v.optional(v.number()) }),   // nested in a plain object
+  steps: v.array(v.object({ at: v.optional(v.number()) })),   // in an array's items, or a union's members
+  extra: v.any(),                                // v.any() or a v.record: any state's data, unseen
 }),
 projects: defineTable({ state: v.optional(projectState) }),   // the state itself
 deliveries: defineTable({ state: deliveryState, location: v.optional(position) }),   // a live position
@@ -40,7 +42,7 @@ What an agent sees:
 versions.errorMessage is optional, on a table that holds a machine's state (versions.state). If one state has it, put it in that state's member of versionState; if several do, repeat it in each of their members with a shared spread; if every state does, make it a required field here. If it changes every few seconds (a driver's live location), give it a table of its own, keyed by this row's ID: here or in a state, every change rewrites the row the machine and its readers read. Only if it's app data that's optional in every state, keep it and say why: `// eslint-disable-next-line machines/no-optional-on-machine-tables -- <reason>`.
 ```
 
-It allows optional data inside one state's member (`hint?` on `failed`), a field required in some states and optional in others, a field named `state` that the file shows is something else (`v.string()`), and optional fields on tables no machine holds. It misses "maybe" data that isn't optional (a `""` sentinel, an empty `v.array`, `v.any()`, a `v.record`), which only review catches.
+It allows optional data inside one state's member (`hint?` on `failed`), a field required in some states and optional in others, a field named `state` that the file shows is something else (`v.string()`), and optional fields, records and `v.any()` on tables no machine holds. It misses "maybe" data that isn't optional (a `""` sentinel, an empty `v.array`), which only review catches.
 
 ## `no-direct-state-writes`
 
@@ -54,11 +56,13 @@ versions rows hold a machine's state (state), and deleting one skips the machine
 
 It's off for `convex/lib/machine.ts` (the library writes the state), and for the tests, `types.check.ts` and the fixtures, which write it on purpose to prove the guards refuse it. Machine modules aren't exempt.
 
-Without types it can't tell a delete's table, or a replace whose value it can't see, so it misses those (convex/ is linted with types, which see both). With or without, it misses a key only known at runtime, spread arguments, a helper that wraps the db, and writes in another function through `ctx.runMutation`. The compile-time types and the runtime guard (`STATE_WRITE_OUTSIDE_MACHINE`) still cover the app's mutations. The rule's value on top of them is the cast: when the types refuse a write, an agent's next move is often `ctx.db as any`, and this catches that before a test does.
+A write it can't read, it reports rather than passes: a call with spread arguments (`ctx.db.patch(...args)`, what a helper extraction produces), and with types, a value whose type allows any field (`any`, `Record<string, unknown>`) on a machine's table.
+
+Without types it can't tell a delete's table, or a replace whose value it can't see, so it misses those (convex/ is linted with types, which see both). With or without, it misses a key only known at runtime, a helper that wraps the db, and writes in another function through `ctx.runMutation`. The compile-time types and the runtime guard (`STATE_WRITE_OUTSIDE_MACHINE`) still cover the app's mutations. The rule's value on top of them is the cast: when the types refuse a write, an agent's next move is often `ctx.db as any`, and this catches that before a test does.
 
 ## What isn't a lint rule any more
 
-v4 had two more. `server-sends-in-internal` kept `sendServer` inside an `internalMutation` by the builder's name, so a destructured method or a public builder imported under the internal one's name got past it (Astra and Muse, round 2). v5 has no `sendServer`: a `server` event needs the internal ctx's brand, which only the app's `internalMutation` builder (`machines.internal`) puts on a ctx. That's a type error at the call and `INTERNAL_ONLY` at runtime, however the call is spelled, so the rule went rather than stay as a weaker copy. `schema-check.ts` did the optional-field rule's job a second time, on the schema object; two definitions of one policy drift (Muse), and the lint rule is the gate.
+v4 had two more. `server-sends-in-internal` kept `sendServer` inside an `internalMutation` by the builder's name, so a destructured method or a public builder imported under the internal one's name got past it (Astra and Muse, round 2). Since v5 there's no `sendServer`: a `server` event needs the internal ctx's brand, which only the app's `internalMutation` builder (`machines.internal`) puts on a ctx. That's a type error at the call and `INTERNAL_ONLY` at runtime, however the call is spelled, so the rule went rather than stay as a weaker copy. `schema-check.ts` did the optional-field rule's job a second time, on the schema object; two definitions of one policy drift (Muse), and the lint rule is the gate.
 
 ## The escape hatch
 
@@ -71,4 +75,4 @@ nickname: v.optional(v.string()),
 
 ## Tests
 
-`npm run lint` runs them (`vitest.config.ts`, in Node): RuleTester cases for each rule, with the mistakes an agent makes and code that must pass, syntax-only and with types (`fixture/`, which has its own `_generated/dataModel.d.ts`), and the escape hatch end to end. 102 in all.
+`npm run lint` runs them (`vitest.config.ts`, in Node): RuleTester cases for each rule, with the mistakes an agent makes and code that must pass, syntax-only and with types (`fixture/`, which has its own `_generated/dataModel.d.ts`), and the escape hatch end to end. 111 in all. v6 added the holes Muse found in round 3: arrays, union members, `v.any()` and records on a machine's table, and writes the rule can't read.

@@ -40,13 +40,11 @@ syntaxTester.run("no-direct-state-writes", rule, {
     `await ctx.runMutation(internal.projects.patch, { state: "draft" });`,
     // Known misses without types (convex/ is linted with types, which catch
     // the first two): a value from a call, a parameter's keys, and with or
-    // without types, a key only known at runtime, spread arguments, and a
-    // helper that wraps the db. The runtime guard still throws on all of
-    // them, in the app's mutations.
+    // without types, a key only known at runtime and a helper that wraps the
+    // db. The runtime guard still throws on all of them, in the app's mutations.
     `await ctx.db.patch("projects", id, buildPatch());`,
     `async function save(ctx, id, fields) { await ctx.db.patch("projects", id, fields); }`,
     `await ctx.db.patch("projects", id, { [pickField()]: next });`,
-    `await ctx.db.patch(...args);`,
     `await writeRow(ctx, "projects", id, { state: next });`,
   ],
   invalid: [
@@ -215,6 +213,11 @@ syntaxTester.run("no-direct-state-writes", rule, {
       errors: [{ message: "machineTimers is the machine library's table: only the library writes it." }],
     },
     { code: `await ctx.db.insert("machineHistory", { machine: "project", subject: id, event: "EDIT", from: "ready", to: "editing", by: "owner" });`, errors: [{ messageId: "library" }] },
+    // A write it can't read is reported, not passed (Muse): spread arguments, as a helper extraction makes.
+    {
+      code: `const args = ["projects", id, { name }]; await ctx.db.patch(...args);`,
+      errors: [{ messageId: "unresolved", data: { method: "patch", why: "passes its arguments with a spread" } }],
+    },
     // A machine module isn't exempt: an effect gets the guarded db at
     // runtime, so writing another machine's state (or its own) would throw.
     // Links are the transition's `sends`, which the library sends.
@@ -255,8 +258,8 @@ typedTester.run("no-direct-state-writes, with types", rule, {
     `declare const rename: { name: string }; await ctx.db.patch(projectId, { ...rename });`,
     // Not a db: no insert, query or get.
     `declare const api: { patch(id: string, value: object): Promise<void> }; await api.patch("x", { state: 1 });`,
-    // A loose value says nothing about its keys; the runtime guard has it.
-    `declare const value: Record<string, unknown>; await ctx.db.patch(projectId, value);`,
+    // A loose value on a table no machine holds is the app's business.
+    `declare const value: Record<string, unknown>; await ctx.db.patch(accountId, value);`,
   ]),
   invalid: typed(prelude, [
     // The brief's example again: now the ID's type names the table.
@@ -310,5 +313,14 @@ typedTester.run("no-direct-state-writes, with types", rule, {
       ],
     },
     { code: `await ctx.db.delete(projectId);`, errors: [{ messageId: "delete", data: { table: "projects", owned: "state" } }] },
+    // A value whose type allows any field, on a machine's table: it could hold the state (Muse).
+    {
+      code: `declare const value: Record<string, unknown>; await ctx.db.patch(projectId, value);`,
+      errors: [{ messageId: "unresolved", data: { method: "patch", why: "writes a value whose type allows any field, on projects" } }],
+    },
+    {
+      code: `declare const value: any; await ctx.db.patch("versions", versionId, value);`,
+      errors: [{ messageId: "unresolved", data: { method: "patch", why: "writes a value whose type allows any field, on versions" } }],
+    },
   ]),
 });

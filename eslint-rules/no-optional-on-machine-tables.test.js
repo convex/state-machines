@@ -92,12 +92,15 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
       v.object({ kind: v.literal("cancelled"), ...ended }),
     );`,
     // Known misses: shapes that aren't optional but can still carry one
-    // state's data on every row (a "" sentinel, an empty array, v.any(), a
-    // record). Only review catches those.
+    // state's data on every row (a "" sentinel, an empty array). Only review
+    // catches those.
     versionsWith(`errorMessage: v.string(),`),
     versionsWith(`errors: v.array(v.string()),`),
-    versionsWith(`extra: v.any(),`),
-    versionsWith(`flags: v.record(v.string(), v.boolean()),`),
+    // Items and members with every field required.
+    versionsWith(`steps: v.array(v.object({ name: v.string(), at: v.number() })),`),
+    versionsWith(`source: v.union(v.object({ upload: v.id("_storage") }), v.object({ url: v.string() })),`),
+    // A record or v.any() on a table no machine holds is the app's business.
+    `defineSchema({ accounts: defineTable({ name: v.string(), settings: v.record(v.string(), v.boolean()), raw: v.any() }) });`,
     // Two machines on one row (the lamps fixture).
     `defineSchema({ lamps: defineTable({ name: v.string(), powerState, colorState }) });`,
     // A union of objects without a kind literal isn't a state union.
@@ -136,6 +139,28 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
     {
       code: versionsWith(`meta: v.object({ startedAt: v.number(), failedAt: v.optional(v.number()) }),`),
       errors: [optional("versions.meta.failedAt")],
+    },
+    // However deep: an array's items, a union's members (Muse's lint holes).
+    {
+      code: versionsWith(`steps: v.array(v.object({ name: v.string(), failedAt: v.optional(v.number()) })),`),
+      errors: [optional("versions.steps[].failedAt")],
+    },
+    {
+      code: versionsWith(`source: v.union(v.object({ upload: v.id("_storage") }), v.object({ url: v.string(), note: v.optional(v.string()) })),`),
+      errors: [optional("versions.source.note")],
+    },
+    // A shape that holds anything, on a machine's table.
+    {
+      code: versionsWith(`extra: v.any(),`),
+      errors: [{ messageId: "loose", data: { path: "versions.extra", how: "v.any()", owner: "a machine's state (versions.state)", union: "versionState" } }],
+    },
+    {
+      code: versionsWith(`flags: v.record(v.string(), v.boolean()),`),
+      errors: [{ messageId: "loose", data: { path: "versions.flags", how: "a v.record", owner: "a machine's state (versions.state)", union: "versionState" } }],
+    },
+    {
+      code: versionsWith(`meta: v.object({ history: v.array(v.any()) }),`),
+      errors: [{ messageId: "loose", data: { path: "versions.meta.history[]", how: "v.any()", owner: "a machine's state (versions.state)", union: "versionState" } }],
     },
     // The full message, on the project's table.
     {
@@ -263,6 +288,13 @@ typedTester.run("no-optional-on-machine-tables, with types", rule, {
           data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orderState in ./states" },
         },
       ],
+    },
+    // An array of objects imported from elsewhere: its items' type says one field is optional.
+    {
+      code: `import type { VArray, VObject, VString, VFloat64 } from "convex/values";
+        declare const steps: VArray<{ name: string; at?: number }[], VObject<{ name: string; at?: number }, { name: VString<string, "required">; at: VFloat64<number | undefined, "optional"> }>>;
+        defineSchema({ orders: defineTable({ state: orderState, steps }) });`,
+      errors: [{ messageId: "optional", data: { path: "orders.steps[].at", how: "optional", owner: "a machine's state (orders.state)", union: "orderState in ./states" } }],
     },
     // A helper that returns an optional validator: only its type says so.
     {

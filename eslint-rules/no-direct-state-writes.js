@@ -1,5 +1,6 @@
 import {
   bindingOf,
+  isLoose,
   isStateName,
   keyName,
   LIBRARY_TABLES,
@@ -32,9 +33,10 @@ import {
 // name, spreads, `Object.assign` and update objects filled in later, as far
 // as the file shows them. With types it also reads an ID's table
 // (`patch(projectId, ...)`) and the fields of anything spread or passed in.
-// What it can't see: a key or a value only known at runtime, spread
-// arguments, a helper that wraps the db, and writes from another function
-// (`ctx.runMutation`). The runtime guard has those.
+// A write it can't read, it reports rather than passes: spread arguments,
+// and with types, a value whose type allows any field on a machine's table.
+// What it can't see: a key only known at runtime, a helper that wraps the
+// db, and writes from another function. The runtime guard has those.
 
 const WRITES = new Set(["insert", "patch", "replace", "delete"]);
 
@@ -63,6 +65,8 @@ export default {
       library: "{{table}} is the machine library's table: only the library writes it.",
       unknownTable:
         "This {{method}} {{verb}} `{{key}}`{{via}}, which by its name is a machine's state. If that's so, send the machine an event instead. If it isn't, name the table, `{{named}}`, so this rule can tell.",
+      unresolved:
+        "This {{method}} {{why}}, so this rule can't tell whether it writes a machine's state. Write the call out, `ctx.db.{{method}}(\"<table>\", id, value)`, with a value whose fields are in view or typed.",
     },
   },
 
@@ -194,7 +198,8 @@ export default {
         const method = writeMethod(call);
         if (!method) return;
         const args = call.arguments;
-        if (args.some((arg) => arg.type === "SpreadElement")) return;
+        const report = (messageId, data, node = call) => context.report({ node, messageId, data });
+        if (args.some((arg) => arg.type === "SpreadElement")) return report("unresolved", { method, why: "passes its arguments with a spread" });
         // insert(table, value), patch/replace(table, id, value), delete(table, id),
         // or the older patch/replace(id, value) and delete(id).
         const named = method === "insert" || args.length >= (method === "delete" ? 2 : 3);
@@ -204,7 +209,6 @@ export default {
             ? [staticString(args[0], context)]
             : literalsAt(types, args[0])
           : tablesOfId(types, args[0]);
-        const report = (messageId, data, node = call) => context.report({ node, messageId, data });
 
         const library = tables?.find((table) => LIBRARY_TABLES.includes(table));
         if (library) return report("library", { table: library });
@@ -221,6 +225,8 @@ export default {
         for (const { key, node, verb, via } of written)
           if (table) report("patch", { verb, via, key, table }, node);
           else report("unknownTable", { method, verb, via, key, named: 'ctx.db.patch("<table>", id, value)' }, node);
+        // A machine's table, and a value whose type allows any field: it could hold the state.
+        if (fields && !written.length && value && isLoose(types, unwrap(value))) report("unresolved", { method, why: `writes a value whose type allows any field, on ${table}` });
       },
     };
   },
