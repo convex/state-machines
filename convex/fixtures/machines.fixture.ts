@@ -1,5 +1,5 @@
 import { internalMutationGeneric, makeFunctionReference, mutationGeneric, type FunctionReference } from "convex/server";
-import { v, type ObjectType } from "convex/values";
+import { v, type GenericId, type ObjectType } from "convex/values";
 import { defineMachine, defineMachines, deliveryArgs } from "../lib/machine";
 import schema from "./schema.fixture";
 
@@ -269,8 +269,9 @@ export const KIT_MS = 60_000;
 // first makes a flaky part, whose start writes a charge and throws, and
 // catches that (Astra's repro): the mutation fails anyway. Left open, a kit
 // makes one part when its timer fires, and an empty kit's part refuses. A
-// tester's FILL, by an ignore link, first tries a part of the empty kit's,
-// whose start refuses it, catches that, and makes its own.
+// tester's FILL, by an ignore link, makes the parts `probe.fill` lists,
+// catching the ones it marks, and then tells its parts MADE again by a
+// rollback link, which a made part refuses.
 export const kit = defineMachine(
   schema,
   {
@@ -285,7 +286,7 @@ export const kit = defineMachine(
         on: {
           BUILD: { to: "built", effect: "build", creates: { machine: "part", event: "MADE" } },
           LAPSED: { to: "built", effect: "buildOne", creates: { machine: "part", event: "MADE" } },
-          FILL: { to: "built", effect: "fill", creates: { machine: "part", event: "MADE" } },
+          FILL: { to: "built", effect: "fill", creates: { machine: "part", event: "MADE" }, sends: [{ machine: "part", event: "MADE", onRefused: "rollback" }] },
         },
       },
       built: {},
@@ -304,12 +305,15 @@ export const kit = defineMachine(
         return { kind: "built", parts: 1 };
       },
       fill: async (ctx, { id, create }) => {
-        const empty = (await ctx.db.query("kits").collect()).find((row) => row.name === "empty");
-        if (empty) await create(part, { kitId: empty._id, flaky: false }, { type: "MADE" }).catch(() => null);
-        await create(part, { kitId: id, flaky: false }, { type: "MADE" });
+        const empty = (await ctx.db.query("kits").collect()).find((row) => row.name === "empty")?._id;
+        for (const { kitId, flaky, caught } of probe.fill({ own: id, empty })) {
+          const made = create(part, { kitId, flaky }, { type: "MADE" });
+          await (caught ? made.catch(() => null) : made);
+        }
         return { kind: "built", parts: 1 };
       },
     },
+    links: { "part.MADE": async ({ db, id }) => (await db.query("parts").collect()).filter((row) => row.kitId === id).map((row) => row._id) },
   },
 );
 export const part = defineMachine(
@@ -343,6 +347,12 @@ export const probe = {
   echo: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 10 }),
   ok: async (_ctx: unknown, _args: unknown): Promise<boolean> => true,
   targets: (_args: { id: string }): unknown => [],
+  // A kit's FILL: the parts it makes, in order, and which it catches. A part of the empty kit's is refused, and a flaky
+  // one writes and throws. Left alone, the empty kit's (caught), then its own.
+  fill: ({ own, empty }: { own: GenericId<"kits">; empty?: GenericId<"kits"> }): { kitId: GenericId<"kits">; flaky: boolean; caught: boolean }[] => [
+    ...(empty ? [{ kitId: empty, flaky: false, caught: true }] : []),
+    { kitId: own, flaky: false, caught: false },
+  ],
 };
 export const tester = defineMachine(
   schema,

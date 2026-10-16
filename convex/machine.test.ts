@@ -593,6 +593,34 @@ describe("links", () => {
     expect(await codeOf(t.run((ctx) => tester.send(ctx, a, { type: "STOCK" })))).toBe("LINK_BUDGET");
   });
 
+  test("a bug a receiver's effect caught fails its step as the effect ends, so no refusal can pass the branch off as refused (Astra's repro)", async () => {
+    const t = initFixtureTest();
+    const empty = await created(t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" })));
+    const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "kit" }, { type: "OPEN" })));
+    const [a] = await makeTesters(t, 1);
+    // A flaky part writes its charge and throws, a bug; the empty kit's part is refused by its start.
+    const [bug, good] = [{ kitId, flaky: true, caught: true }, { kitId, flaky: false, caught: false }];
+    const refusal = (caught: boolean) => ({ kitId: empty, flaky: false, caught });
+    for (const parts of [
+      // Astra's: the effect catches the bug and makes a good part, and the kit's rollback link to its parts after it is refused.
+      [bug, good],
+      // A refusal it caught before the bug, and one it didn't catch after it: the bug is the failure either way.
+      [refusal(true), bug, good],
+      [bug, refusal(false)],
+    ]) {
+      const fill = vi.spyOn(probe, "fill").mockReturnValueOnce(parts);
+      // v7 let the refusal stand for the branch: the tester's step was done, and the card's error went nowhere.
+      expect(await codeOf(t.run((ctx) => tester.send(ctx, a, { type: "STOCK" }))), JSON.stringify(parts)).toContain("The card was declined.");
+      expect(fill).toHaveBeenCalledTimes(1);
+      fill.mockRestore();
+    }
+    // The kit's step failed before saving or sending anything, and the tester's with it.
+    expect(await t.run(async (ctx) => (await ctx.db.get("kits", kitId))!.state)).toEqual({ kind: "open" });
+    expect(await t.run((ctx) => ctx.db.query("parts").collect())).toEqual([]);
+    expect(await ledger(t)).toEqual([]);
+    expect(await testerState(t, a)).toMatchObject({ n: 0 });
+  });
+
   test("a rollback link's receiver steps inline: when it throws or refuses, the whole mutation fails, both steps or neither", async () => {
     const t = initFixtureTest();
     const [a, b] = await makeTesters(t, 2);
@@ -927,6 +955,7 @@ describe("diagrams", () => {
       `  room -.->|"ROOM_CLOSED (ignore)"| guest`,
       `  guest -.->|"GUEST_LEFT (ignore)"| room`,
       `  kit -->|"creates 1+ by MADE"| part`,
+      `  kit -.->|"MADE (rollback)"| part`,
     ]);
   });
 

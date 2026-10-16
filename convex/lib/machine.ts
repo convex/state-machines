@@ -433,8 +433,9 @@ const PRUNE_BATCH = 500;
 const list = <T>(value: T | readonly T[] | undefined): T[] => (value === undefined ? [] : Array.isArray(value) ? [...value] : [value as T]);
 const same = (a: unknown, b: unknown) => compareValues(a as Value, b as Value) === 0;
 const tablesOf = (schema: AnySchema) => schema.tables as Record<string, { validator: AnyValidator }>;
-// The code a ConvexError carries, across a sub-transaction too.
+// The code a ConvexError carries, across a sub-transaction too. LINK_REFUSED is a refusal from below, which `ignore` isolates.
 const codeOf = (error: unknown) => (error instanceof ConvexError ? (error.data as Loose)?.code : undefined);
+const refused = (error: unknown) => codeOf(error) === "LINK_REFUSED";
 
 // The library writes through the raw db. A guarded db maps to its raw one
 // here, where nothing outside this module can reach it.
@@ -457,10 +458,14 @@ const snapshot = <T>(value: T): T => frozen(jsonToConvex(convexToJson(value as V
 // row before either wrote it. Taken before the first await, released when
 // the step and its links are done. And a step that throws once it has begun
 // writing is remembered, so the app's builders fail the mutation even if the
-// handler caught the error: its half-done writes never commit.
+// handler caught the error: its half-done writes never commit. The first
+// failure is kept, unless it was a refusal and a bug came after it: a
+// refusal can't hide a bug.
 const busy = new WeakSet<object>();
 const failures = new WeakMap<object, unknown>();
-const remember = (db: object, error: unknown) => failures.has(db) || failures.set(db, error);
+const remember = (db: object, error: unknown) => {
+  if (!failures.has(db) || (refused(failures.get(db)) && !refused(error))) failures.set(db, error);
+};
 // What a call shares with the links and creates it runs: the link budget left, and whether it has begun writing.
 type Run = { budget: number; wrote: boolean };
 async function exclusive<T>(ctx: { db: unknown }, go: (run: Run) => Promise<T>, budget = LINK_BUDGET): Promise<T> {
@@ -716,7 +721,7 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     const to = transition.to ?? args.state!.kind;
     const created: Record<string, string[]> = {};
     const done = new Set<CreateRule>();
-    let creating = false;
+    let [creating, failed] = [false, false];
     const create = async (machine: unknown, fields: Loose, event: Event) => {
       const target = runtimeOf(machine);
       const rule = transition.creates.find((item) => item.machine === target.name && item.event === event.type);
@@ -732,8 +737,9 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
         (created[target.table] ??= []).push(result.id);
         return result.id;
       } catch (error) {
-        // The child may have written before it threw: the mutation fails, even if the effect catches this.
+        // The child may have written before it threw: the step fails, even if the effect catches this.
         remember(raw(ctx), error);
+        failed = true;
         throw error;
       } finally {
         if (first) creating = false;
@@ -742,7 +748,14 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     const run = transition.effect ? code.effects![transition.effect] : undefined;
     // The guarded db, and no runMutation or runQuery: a nested function would run outside this step.
     const own = { ...ctx, db: guardDb(raw(ctx), catalogOf(runtime).owned), runMutation: undefined, runQuery: undefined };
-    const next = run ? await run(...([own, { ...args, to, create }] as never[])) : transition.to ? { kind: to } : args.state!;
+    let next: State;
+    try {
+      next = run ? await run(...([own, { ...args, to, create }] as never[])) : transition.to ? { kind: to } : args.state!;
+    } finally {
+      // A create that failed fails the step as its effect ends, caught or not, before anything is saved or sent,
+      // with the worst failure remembered: a bug, not a refusal after or before it.
+      if (failed) throw failures.get(raw(ctx));
+    }
     for (const rule of transition.creates)
       if (!done.has(rule)) fail("UNDECLARED_CREATE", `${name}'s ${args.event.type} step declares it creates a ${rule.machine}, and its effect didn't.`);
     if (next?.kind !== to) fail("WRONG_STATE", `${name}'s ${transition.effect} effect returned ${String(next?.kind)}, not the whole ${to} state.`);
@@ -801,7 +814,7 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
         const args = { machine: send.machine, id: targetId, event: send.event, link: { machine: name, id, depth: link.depth, budget: step.run.budget } };
         // A refusal below it comes back as LINK_REFUSED, with the budget its branch left.
         const result = await ctx.runMutation(catalogOf(runtime).deliver!, args).catch((error: unknown) => {
-          if (codeOf(error) !== "LINK_REFUSED") throw error;
+          if (!refused(error)) throw error;
           const { message, budget } = (error as ConvexError<{ message: string; budget: number }>).data;
           return { status: "rejected" as const, reasons: [message], budget };
         });
@@ -1059,11 +1072,11 @@ export function defineMachines<Schema extends AnySchema>(
             const live = link || (timer?.dueAt === args.dueAt && db.normalizeId(run.table as never, args.id) && (await db.get(args.id as GenericId<string>)));
             const by: By = link ? { kind: "link", machine: link.machine, id: link.id } : { kind: "timer" };
             const result = live ? await run.apply(c, args.id, { type: args.event }, by, { id: args.id, depth: link?.depth ?? 0, run: shared }) : undefined;
-            // A create its effect caught still fails the step: thrown here rather than as the handler returns, so a refusal carries the budget.
-            if (failures.has(db)) throw failures.get(db);
             return { status: result?.status ?? "skipped", reasons: result?.status === "rejected" ? result.reasons : [], budget: shared.budget };
           } catch (error) {
-            throw link && codeOf(error) === "LINK_REFUSED" ? new ConvexError({ ...(error as ConvexError<{ code: string; message: string }>).data, budget: shared.budget }) : error;
+            // A refusal goes back with the budget its branch left. A bug the step remembered can't pass for one.
+            const failure = failures.has(db) && !refused(failures.get(db)) ? failures.get(db) : error;
+            throw link && refused(failure) ? new ConvexError({ ...(failure as ConvexError<{ code: string; message: string }>).data, budget: shared.budget }) : failure;
           }
         },
         link?.budget,
