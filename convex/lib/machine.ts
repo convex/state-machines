@@ -881,8 +881,8 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     return {
       create: v.union(v.object({ status: v.literal("done"), id: v.id(table), from: v.literal("start"), to: kinds }), refusal),
       send: v.union(v.object({ status: v.literal("done"), from: kinds, to: kinds, created }), refusal),
-      // Without a role, inspect is always null.
-      inspect: asked.length ? v.union(v.null(), inspection) : v.null(),
+      // Without a role, inspect is always null. With one, an object, its events empty if they're all start events.
+      inspect: roles.length ? v.union(v.null(), inspection) : v.null(),
     };
   };
 

@@ -1,11 +1,13 @@
 import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { ConvexError, v, type GenericId, type ObjectType } from "convex/values";
+import { validate } from "convex-helpers/validators";
+import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { color, guest, HEARTBEAT_MS, job, kit, KIT_MS, machines, MAX_RUN_MS, part, ping, poll, power, probe, room, tester, TICK_MS } from "./fixtures/machines.fixture";
 import schema from "./fixtures/schema.fixture";
 import { defineMachine, defineMachines, deliveryArgs, machineTables } from "./lib/machine";
 import { duration, linkedDiagram, stateDiagram } from "./lib/mermaid";
-import { advance, asInternal, initFixtureTest } from "./test.setup";
+import { advance, asInternal, initFixtureTest, modules } from "./test.setup";
 
 // The library's features, on the fixture machines (fixtures/machines.fixture.ts).
 
@@ -460,6 +462,31 @@ describe("who may send what", () => {
       { event: "RESET", to: null, allowed: false, code: "NOT_ACCEPTED", reasons: ["RESET isn't possible while white. It's possible from warm, colored."] },
     ]);
     expect((await events([{ type: "PAINT", hue: 10 }]))[0]).toEqual({ event: "PAINT", to: "colored", allowed: true, reasons: [] });
+  });
+
+  test("a machine whose role sends only a start event inspects to an object, which its own validator takes (Astra's and Muse's repro)", async () => {
+    const things = defineSchema({ ...machineTables, things: defineTable({ owner: v.string(), state: v.union(v.object({ kind: v.literal("open") }), v.object({ kind: v.literal("done") })) }) });
+    // The owner creates it, and the server moves it on: no event of the owner's for a row that exists.
+    const thing = defineMachine(
+      things,
+      {
+        name: "thing",
+        table: "things",
+        callers: { owner: "Only its owner can do that." },
+        events: { owner: { CREATE: {} }, server: { FINISH: {} } },
+        states: { start: { on: { CREATE: { to: "open" } } }, open: { on: { FINISH: { to: "done" } } }, done: {} },
+      },
+      { callers: { owner: async (ctx, { row }) => (await ctx.auth.getUserIdentity())?.subject === row.owner } },
+    );
+    defineMachines(things, [thing], builders);
+    const t = convexTest(things, modules).withIdentity(MIA);
+    const id = await created(t.run((ctx) => thing.create(ctx, { owner: "mia" }, { type: "CREATE" })));
+    const inspection = await t.run((ctx) => thing.inspect(ctx, id));
+    expect(inspection).toEqual({ kind: "open", events: [], timers: [] });
+    // v7 keyed the validator on the owner's events for a row, which are none, so it was v.null() and refused this.
+    expect(validate(thing.results.inspect, inspection)).toBe(true);
+    expect(validate(thing.results.inspect, null)).toBe(true);
+    expect(validate(thing.results.inspect, { ...inspection, events: [{ event: "CREATE", to: null, allowed: false, reasons: [] }] })).toBe(false);
   });
 
   test("every method refuses until its machine is in a catalog, inspect too (Fable, Muse)", async () => {
