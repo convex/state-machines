@@ -255,6 +255,21 @@ describe("timers", () => {
     expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), {}))).toEqual([]);
   });
 
+  test("failedTimers' limit counts failed deliveries only: other functions' failures can't hide an older stuck timer", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+    vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
+    await advance(t, 61_000);
+    // Then a burst of newer failures from something else the app schedules.
+    const crashes = makeFunctionReference<"mutation", Record<string, never>>("fixtures/machines.fixture:crashes");
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 3; i++) await ctx.scheduler.runAfter(0, crashes, {});
+    });
+    await advance(t, 100);
+    expect((await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((job) => job.state.kind === "failed"))).length).toBe(4);
+    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { limit: 1 }))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+  });
+
   test("a timer's deletion is its step's first write: internal code that catches its guard's error can't commit it alone", async () => {
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);

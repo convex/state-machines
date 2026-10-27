@@ -2,7 +2,7 @@
 
 Write your app's lifecycles (an order, a build, a booking) as state machines that run inside your own Convex mutations. The rules are plain data, so the diagram is drawn from the same rules the code runs and can't drift from it. The state is a typed field on your own row, so you query it like any other field.
 
-It's a Convex component, `@convex-dev/state-machines`: a library your mutations call, and a small component that keeps each machine's history. It's experimental: not published to npm yet, and not used in production.
+It's a Convex component, `@convex-dev/state-machines`: a library your mutations call, and a small component that keeps each machine's history. It's experimental: not published to npm yet.
 
 ## Why
 
@@ -228,7 +228,7 @@ await project.armTimers(ctx, id)             // internal ctx only: arms its stat
 await project.history(ctx, id, { paginationOpts, order? }) // its history, oldest first, from the component
 project.events.owner, project.startEvents.owner // validators for an endpoint's args
 project.results.send                         // validators for its `returns`: create, send and inspect
-machines.failedTimers(ctx), machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
+machines.failedTimers(ctx, { limit? }), machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
 // Refusals: NOT_ALLOWED, NOT_ACCEPTED, GUARD_BLOCKED. Thrown: ConvexError({ code, message }). A wiring mistake throws when the app loads.
 ```
 
@@ -328,7 +328,7 @@ export default [{ files: ["convex/**/*.ts"], ...machines.configs.recommended }];
 ```bash
 npm install
 npm run dev     # builds the package, and runs Let's Build It on a Convex deployment
-npm run check   # build, typecheck, lint, every test, and every example's diagrams
+npm run check   # build, typecheck, lint, every test, every example's diagrams, and the type-error probes
 ```
 
 ```

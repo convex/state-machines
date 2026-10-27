@@ -418,6 +418,14 @@ export const buildKit = machines.mutation({
   handler: async (ctx, { kitId, count, retry }) => await kit.send(ctx, kitId, { type: "BUILD", count, retry }),
 });
 
+// Some other scheduled function that fails: a cron or a job of the app's own, nothing to do with a timer.
+export const crashes = machines.internalMutation({
+  args: {},
+  handler: async () => {
+    throw new Error("photo processing failed");
+  },
+});
+
 // Internal code that calls the delivery itself and catches its error: the
 // timer's deletion is the step's first write, so the builder fails the
 // mutation anyway, and the timer stays.

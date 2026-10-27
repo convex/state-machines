@@ -21,6 +21,7 @@
 import type { Auth, DataModelFromSchemaDefinition, DocumentByName, FunctionReference, PaginationOptions, PaginationResult } from "convex/server";
 import type { GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter, MutationBuilder } from "convex/server";
 import type { GenericMutationCtx, GenericQueryCtx, SchemaDefinition, TableNamesInDataModel, WithoutSystemFields } from "convex/server";
+import { getFunctionName } from "convex/server";
 import { compareValues, ConvexError, convexToJson, jsonToConvex, v, type GenericId, type Infer, type ObjectType } from "convex/values";
 import type { PropertyValidators, Validator, Value } from "convex/values";
 import { customMutation } from "convex-helpers/server/customFunctions";
@@ -539,6 +540,10 @@ function guardDb(db: Db, owned: Map<string, string[]>): Db {
 }
 
 // Cancelling a job that's running would cancel what it schedules, so only pending ones.
+// A function's name as Convex records it on a scheduled job ("machines.js:deliver"), and as a
+// reference gives it ("machines:deliver"), brought to one form so the two can be compared.
+const functionKey = (name: string) => name.replace(/\.js:/, ":");
+
 async function cancelIfPending(ctx: AnyCtx, job: GenericId<"_scheduled_functions">) {
   if ((await raw(ctx).system.get("_scheduled_functions", job))?.state.kind === "pending") await ctx.scheduler.cancel(job);
 }
@@ -1144,16 +1149,20 @@ export function defineMachines<Schema extends AnySchema>(
      * For an operator or a cron: timers whose delivery threw, newest first.
      * Each stays pending on its row until rearmTimer delivers it. Read from
      * Convex's own record of scheduled functions, which it keeps for 7 days:
-     * `limit` is how many failed functions to look through, any function's.
+     * `limit` is how many failed deliveries to look through. Other functions'
+     * failures (crons, actions) aren't counted, so a burst of them can't hide
+     * an older stuck timer.
      */
     async failedTimers(ctx: StepCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
       internalOnly(ctx, "machines.failedTimers");
       const db = raw(ctx);
-      // There's no index on a job's state, so this reads newest first until it has seen `limit` failed ones.
       const failed: { machine: string; id: string; event: string; dueAt: number }[] = [];
+      if (!catalog.deliver) return failed;
+      const delivery = functionKey(getFunctionName(catalog.deliver));
+      // There's no index on a job's state or name, so this reads newest first until it has seen `limit` failed deliveries.
       let seen = 0;
       for await (const job of db.system.query("_scheduled_functions").order("desc")) {
-        if (job.state.kind !== "failed") continue;
+        if (job.state.kind !== "failed" || functionKey(job.name) !== delivery) continue;
         if (seen++ >= limit) break;
         const args = job.args[0] as Partial<DeliveryArgs> | undefined;
         const run = typeof args?.machine === "string" ? byName.get(args.machine) : undefined;

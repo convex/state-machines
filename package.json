@@ -40,7 +40,14 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "!src/**/*.test.*",
+    "!src/**/vitest.config.ts",
+    "!src/client/fixtures",
+    "!src/client/_generated",
+    "!src/eslint/fixture",
+    "!src/eslint/testing.js",
+    "!src/eslint/tsconfig.json"
   ],
   "exports": {
     "./package.json": "./package.json",
