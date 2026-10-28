@@ -9,13 +9,15 @@ import { fieldsFromType, importOf, initOf, isStateName, keyName, memberName, typ
 // carry the same data unseen; and a field that's optional in every member of
 // a state union, which is the same thing moved inside.
 //
-// A table holds a machine's states if one of its fields, or the row, is a
-// `v.union` of `v.object`s that each have `kind: v.literal(...)`. The code
-// says so for a union written in the schema file; the type says so for one
-// imported from another (when the file has type information). Without
-// types, a field named `state` or `<name>State` whose validator the file
-// doesn't show (an import, a helper's result) is taken to be one: that's the
-// name a machine's state has.
+// A table holds a machine's states if a field named `state` or
+// `<name>State` (as the runtime finds them) is a `v.union` of `v.object`s
+// that each have `kind: v.literal(...)`. The code says so for a union written
+// in the schema file; the type says so for one imported from another (when
+// the file has type information). Without types, a field with that name
+// whose validator the file doesn't show (an import, a helper's result) is
+// taken to be one. A tagged union under any other name, or as the row, is
+// app data. So is a state field that isn't a machine yet: the catalog's
+// `notMachines`, as "table.field", which this rule takes as an option too.
 
 const RULE = "machines/no-optional-on-machine-tables";
 const disable = `\`// eslint-disable-next-line ${RULE} -- <reason>\``;
@@ -27,7 +29,13 @@ export default {
       description:
         "Keep state-specific data in a machine's union members, not in optional or nullable fields on its table.",
     },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        properties: { notMachines: { type: "array", items: { type: "string" }, uniqueItems: true } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
       optional: `{{path}} is {{how}}, on a table that holds {{owner}}. If one state has it, put it in that state's member of {{union}}; if several do, repeat it in each of their members with a shared spread; if every state does, make it a required field here. If it changes every few seconds (a driver's live location), give it a table of its own, keyed by this row's ID: here or in a state, every change rewrites the row the machine and its readers read. Only if it's app data that's optional in every state, keep it and say why: ${disable}.`,
       optionalState:
@@ -39,6 +47,7 @@ export default {
 
   create(context) {
     const types = typesOf(context);
+    const notMachines = new Set(context.options[0]?.notMachines ?? []);
 
     // What the rule needs to know about a validator: its kind, whether it's
     // optional or nullable, a union's members and an object's fields. Read
@@ -147,6 +156,22 @@ export default {
       return null;
     }
 
+    // Whether a union written inside a table is app data: anywhere but as a
+    // state field's value, or on a state field that isn't a machine yet. A
+    // union outside a table may be any table's state, so it's checked.
+    function isAppData(call) {
+      let node = call;
+      while (node.parent.type === "CallExpression" && isV(unwrap(node.parent.callee), "optional")) node = node.parent;
+      const property = node.parent.type === "Property" && node.parent.value === node ? node.parent : null;
+      const table = property?.parent.parent;
+      if (table?.type === "CallExpression" && isDefineTable(unwrap(table.callee)) && table.arguments[0] === property.parent) {
+        const field = keyName(property, context);
+        return !isStateName(field) || notMachines.has(`${tableName(table) ?? ""}.${field}`);
+      }
+      for (let up = call.parent; up; up = up.parent) if (up.type === "CallExpression" && isDefineTable(unwrap(up.callee))) return true;
+      return false;
+    }
+
     // A `v.union(...)`'s name, for the message: its const, the table it's
     // the row of, or the table field it's written in.
     function unionLabel(call) {
@@ -187,7 +212,7 @@ export default {
         // per-state shape, and fine.
         if (isV(callee, "union")) {
           const view = read(call);
-          if (!isStateUnion(view)) return;
+          if (!isStateUnion(view) || isAppData(call)) return;
           const lists = view.members.map((member) => member.fields ?? []);
           const label = unionLabel(call);
           for (const first of lists[0]) {
@@ -211,18 +236,23 @@ export default {
         // checked where the union is written.
         if (doc.kind !== "object" || !doc.fields) return;
 
-        // The fields that hold a machine's states: state unions, written here
-        // or typed as one, and state-named fields the file can't read.
-        const stateFields = new Map();
+        // The fields that hold a machine's states: state-named fields with a
+        // state union, written here or typed as one, or that the file can't
+        // read. A state field that isn't a machine yet is left out, and
+        // isn't checked as the table's other fields are.
+        const stateFields = new Set();
+        const notYet = new Set();
         for (const field of doc.fields) {
+          if (!isStateName(field.name)) continue;
           const view = field.view.optional ? { ...field.view, optional: null } : field.view;
-          if (isStateUnion(view) || (isStateName(field.name) && view.kind === null))
-            stateFields.set(field.name, isStateName(field.name) ? "a machine's state" : "a state union");
+          if (!isStateUnion(view) && view.kind !== null) continue;
+          if (notMachines.has(`${table}.${field.name}`)) notYet.add(field.name);
+          else stateFields.add(field.name);
         }
         if (!stateFields.size) return;
 
-        const owner = [...stateFields].map(([name, what]) => `${what} (${table}.${name})`).join(" and ");
-        const [firstState] = stateFields.keys();
+        const owner = [...stateFields].map((name) => `a machine's state (${table}.${name})`).join(" and ");
+        const [firstState] = stateFields;
         const union = unionName(
           doc.fields.find((field) => field.name === firstState),
           `${table}.${firstState}`,
@@ -234,11 +264,11 @@ export default {
             context.report({
               node: field.node,
               messageId: "optionalState",
-              data: { path, owner: stateFields.get(field.name), union: unionName(field, path) },
+              data: { path, owner: "a machine's state", union: unionName(field, path) },
             });
         }
         checkFields(
-          doc.fields.filter((field) => !stateFields.has(field.name)),
+          doc.fields.filter((field) => !stateFields.has(field.name) && !notYet.has(field.name)),
           table,
           owner,
           union,

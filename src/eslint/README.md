@@ -7,6 +7,9 @@ Guardrails that keep the schema-first design (the root README) intact when an ag
 import machines from "@convex-dev/state-machines/eslint";
 
 export default [{ files: ["convex/**/*.ts"], ...machines.configs.recommended }];
+
+// With state fields that aren't machines yet: the list defineMachines has.
+export default [{ files: ["convex/**/*.ts"], ...machines.recommended({ notMachines: ["renewals.state"] }) }];
 ```
 
 | | |
@@ -16,13 +19,13 @@ export default [{ files: ["convex/**/*.ts"], ...machines.configs.recommended }];
 | `no-brand-bypass.js` | No direct call to the machines' delivery outside `convex/machines.ts`, and no `_handler` outside tests: the two ways round the internal brand |
 | `require-disable-reason.js` | An `eslint-disable` that turns any of them off must say why |
 
-`configs.recommended` turns all four on. Give them type information (typescript-eslint's `projectService`) and they see further. There's nothing to configure but where `no-brand-bypass` is off (below). This repo's `eslint.config.js` runs them on the example apps. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
+`configs.recommended` turns all four on, and `recommended({ notMachines })` does too, with the catalog's list of state fields that aren't machines yet, as `"table.field"`: `no-optional-on-machine-tables` and `no-direct-state-writes` leave those to the app, and each takes the list as its own `notMachines` option. Give them type information (typescript-eslint's `projectService`) and they see further. There's nothing else to configure but where `no-brand-bypass` is off (below). This repo's `eslint.config.js` runs them on the example apps. With types, the rules read the app's `DataModel` (the nearest `_generated/dataModel.d.ts`): a field named `state` or `<name>State` that holds a union of objects tagged with a string `kind` is a machine's. Without types, a field with that name is taken to be one.
 
 ## `no-optional-on-machine-tables`
 
 This one is policy, not correctness: an optional nickname next to a union doesn't break the machine. It stays an error because the mistake it catches is the one agents make first when a state needs more data, and because a disable has to say why, which puts the decision in the diff where someone can see it.
 
-A table holds a machine's states if one of its fields is a `v.union` of `v.object`s that each have `kind: v.literal(...)` (in the code, or by its type when the union is imported), or if the field is named `state` or `<name>State` and the file doesn't show what it is. On such a table it refuses:
+A table holds a machine's states if a field named `state` or `<name>State` is a `v.union` of `v.object`s that each have `kind: v.literal(...)` (in the code, or by its type when the union is imported), or has that name and the file doesn't show what it is. That's how the runtime finds a machine's fields: a tagged union under another name (`actor`, `grant`), or as the row, is app data, and so is a field on the `notMachines` list. On such a table it refuses:
 
 ```ts
 versions: defineTable({
@@ -38,7 +41,7 @@ projects: defineTable({ state: v.optional(projectState) }),   // the state itsel
 deliveries: defineTable({ state: deliveryState, location: v.optional(position) }),   // a live position
 ```
 
-and, in any state union, a field that's optional in every member, which is the same field moved inside to get past the first check.
+and, in any state union, a field that's optional in every member, which is the same field moved inside to get past the first check. A union written in a table is a state union only as a state field's value; one in a const may be any table's, so it's checked wherever it is.
 
 What an agent sees:
 

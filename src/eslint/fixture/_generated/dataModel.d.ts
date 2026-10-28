@@ -17,6 +17,16 @@ export type DataModel = {
       stateTimers: { event: string; dueAt: number; job: GenericId<"_scheduled_functions"> }[];
     };
   };
+  // A state union that isn't a machine yet: what the rules' `notMachines` names.
+  renewals: {
+    document: {
+      _id: GenericId<"renewals">;
+      _creationTime: number;
+      memberId: string;
+      state: { kind: "pending" } | { kind: "paid"; paidAt: number };
+      stateTimers: { event: string; dueAt: number; job: GenericId<"_scheduled_functions"> }[];
+    };
+  };
   // A plain `state` that isn't a machine's: a string.
   drafts: { document: { _id: GenericId<"drafts">; _creationTime: number; state: string } };
 };

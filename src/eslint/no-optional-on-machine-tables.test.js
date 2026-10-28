@@ -272,6 +272,85 @@ syntaxTester.run("no-optional-on-machine-tables", rule, {
   ],
 });
 
+// Only a field named `state` or `<name>State` holds a machine's states, as
+// the runtime finds them. A tagged union under any other name is app data,
+// and so is a state field the catalog lists in `notMachines`.
+const renewals = `defineSchema({
+  renewals: defineTable({
+    memberId: v.string(),
+    state: v.union(v.object({ kind: v.literal("pending") }), v.object({ kind: v.literal("declined"), declinedAt: v.number() })),
+    declinedAt: v.optional(v.number()),
+  }),
+});`;
+const notMachines = [{ notMachines: ["renewals.state"] }];
+syntaxTester.run("no-optional-on-machine-tables, state fields only", rule, {
+  valid: [
+    // Tagged unions that are data: who did something, what a grant is.
+    `defineSchema({
+      auditLog: defineTable({
+        actor: v.union(v.object({ kind: v.literal("member"), memberId: v.string() }), v.object({ kind: v.literal("system") })),
+        note: v.optional(v.string()),
+      }),
+    });`,
+    `defineSchema({
+      grants: defineTable({
+        grant: v.union(
+          v.object({ kind: v.literal("annual"), endsAt: v.number(), note: v.optional(v.string()) }),
+          v.object({ kind: v.literal("life"), note: v.optional(v.string()) }),
+        ),
+      }),
+    });`,
+    // A row that is a tagged union, written in the table.
+    `defineSchema({
+      tickets: defineTable(
+        v.union(v.object({ kind: v.literal("open"), note: v.optional(v.string()) }), v.object({ kind: v.literal("closed"), note: v.optional(v.string()) })),
+      ),
+    });`,
+    // A state field on the list, with its table's other fields, and a field optional in all its members.
+    { code: renewals, options: notMachines },
+    {
+      code: `defineSchema({
+        renewals: defineTable({
+          state: v.union(v.object({ kind: v.literal("pending"), note: v.optional(v.string()) }), v.object({ kind: v.literal("paid"), note: v.optional(v.string()) })),
+        }),
+      });`,
+      options: notMachines,
+    },
+    // A not-yet field beside a machine's: neither it nor its members are held to the rule.
+    {
+      code: `defineSchema({
+        orders: defineTable({
+          state: v.union(v.object({ kind: v.literal("open") }), v.object({ kind: v.literal("shipped") })),
+          refundState: v.union(v.object({ kind: v.literal("none") }), v.object({ kind: v.literal("asked"), notes: v.array(v.object({ at: v.optional(v.number()) })) })),
+        }),
+      });`,
+      options: [{ notMachines: ["orders.refundState"] }],
+    },
+  ],
+  invalid: [
+    // Off the list, renewals.state is a machine's.
+    { code: renewals, errors: [{ messageId: "optional", data: { path: "renewals.declinedAt", how: "optional", owner: "a machine's state (renewals.state)", union: "renewals.state" } }] },
+    // The list frees what it names, and nothing else.
+    {
+      code: `defineSchema({ orders: defineTable({ state: orderState, trackingCode: v.optional(v.string()) }) });`,
+      options: notMachines,
+      errors: [{ messageId: "optional", data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orderState" } }],
+    },
+    // A not-yet field's table, with a machine on another field, is still a machine's table.
+    {
+      code: `defineSchema({
+        orders: defineTable({
+          state: v.union(v.object({ kind: v.literal("open") }), v.object({ kind: v.literal("shipped") })),
+          refundState: v.union(v.object({ kind: v.literal("none") }), v.object({ kind: v.literal("asked") })),
+          trackingCode: v.optional(v.string()),
+        }),
+      });`,
+      options: [{ notMachines: ["orders.refundState"] }],
+      errors: [{ messageId: "optional", data: { path: "orders.trackingCode", how: "optional", owner: "a machine's state (orders.state)", union: "orders.state" } }],
+    },
+  ],
+});
+
 // With types: a union imported from another module is a state union by its type.
 const prelude = `import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";

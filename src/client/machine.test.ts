@@ -1,11 +1,11 @@
-import { defineSchema, defineTable, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
+import { defineSchema, defineTable, internalMutationGeneric, type DataModelFromSchemaDefinition, internalQueryGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { ConvexError, v, type GenericId, type ObjectType } from "convex/values";
 import { validate } from "convex-helpers/validators";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { color, guest, HEARTBEAT_MS, job, kit, KIT_MS, machines, MAX_RUN_MS, part, ping, poll, power, probe, room, tester, TICK_MS } from "./fixtures/machines.fixture.js";
 import schema from "./fixtures/schema.fixture.js";
-import { defineMachine, defineMachines, deliveryArgs, machineTimers } from "./machine.js";
+import { defineMachine, defineMachines, deliveryArgs, machineTimers, type AppCtx } from "./machine.js";
 import { duration, linkedDiagram, stateDiagram } from "./mermaid.js";
 import { advance, asInternal, components, historyOf, initFixtureTest, modules } from "./setup.test.js";
 
@@ -1011,6 +1011,101 @@ describe("the checks at definition and in the catalog", () => {
     expect(thrown(() => defineMachine(loose, rules as never, { callers: { anyone: () => true } } as never))).toContain(
       `"waiting"'s timer DUE is at "retryAt", not a required number in its data.`,
     );
+  });
+});
+
+describe("state fields that aren't machines yet", () => {
+  // An app moving one lifecycle at a time: things has its machine, and
+  // renewals has a state union that will be a machine later.
+  const renewalState = v.union(v.object({ kind: v.literal("pending") }), v.object({ kind: v.literal("paid"), paidAt: v.number() }));
+  const adopting = defineSchema({
+    things: tiny.tables.things,
+    renewals: defineTable({ memberId: v.string(), state: renewalState, stateTimers: machineTimers }),
+  });
+  const makeThing = () =>
+    defineMachine(
+      adopting,
+      {
+        name: "thing",
+        table: "things",
+        history: false,
+        callers: { anyone: "" },
+        events: { anyone: { MAKE: {} } },
+        states: { start: { on: { MAKE: { to: "here" } } }, here: {}, gone: {} },
+      },
+      { callers: { anyone: () => true } },
+    );
+  // A registered function's body, as convex-test runs it: the builder's guarded ctx.
+  const body = <A>(fn: unknown, ctx: object, args: A) => (fn as { _handler: (ctx: object, args: A) => Promise<unknown> })._handler(ctx, args);
+
+  test("a state field with no machine fails the load, unless notMachines lists it", () => {
+    expect(thrown(() => defineMachines(adopting, [makeThing()], builders))).toContain("renewals.state holds a state union, but no machine in the catalog is on it.");
+    expect(thrown(() => defineMachines(adopting, [makeThing()], { ...builders, notMachines: ["renewals.state"] }))).toBe("");
+  });
+
+  test("an entry that isn't a state field, or that a machine is on, fails the load", () => {
+    const problems = thrown(() =>
+      defineMachines(adopting, [makeThing()], {
+        ...builders,
+        notMachines: [
+          "renewals.state",
+          // @ts-expect-error not a state field: the types take only the schema's
+          "renewals.memberId",
+          // @ts-expect-error not a table
+          "members.state",
+          // @ts-expect-error not "table.field"
+          "renewals",
+        ],
+      }),
+    );
+    const notAField = (entry: string) =>
+      `notMachines has "${entry}", which isn't a state field in the schema: name it "table.field", where the field is \`state\` or \`<name>State\` holding a union tagged with \`kind\`.`;
+    for (const entry of ["renewals.memberId", "members.state", "renewals"]) expect(problems).toContain(notAField(entry));
+    expect(thrown(() => defineMachines(adopting, [makeThing()], { ...builders, notMachines: ["renewals.state", "things.state"] }))).toContain(
+      "things.state is in notMachines, but thing is on it: take it off the list.",
+    );
+  });
+
+  test("the catalog's builders write a field on the list, types and runtime, and still guard the machines'", async () => {
+    const catalog = defineMachines(adopting, [makeThing()], { ...builders, notMachines: ["renewals.state"] });
+    const t = convexTest(adopting, modules);
+    const renew = catalog.mutation({
+      args: { memberId: v.string() },
+      handler: async (ctx, { memberId }) => {
+        const id = await ctx.db.insert("renewals", { memberId, state: { kind: "pending" }, stateTimers: [] });
+        await ctx.db.patch("renewals", id, { state: { kind: "paid", paidAt: 1 } });
+        await ctx.db.replace("renewals", id, { memberId, state: { kind: "paid", paidAt: 2 }, stateTimers: [] });
+        return id;
+      },
+    });
+    const id = (await t.run((ctx) => body(renew, ctx, { memberId: "mia" }))) as GenericId<"renewals">;
+    expect(await t.run(async (ctx) => (await ctx.db.get("renewals", id))!.state)).toEqual({ kind: "paid", paidAt: 2 });
+    const remove = catalog.mutation({ args: { id: v.id("renewals") }, handler: async (ctx, { id }) => await ctx.db.delete("renewals", id) });
+    await t.run((ctx) => body(remove, ctx, { id }));
+    expect(await t.run((ctx) => ctx.db.get("renewals", id))).toBeNull();
+
+    // A machine's state is still the machine's.
+    const sneak = catalog.mutation({
+      args: { id: v.id("things") },
+      // @ts-expect-error things.state belongs to a machine
+      handler: async (ctx, { id }) => await ctx.db.patch("things", id, { state: { kind: "gone" } }),
+    });
+    const thing = await t.run((ctx) => ctx.db.insert("things", { state: { kind: "here" }, stateTimers: [] }));
+    expect(await codeOf(t.run((ctx) => body(sneak, ctx, { id: thing })))).toBe("STATE_WRITE_OUTSIDE_MACHINE");
+  });
+
+  test("off the list, a state field is a machine's to the types", () => {
+    // The guarded db's type with and without the list, as the builders give it.
+    type DM = DataModelFromSchemaDefinition<typeof adopting>;
+    const check = (db: AppCtx<DM>["db"], free: AppCtx<DM, "renewals.state">["db"], id: GenericId<"renewals">) => [
+      // @ts-expect-error renewals.state is a state field, so without the list it's a machine's
+      db.patch("renewals", id, { state: { kind: "pending" } }),
+      // @ts-expect-error and its rows are born by an event
+      db.insert("renewals", { memberId: "mia", state: { kind: "pending" }, stateTimers: [] }),
+      free.patch("renewals", id, { state: { kind: "pending" }, stateTimers: [] }),
+      free.insert("renewals", { memberId: "mia", state: { kind: "pending" }, stateTimers: [] }),
+    ];
+    expect(check).toBeTypeOf("function");
   });
 });
 

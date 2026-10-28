@@ -175,7 +175,7 @@ stateDiagram-v2
 
 ## Using it in an existing app
 
-You can move one lifecycle at a time: an order, a build, a booking. Each one does mean reshaping the table it lives on, and changing the code that writes to it. Your other tables stay as they are.
+You can move one lifecycle at a time: an order, a build, a booking. Each one does mean reshaping the table it lives on, and changing the code that writes to it. Your other tables stay as they are, even one that already has a `state` union you'll move over later (see "State fields that aren't machines yet" below).
 
 **What changes**
 
@@ -195,6 +195,20 @@ await version.armTimers(ctx, versionId); // [{ event: "TIMED_OUT", dueAt }]
 ```
 
 History starts from the first step each row takes through the machine.
+
+**State fields that aren't machines yet**
+
+The catalog takes any field named `state` or `<name>State` that holds a union tagged with `kind` to be a machine's, so it fails to load if no machine is on one, and it guards each one. If a table already has one that you'll move over later, list it in `notMachines` until then, as `"table.field"`:
+
+```ts
+export const machines: Machines<typeof schema, "renewals.state"> = defineMachines(schema, [approval], {
+  ...{ mutation, internalMutation, internalQuery },
+  component: components.stateMachines,
+  notMachines: ["renewals.state"], // a state union with no machine yet
+});
+```
+
+Those fields are then the app's, as before: the catalog's builders insert, patch and delete their rows with no check, and their types allow it, as `Machines` takes the same list. Give the lint rules the list too, with `machines.recommended({ notMachines })` (see [Lint rules](#lint-rules)). A machine's effects are typed before the catalog is, so their `ctx.db` still refuses those writes at compile time, though not at runtime: write them from the handler. When a machine takes the field, take it off the list. The catalog refuses an entry that a machine is on, or that isn't a state field in the schema.
 
 ## The pieces
 
@@ -228,6 +242,7 @@ await project.armTimers(ctx, id)             // internal ctx only: arms its stat
 await project.history(ctx, id, { paginationOpts, order? }) // its history, oldest first, from the component
 project.events.owner, project.startEvents.owner // validators for an endpoint's args
 project.results.send                         // validators for its `returns`: create, send and inspect
+defineMachines(schema, machines, { mutation, internalMutation, internalQuery, deliver?, component?, notMachines?: ["table.field"] })
 machines.failedTimers(ctx, { limit? })       // internal ctx only, a query's too: timers whose delivery threw, newest first
 machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
 // Refusals: NOT_ALLOWED, NOT_ACCEPTED, GUARD_BLOCKED. Thrown: ConvexError({ code, message }). A wiring mistake throws when the app loads.
@@ -316,6 +331,12 @@ await advance(t, 20_000); // with vi.useFakeTimers(): runs every timer due on th
 import machines from "@convex-dev/state-machines/eslint";
 
 export default [{ files: ["convex/**/*.ts"], ...machines.configs.recommended }];
+```
+
+With state fields that aren't machines yet, pass the list `defineMachines` has:
+
+```js
+export default [{ files: ["convex/**/*.ts"], ...machines.recommended({ notMachines: ["renewals.state"] }) }];
 ```
 
 ## Examples

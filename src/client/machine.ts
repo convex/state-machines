@@ -114,14 +114,29 @@ type StateOf<DM extends DM0, C> = DocOf<DM, C>[FieldOf<C> & keyof DocOf<DM, C>];
 type KindOf<DM extends DM0, C> = StateOf<DM, C> extends infer U ? (U extends { kind: infer K extends string } ? K : never) : never;
 type Member<DM extends DM0, C, K> = Extract<StateOf<DM, C>, { kind: K }>;
 type HasData<DM extends DM0, C, K> = [Exclude<keyof Member<DM, C, K>, "kind">] extends [never] ? false : true;
-/** A table's state fields: `state` or `<name>State`, holding a union tagged with `kind`. */
-type StateFieldsOf<DM extends DM0, T> = T extends TableNamesInDataModel<DM>
-  ? { [F in keyof DocumentByName<DM, T>]: F extends "state" | `${string}State` ? (DocumentByName<DM, T>[F] extends { kind: string } ? F : never) : never }[keyof DocumentByName<DM, T>] & string
+/**
+ * A table's state fields: `state` or `<name>State`, holding a union tagged
+ * with `kind`. `Free` is the catalog's `notMachines`, as "table.field": those
+ * are left out, as the app writes them.
+ */
+type StateFieldsOf<DM extends DM0, T, Free extends string = never> = T extends TableNamesInDataModel<DM>
+  ? {
+      [F in keyof DocumentByName<DM, T>]: F extends "state" | `${string}State`
+        ? `${T}.${F & string}` extends Free
+          ? never
+          : DocumentByName<DM, T>[F] extends { kind: string }
+            ? F
+            : never
+        : never;
+    }[keyof DocumentByName<DM, T>] &
+      string
   : never;
 /** A table's timer fields: `stateTimers` or `<name>StateTimers`, beside a state field. */
-type TimerFieldsOf<DM extends DM0, T> = T extends TableNamesInDataModel<DM> ? keyof DocumentByName<DM, T> & `${StateFieldsOf<DM, T>}Timers` : never;
+type TimerFieldsOf<DM extends DM0, T, Free extends string = never> = T extends TableNamesInDataModel<DM> ? keyof DocumentByName<DM, T> & `${StateFieldsOf<DM, T, Free>}Timers` : never;
 /** What only the library writes on a machine's row: its states and their timers. */
-type OwnedFieldsOf<DM extends DM0, T> = StateFieldsOf<DM, T> | TimerFieldsOf<DM, T>;
+type OwnedFieldsOf<DM extends DM0, T, Free extends string = never> = StateFieldsOf<DM, T, Free> | TimerFieldsOf<DM, T, Free>;
+/** Every state field in the schema, as "table.field": what `notMachines` takes. */
+type StatePaths<DM extends DM0> = { [T in TableNamesInDataModel<DM>]: `${T}.${StateFieldsOf<DM, T>}` }[TableNamesInDataModel<DM>];
 /** The rows a step created, by table: `{ versions: [id] }`. Only machines' tables have rows a step creates. */
 type Created<DM extends DM0> = { [T in TableNamesInDataModel<DM> as [StateFieldsOf<DM, T>] extends [never] ? never : T]?: GenericId<T>[] };
 /** A new row's own fields, what `create` takes: its machines pick their states. */
@@ -296,27 +311,31 @@ type Validate<DM extends DM0, C> = {
 
 // ------------------------------------------------------ The write guard
 
-type Refused<DM extends DM0, T, Advice extends string> = [StateFieldsOf<DM, T>] extends [never] ? T : `${T & string} rows hold a machine's state: ${Advice}`;
-/** `ctx.db` for app mutations and effects: writing a machine's state, or deleting its row, is a compile error and a runtime one. */
-type GuardedDb<DM extends DM0> = Omit<GenericDatabaseWriter<DM>, "insert" | "patch" | "replace" | "delete"> & {
+type Refused<DM extends DM0, T, Advice extends string, Free extends string> = [StateFieldsOf<DM, T, Free>] extends [never] ? T : `${T & string} rows hold a machine's state: ${Advice}`;
+/**
+ * `ctx.db` for app mutations and effects: writing a machine's state, or
+ * deleting its row, is a compile error and a runtime one. `Free`: the
+ * catalog's `notMachines`, which the app writes like any other field.
+ */
+type GuardedDb<DM extends DM0, Free extends string = never> = Omit<GenericDatabaseWriter<DM>, "insert" | "patch" | "replace" | "delete"> & {
   insert<T extends TableNamesInDataModel<DM>>(
-    table: Refused<DM, T, "create them with the machine's create()">,
+    table: Refused<DM, T, "create them with the machine's create()", Free>,
     value: WithoutSystemFields<DocumentByName<DM, T>>,
   ): Promise<GenericId<T>>;
   patch<T extends TableNamesInDataModel<DM>>(
     table: T,
     id: GenericId<T>,
-    value: Partial<Omit<DocumentByName<DM, T>, "_id" | "_creationTime" | OwnedFieldsOf<DM, T>>> & {
-      [K in OwnedFieldsOf<DM, T>]?: `${K} belongs to a machine: send it an event`;
+    value: Partial<Omit<DocumentByName<DM, T>, "_id" | "_creationTime" | OwnedFieldsOf<DM, T, Free>>> & {
+      [K in OwnedFieldsOf<DM, T, Free>]?: `${K} belongs to a machine: send it an event`;
     },
   ): Promise<void>;
   replace<T extends TableNamesInDataModel<DM>>(
-    table: Refused<DM, T, "patch the app's fields instead">,
+    table: Refused<DM, T, "patch the app's fields instead", Free>,
     id: GenericId<T>,
     value: WithoutSystemFields<DocumentByName<DM, T>>,
   ): Promise<void>;
   delete<T extends TableNamesInDataModel<DM>>(
-    table: Refused<DM, T, "send them to a final state (a deletion is a transition), or purge() them from internal code">,
+    table: Refused<DM, T, "send them to a final state (a deletion is a transition), or purge() them from internal code", Free>,
     id: GenericId<T>,
   ): Promise<void>;
 };
@@ -325,7 +344,7 @@ type GuardedDb<DM extends DM0> = Omit<GenericDatabaseWriter<DM>, "insert" | "pat
  * call: the guarded db, and no runMutation or runQuery, whose nested function
  * would run outside the step and could step its row under it.
  */
-export type AppCtx<DM extends DM0> = Omit<GenericMutationCtx<DM>, "db" | "runMutation" | "runQuery"> & { db: GuardedDb<DM> };
+export type AppCtx<DM extends DM0, Free extends string = never> = Omit<GenericMutationCtx<DM>, "db" | "runMutation" | "runQuery"> & { db: GuardedDb<DM, Free> };
 
 // ---------------------------------------------------------- The machine
 
@@ -497,18 +516,18 @@ function stateUnion(validator: AnyValidator | undefined): Map<string, AnyValidat
   return members;
 }
 
-/** Each table's fields that only the library writes: its state fields, and their timer fields. */
-function ownedFields(schema: AnySchema): Map<string, string[]> {
+/** Each table's fields that only the library writes: its state fields, and their timer fields. `free`: the catalog's `notMachines`. */
+function ownedFields(schema: AnySchema, free: ReadonlySet<string>): Map<string, string[]> {
   const fields = tablesOf(schema);
-  return new Map([...stateFields(schema)].map(([table, states]) => [table, states.flatMap((state) => [state, ...(fields[table].validator.fields?.[`${state}Timers`] ? [`${state}Timers`] : [])])]));
+  return new Map([...stateFields(schema, free)].map(([table, states]) => [table, states.flatMap((state) => [state, ...(fields[table].validator.fields?.[`${state}Timers`] ? [`${state}Timers`] : [])])]));
 }
 
-/** Each table's state fields: `state` or `<name>State`, holding a union tagged with `kind`. */
-function stateFields(schema: AnySchema): Map<string, string[]> {
+/** Each table's state fields: `state` or `<name>State`, holding a union tagged with `kind`. Those in `except` ("table.field") are left out. */
+function stateFields(schema: AnySchema, except: ReadonlySet<string> = new Set()): Map<string, string[]> {
   const found = new Map<string, string[]>();
   for (const [table, { validator }] of Object.entries(tablesOf(schema))) {
     const fields = Object.entries(validator.fields ?? {})
-      .filter(([name, field]) => (name === "state" || name.endsWith("State")) && stateUnion(field))
+      .filter(([name, field]) => (name === "state" || name.endsWith("State")) && stateUnion(field) && !except.has(`${table}.${name}`))
       .map(([name]) => name);
     if (fields.length) found.set(table, fields);
   }
@@ -1028,8 +1047,11 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
  * mutation, which timers and `ignore` links need: `internal.machines.deliver`.
  * `component` is this package's component, installed in convex.config.ts,
  * which every machine that keeps history needs: `components.stateMachines`.
+ * `notMachines` lists state fields that aren't machines yet, as
+ * "table.field": the app writes them like any other field, and nothing
+ * checks them, until a machine takes one and it comes off the list.
  */
-export function defineMachines<Schema extends AnySchema>(
+export function defineMachines<Schema extends AnySchema, const Free extends StatePaths<DataModelFromSchemaDefinition<Schema>> = never>(
   schema: Schema,
   machines: readonly AnyMachine[],
   options: {
@@ -1038,19 +1060,27 @@ export function defineMachines<Schema extends AnySchema>(
     internalQuery: QueryBuilder<DataModelFromSchemaDefinition<Schema>, "internal">;
     deliver?: DeliveryRef;
     component?: ComponentApi;
+    notMachines?: readonly Free[];
   },
 ) {
   type DM = DataModelFromSchemaDefinition<Schema>;
   const runs = machines.map(runtimeOf);
   const byName = new Map(runs.map((run) => [run.name, run]));
-  const owned = ownedFields(schema);
+  const free = new Set<string>(options.notMachines ?? []);
+  const owned = ownedFields(schema, free);
   const problems = linkProblems(runs.map((run) => run.manifest));
   for (const [table, fields] of stateFields(schema))
     for (const field of fields) {
       const holders = runs.filter((run) => run.table === table && run.field === field).map((run) => run.name);
-      if (!holders.length) problems.push(`${table}.${field} holds a state union, but no machine in the catalog is on it.`);
+      if (!holders.length && !free.has(`${table}.${field}`)) problems.push(`${table}.${field} holds a state union, but no machine in the catalog is on it.`);
+      if (holders.length && free.has(`${table}.${field}`)) problems.push(`${table}.${field} is in notMachines, but ${holders.join(" and ")} is on it: take it off the list.`);
       if (holders.length > 1) problems.push(`${table}.${field} belongs to ${holders.join(" and ")}: a state field has one machine.`);
     }
+  for (const entry of free) {
+    const [table, field] = [entry.slice(0, entry.indexOf(".")), entry.slice(entry.indexOf(".") + 1)];
+    if (!entry.includes(".") || !stateFields(schema).get(table)?.includes(field))
+      problems.push(`notMachines has "${entry}", which isn't a state field in the schema: name it "table.field", where the field is \`state\` or \`<name>State\` holding a union tagged with \`kind\`.`);
+  }
   // Machines on one row are born together: by the same events, from the same senders.
   const starts = ({ manifest }: Runtime) =>
     [...new Set(manifest.transitions.filter((item) => item.from === "start").map((item) => `${item.event} from ${manifest.events.find((e) => e.type === item.event)?.from}`))]
@@ -1092,7 +1122,7 @@ export function defineMachines<Schema extends AnySchema>(
   const builder = <Extra extends object>(extra: Extra) => ({
     args: {},
     input: (ctx: GenericMutationCtx<DM>) => ({
-      ctx: { db: guardDb(raw(ctx), owned) as unknown as GuardedDb<DM>, ...extra },
+      ctx: { db: guardDb(raw(ctx), owned) as unknown as GuardedDb<DM, Free>, ...extra },
       args: {},
       onSuccess: () => {
         if (failures.has(raw(ctx))) throw failures.get(raw(ctx));
@@ -1191,8 +1221,12 @@ export function defineMachines<Schema extends AnySchema>(
     },
   };
 }
-/** The catalog's type, to write on `machines`: its delivery reference is typed by the module that exports it. */
-export type Machines<Schema extends AnySchema> = ReturnType<typeof defineMachines<Schema>>;
+/**
+ * The catalog's type, to write on `machines`: its delivery reference is typed
+ * by the module that exports it. `Free` is its `notMachines`: `Machines<typeof
+ * schema, "renewals.state">`.
+ */
+export type Machines<Schema extends AnySchema, Free extends StatePaths<DataModelFromSchemaDefinition<Schema>> = never> = ReturnType<typeof defineMachines<Schema, Free>>;
 
 // --------------------------------------------------- Checks and manifest
 

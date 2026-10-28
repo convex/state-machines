@@ -232,6 +232,27 @@ syntaxTester.run("no-direct-state-writes", rule, {
   ],
 });
 
+// A state field that isn't a machine yet is the app's to write: the
+// catalog's `notMachines`, passed to the rule too.
+const notMachines = [{ notMachines: ["renewals.state"] }];
+syntaxTester.run("no-direct-state-writes, with notMachines", rule, {
+  valid: [
+    `await ctx.db.patch("renewals", renewalId, { state: { kind: "paid", paidAt: Date.now() } });`,
+    `await ctx.db.insert("renewals", { memberId, state: { kind: "pending" }, stateTimers: [] });`,
+    `await ctx.db.replace("renewals", renewalId, { memberId, state: { kind: "pending" } });`,
+    `await ctx.db.patch("renewals", renewalId, { stateTimers: [] });`,
+  ].map((code) => ({ code, options: notMachines })),
+  invalid: [
+    // Without the list, the same write is a machine's.
+    { code: `await ctx.db.patch("renewals", renewalId, { state: { kind: "pending" } });`, errors: [{ messageId: "patch" }] },
+    // The list frees only what it names: another table's state, and a write
+    // whose table the rule can't tell, are still reported.
+    { code: `await ctx.db.patch("projects", projectId, { state: { kind: "noApp" } });`, options: notMachines, errors: [{ messageId: "patch" }] },
+    { code: `await ctx.db.patch("renewals", renewalId, { paymentState: { kind: "due" } });`, options: notMachines, errors: [{ messageId: "patch" }] },
+    { code: `await ctx.db.patch(renewalId, { state: { kind: "pending" } });`, options: notMachines, errors: [{ messageId: "unknownTable" }] },
+  ],
+});
+
 // With types, as convex/ is linted: an ID's table, a db by its type, and
 // whatever a spread or a value can carry.
 const prelude = `
@@ -243,6 +264,7 @@ declare const ctx: { db: GenericDatabaseWriter<any> };
 declare const projectId: Id<"projects">;
 declare const versionId: Id<"versions">;
 declare const accountId: Id<"accounts">;
+declare const renewalId: Id<"renewals">;
 type Project = { name: string; state: { kind: "noApp" } | { kind: "ready"; current: Id<"versions"> } };`;
 
 typedTester.run("no-direct-state-writes, with types", rule, {
@@ -324,5 +346,21 @@ typedTester.run("no-direct-state-writes, with types", rule, {
       code: `declare const value: any; await ctx.db.patch("versions", versionId, value);`,
       errors: [{ messageId: "unresolved", data: { method: "patch", why: "writes a value whose type allows any field, on versions" } }],
     },
+  ]),
+});
+
+typedTester.run("no-direct-state-writes, with types and notMachines", rule, {
+  valid: typed(prelude, [
+    `await ctx.db.patch(renewalId, { state: { kind: "paid", paidAt: 1 } });`,
+    `await ctx.db.insert("renewals", { memberId: "mia", state: { kind: "pending" }, stateTimers: [] });`,
+    `await ctx.db.delete(renewalId);`,
+    `declare const value: Record<string, unknown>; await ctx.db.patch(renewalId, value);`,
+  ]).map((test) => ({ ...test, options: notMachines })),
+  invalid: typed(prelude, [
+    // Off the list, the data model says it's a machine's state.
+    { code: `await ctx.db.patch(renewalId, { state: { kind: "pending" } });`, errors: [{ messageId: "patch", data: { verb: "writes", via: "", key: "state", table: "renewals" } }] },
+    { code: `await ctx.db.delete(renewalId);`, errors: [{ messageId: "delete", data: { table: "renewals", owned: "state" } }] },
+    // On it, the machines' tables are still theirs.
+    { code: `await ctx.db.patch(projectId, { state: { kind: "noApp" } });`, options: notMachines, errors: [{ messageId: "patch" }] },
   ]),
 });

@@ -28,6 +28,10 @@ import {
 // with it), the app's DataModel says, by the union's shape. Without it, a
 // field named `state` or `<name>State` is taken to be one.
 //
+// A state field that isn't a machine yet (the catalog's `notMachines`, as
+// "table.field") is the app's to write: pass the same list as this rule's
+// `notMachines` option.
+//
 // What it follows: `ctx.db` and `db` however they're named, destructured or
 // aliased (`const write = ctx.db.patch`), casts, computed keys with a const
 // name, spreads, `Object.assign` and update objects filled in later, as far
@@ -39,6 +43,17 @@ import {
 // db, and writes from another function. The runtime guard has those.
 
 const WRITES = new Set(["insert", "patch", "replace", "delete"]);
+
+// Each table's owned fields, less those `isFree` says are the app's. A table left with none isn't a machine's.
+function withoutFree(owned, isFree) {
+  if (!owned) return owned;
+  const kept = new Map();
+  for (const [table, fields] of owned) {
+    const left = fields.filter((field) => !isFree(table, field));
+    if (left.length) kept.set(table, left);
+  }
+  return kept;
+}
 
 const isObjectAssign = (node) =>
   node?.type === "CallExpression" &&
@@ -52,7 +67,13 @@ export default {
   meta: {
     type: "problem",
     docs: { description: "Only a machine writes its state and timers, and its rows go through it: no db writes to a machine's state, timers or row." },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        properties: { notMachines: { type: "array", items: { type: "string" }, uniqueItems: true } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
       patch:
         "This patch {{verb}} `{{key}}`{{via}}, which belongs to a machine on {{table}}. Only its machine changes it: send it an event, `<machine>.send(ctx, id, event)`. If no event does what you need, add a transition to the machine.",
@@ -71,8 +92,11 @@ export default {
 
   create(context) {
     const types = typesOf(context);
-    // Each table's state fields, from the app's types; null without them.
-    const owned = stateFieldsOf(types, context.filename);
+    // State fields that aren't machines yet, and their timers: the app's.
+    const notMachines = new Set(context.options[0]?.notMachines ?? []);
+    const isFree = (table, key) => notMachines.has(`${table}.${isTimersName(key) ? key.slice(0, -"Timers".length) : key}`);
+    // Each table's state fields, from the app's types, less those; null without types.
+    const owned = withoutFree(stateFieldsOf(types, context.filename), isFree);
 
     // `ctx.db`, `db`, `const db = ctx.db`, `const { db } = ctx`, `({ db }) =>`,
     // and anything typed as a db writer.
@@ -214,7 +238,8 @@ export default {
         const fields = tables && owned ? tables.flatMap((table) => owned.get(table) ?? []) : null;
         if (fields && !fields.length) return;
         const table = tables?.[0];
-        const written = value ? keysIn(value, fields ? new Set(fields) : null) : [];
+        // Without types, a state-named key on a table the list names is the app's.
+        const written = (value ? keysIn(value, fields ? new Set(fields) : null) : []).filter((item) => !tables?.every((name) => isFree(name, item.key)));
         if (method !== "patch") {
           // The message names the state fields; their timers go with them.
           const named = (fields ?? written.map((item) => item.key)).filter((key) => !isTimersName(key) || !(fields ?? []).includes(key.slice(0, -"Timers".length)));
