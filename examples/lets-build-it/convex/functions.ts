@@ -2,8 +2,8 @@ import type { DataModel } from "./_generated/dataModel";
 import type { AppCtx } from "@convex-dev/state-machines";
 import { machines } from "./machines";
 
-// The app's mutation builders, which the catalog makes from Convex's raw
-// ones (convex/machines.ts). App code imports these, not the ones in
+// The app's builders, which the catalog makes from Convex's raw ones
+// (convex/machines.ts). App code imports these, not the ones in
 // ./_generated/server (a lint rule says so).
 //
 // Both give a `ctx.db` that can't write a machine's state (`projects.state`,
@@ -14,10 +14,11 @@ import { machines } from "./machines";
 // the mutation, even if the handler catches its error: its half-done writes
 // never commit.
 //
-// The internal one's ctx also carries the internal brand, which `server`
-// events (the pipeline's SUCCEEDED), server start events and purge need.
-// Only this builder adds it, and clients can't call internal functions.
-export const { mutation, internalMutation } = machines;
+// The internal ones' ctx also carries the internal brand, which `server`
+// events (the pipeline's SUCCEEDED), server start events and purge need, and
+// which the operator's reads (failedTimers) need from a query. Only these
+// builders add it, and clients can't call internal functions.
+export const { mutation, internalMutation, internalQuery } = machines;
 
 /** The ctx of the app's mutations and of effects. */
 export type MutationCtx = AppCtx<DataModel>;

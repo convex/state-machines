@@ -1,4 +1,4 @@
-import { defineSchema, defineTable, internalMutationGeneric as internalMutation, mutationGeneric as mutation } from "convex/server";
+import { defineSchema, defineTable, internalMutationGeneric as internalMutation, internalQueryGeneric as internalQuery, mutationGeneric as mutation } from "convex/server";
 import { validate } from "convex-helpers/validators";
 import { convexTest } from "convex-test";
 import { v } from "convex/values";
@@ -41,7 +41,7 @@ const offer = defineMachine(schema, {
 });
 const deliver = internal.machines.deliver;
 const component = components.stateMachines;
-const machines = defineMachines(schema, [offer], { mutation, internalMutation, deliver });
+const machines = defineMachines(schema, [offer], { mutation, internalMutation, internalQuery, deliver });
 // The timer tests deliver explicitly, so this file needs no deployed
 // function modules or a second backend.
 const modules = import.meta.glob("./_generated/*.*s");
@@ -119,7 +119,7 @@ test("the catalog allows rollback below an isolated timer delivery", () => {
     effects: { first: async () => ({ kind: "offered", round: 0 }) },
     links: { "chained.PULSE": ({ id }) => id, "chained.AGAIN": ({ id }) => id },
   });
-  expect(() => defineMachines(schema, [chained], { mutation, internalMutation, deliver, component })).not.toThrow();
+  expect(() => defineMachines(schema, [chained], { mutation, internalMutation, internalQuery, deliver, component })).not.toThrow();
 });
 
 test("an event can't have two sender groups", () => {
@@ -186,7 +186,7 @@ test("send returns the row's state after its links", async () => {
     effects: { first: async () => ({ kind: "offered", round: 0 }) },
     links: { "sender.FINISH": ({ id }) => id },
   });
-  const catalog = defineMachines(schema, [sender], { mutation, internalMutation, component });
+  const catalog = defineMachines(schema, [sender], { mutation, internalMutation, internalQuery, component });
   const t = withComponent(convexTest(schema, modules));
   const created = await t.run(async (ctx) => sender.create(await asInternal(catalog, ctx), {}, { type: "CREATE" }));
   if (created.status !== "done") throw new Error("Not created.");

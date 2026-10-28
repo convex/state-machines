@@ -9,7 +9,7 @@ import { machines } from "./machines";
 //
 // The internal builder brands its ctx for server events and purge. Both
 // builders rethrow a caught machine error so partial steps cannot commit.
-export const { mutation, internalMutation } = machines;
+export const { mutation, internalMutation, internalQuery } = machines;
 
 /** The ctx of the app's mutations and of effects. */
 export type MutationCtx = AppCtx<DataModel>;

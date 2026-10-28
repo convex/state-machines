@@ -21,7 +21,7 @@ Shared files:
 - `convex/schema.ts`: every scenario's tables. A machine with timers keeps them beside its state, in `stateTimers` (`onboardingStateTimers` for `onboardingState`).
 - `convex/convex.config.ts`: installs the package's `stateMachines` component, which keeps every machine's history.
 - `convex/machines.ts`: the catalog, and the internal `deliver`, `rearmTimer`, `failedTimers` and `pruneHistory` mutations.
-- `convex/functions.ts`: the guarded `mutation` and `internalMutation` builders, which refuse a direct write to a machine's state.
+- `convex/functions.ts`: the guarded `mutation` and `internalMutation` builders, which refuse a direct write to a machine's state, and the branded `internalQuery`.
 - `convex/scenarios.check.ts`: compile-time probes. `convex/writes.fixture.ts`: the same mistakes at runtime, with casts.
 - `convex/library-rules.test.ts`: the library's timer and definition rules, on a schema of their own.
 - `capture.setup.ts`: lets a test replace one of a machine's callbacks to inject a fault.

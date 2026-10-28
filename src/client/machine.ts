@@ -19,12 +19,12 @@
 // the role check and the transition send would take (LBI #635). It can't
 // foresee an effect, a create or a rollback link failing.
 import type { Auth, DataModelFromSchemaDefinition, DocumentByName, FunctionReference, PaginationOptions, PaginationResult } from "convex/server";
-import type { GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter, MutationBuilder } from "convex/server";
+import type { GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter, MutationBuilder, QueryBuilder } from "convex/server";
 import type { GenericMutationCtx, GenericQueryCtx, SchemaDefinition, TableNamesInDataModel, WithoutSystemFields } from "convex/server";
 import { getFunctionName } from "convex/server";
 import { compareValues, ConvexError, convexToJson, jsonToConvex, v, type GenericId, type Infer, type ObjectType } from "convex/values";
 import type { PropertyValidators, Validator, Value } from "convex/values";
-import { customMutation } from "convex-helpers/server/customFunctions";
+import { customMutation, customQuery } from "convex-helpers/server/customFunctions";
 import { validate, ValidationError } from "convex-helpers/validators";
 import type { ComponentApi } from "../component/_generated/component.js";
 import { entry } from "../component/schema.js";
@@ -91,7 +91,7 @@ type Rules = {
 // internal functions, so `server` events, purge and the operator's functions
 // can't be reached from one through the library.
 const INTERNAL: unique symbol = Symbol("convex-machines.internal");
-/** The ctx of the app's internalMutation (the catalog's builder): it may send `server` events and purge. */
+/** The ctx of the app's internalMutation or internalQuery (the catalog's builders): it may send `server` events, purge, and read what's for operators. */
 export type InternalCtx = { readonly [INTERNAL]: true };
 const isInternal = (ctx: object) => (ctx as Record<symbol, unknown>)[INTERNAL] === true;
 function internalOnly(ctx: object, what: string) {
@@ -331,6 +331,8 @@ export type AppCtx<DM extends DM0> = Omit<GenericMutationCtx<DM>, "db" | "runMut
 
 type StepCtx<DM extends DM0> = Omit<AppCtx<DM>, "db"> & { db: object };
 type ReadCtx<DM extends DM0> = Omit<GenericQueryCtx<DM>, "db"> & { db: object };
+/** A ctx that reads: the app's mutation ctx or a query's. */
+type ReaderCtx<DM extends DM0> = Omit<ReadCtx<DM>, "runQuery">;
 /** A query's or mutation's ctx: reading history calls the component. */
 type HistoryCtx = { runQuery: GenericQueryCtx<DM0>["runQuery"] };
 type TypeOf<E> = E extends { type: infer T extends string } ? T : never;
@@ -1018,11 +1020,11 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
 // -------------------------------------------------------------- The catalog
 
 /**
- * Every machine, in one list, and the app's two builders, made from
- * Convex's raw `mutation` and `internalMutation`. The delivery mutation, the
- * diagrams and the checks take them from here too. Throws, with every
- * problem at once, if a state field in the schema has no machine or two, or
- * if a link or a create doesn't line up. `deliver` is the app's delivery
+ * Every machine, in one list, and the app's builders, made from Convex's
+ * raw `mutation`, `internalMutation` and `internalQuery`. The delivery
+ * mutation, the diagrams and the checks take them from here too. Throws,
+ * with every problem at once, if a state field in the schema has no machine
+ * or two, or if a link or a create doesn't line up. `deliver` is the app's delivery
  * mutation, which timers and `ignore` links need: `internal.machines.deliver`.
  * `component` is this package's component, installed in convex.config.ts,
  * which every machine that keeps history needs: `components.stateMachines`.
@@ -1030,7 +1032,13 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
 export function defineMachines<Schema extends AnySchema>(
   schema: Schema,
   machines: readonly AnyMachine[],
-  options: { mutation: MutationBuilder<DataModelFromSchemaDefinition<Schema>, "public">; internalMutation: MutationBuilder<DataModelFromSchemaDefinition<Schema>, "internal">; deliver?: DeliveryRef; component?: ComponentApi },
+  options: {
+    mutation: MutationBuilder<DataModelFromSchemaDefinition<Schema>, "public">;
+    internalMutation: MutationBuilder<DataModelFromSchemaDefinition<Schema>, "internal">;
+    internalQuery: QueryBuilder<DataModelFromSchemaDefinition<Schema>, "internal">;
+    deliver?: DeliveryRef;
+    component?: ComponentApi;
+  },
 ) {
   type DM = DataModelFromSchemaDefinition<Schema>;
   const runs = machines.map(runtimeOf);
@@ -1077,10 +1085,10 @@ export function defineMachines<Schema extends AnySchema>(
     return timer && { id: normal!, list, timer };
   }
 
-  // The app's two builders (convex-helpers' customMutation): a guarded db,
-  // and after the handler returns, a machine step that threw once it had
+  // The app's mutation builders (convex-helpers' customMutation): a guarded
+  // db, and after the handler returns, a machine step that threw once it had
   // begun writing fails the mutation, even if the handler caught it. Only
-  // the internal one adds the brand, and nothing else here exposes it.
+  // the internal ones add the brand, and nothing else here exposes it.
   const builder = <Extra extends object>(extra: Extra) => ({
     args: {},
     input: (ctx: GenericMutationCtx<DM>) => ({
@@ -1099,6 +1107,8 @@ export function defineMachines<Schema extends AnySchema>(
     mutation: customMutation(options.mutation, builder({})),
     /** The app's `internalMutation`: the same, and the internal brand, which `server` events, purge and the functions below need. */
     internalMutation: customMutation(options.internalMutation, builder({ [INTERNAL]: true } as InternalCtx)),
+    /** The app's `internalQuery`: the internal brand on a query's ctx, so a page can watch `failedTimers` live. A query can't write, so its db isn't guarded. */
+    internalQuery: customQuery(options.internalQuery, { args: {}, input: () => ({ ctx: { [INTERNAL]: true } as InternalCtx, args: {} }) }),
     /**
      * The delivery mutation's handler: `machines.internalMutation({ args: deliveryArgs, handler: machines.deliver })`.
      * A timer's event at its due time: one delivery, so if its step throws,
@@ -1146,14 +1156,15 @@ export function defineMachines<Schema extends AnySchema>(
       await db.patch(pending.id, { [machineOf(args.machine).timers!]: pending.list.map((item) => (item === pending.timer ? { ...item, job } : item)) } as never);
     },
     /**
-     * For an operator or a cron: timers whose delivery threw, newest first.
-     * Each stays pending on its row until rearmTimer delivers it. Read from
-     * Convex's own record of scheduled functions, which it keeps for 7 days:
-     * `limit` is how many failed deliveries to look through. Other functions'
-     * failures (crons, actions) aren't counted, so a burst of them can't hide
-     * an older stuck timer.
+     * For an operator, a cron or a page: timers whose delivery threw, newest
+     * first. Each stays pending on its row until rearmTimer delivers it. It
+     * only reads, so it runs from the app's internalQuery too, where a page
+     * watches it live. Read from Convex's own record of scheduled functions,
+     * which it keeps for 7 days: `limit` is how many failed deliveries to
+     * look through. Other functions' failures (crons, actions) aren't
+     * counted, so a burst of them can't hide an older stuck timer.
      */
-    async failedTimers(ctx: StepCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
+    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
       internalOnly(ctx, "machines.failedTimers");
       const db = raw(ctx);
       const failed: { machine: string; id: string; event: string; dueAt: number }[] = [];

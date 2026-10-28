@@ -242,7 +242,7 @@ describe("what the types and the runtime catch, and what they don't", () => {
     expect((await s.state()).kind).toBe("past_due");
     expect(spread).toHaveBeenCalledTimes(1); // one delivery, no retries
     expect(await s.customer.run((ctx) => subscription.inspect(ctx, s.id))).toMatchObject({ timers: [{ event: "RETRY_DUE" }] });
-    expect(await s.t.mutation(internal.machines.failedTimers, {})).toEqual([{ machine: "subscription", id: s.id, event: "RETRY_DUE", dueAt: expect.any(Number) }]);
+    expect(await s.t.query(internal.machines.failedTimers, {})).toEqual([{ machine: "subscription", id: s.id, event: "RETRY_DUE", dueAt: expect.any(Number) }]);
     // The fix ships; an operator rearms the timer, and it delivers.
     spread.mockRestore();
     await s.t.mutation(internal.machines.rearmTimer, { machine: "subscription", id: s.id, event: "RETRY_DUE" });

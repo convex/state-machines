@@ -1,4 +1,4 @@
-import { internalMutationGeneric, makeFunctionReference, mutationGeneric, type FunctionReference } from "convex/server";
+import { internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, type FunctionReference } from "convex/server";
 import { v, type GenericId, type ObjectType } from "convex/values";
 import { componentsGeneric } from "convex/server";
 import type { ComponentApi } from "../../component/_generated/component.js";
@@ -407,6 +407,7 @@ type DeliveryRef = FunctionReference<"mutation", "internal", ObjectType<typeof d
 export const machines = defineMachines(schema, [power, color, job, poll, room, guest, ping, kit, part, tester], {
   mutation: mutationGeneric,
   internalMutation: internalMutationGeneric,
+  internalQuery: internalQueryGeneric,
   deliver: makeFunctionReference("fixtures/machines.fixture:deliver") as unknown as DeliveryRef,
   component: components.stateMachines,
 });
@@ -417,6 +418,9 @@ export const buildKit = machines.mutation({
   args: { kitId: v.id("kits"), count: v.number(), retry: v.boolean() },
   handler: async (ctx, { kitId, count, retry }) => await kit.send(ctx, kitId, { type: "BUILD", count, retry }),
 });
+
+// The operator's view of failed timers, live: a page watches this query.
+export const failedTimersLive = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
 
 // Some other scheduled function that fails: a cron or a job of the app's own, nothing to do with a timer.
 export const crashes = machines.internalMutation({

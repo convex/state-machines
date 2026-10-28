@@ -1,4 +1,4 @@
-import { defineSchema, defineTable, internalMutationGeneric, mutationGeneric, type Auth, type FunctionReference, type GenericDatabaseReader } from "convex/server";
+import { defineSchema, defineTable, internalMutationGeneric, internalQueryGeneric, mutationGeneric, type Auth, type FunctionReference, type GenericDatabaseReader } from "convex/server";
 import { v, type Infer, type ObjectType } from "convex/values";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx as RawMutationCtx } from "./_generated/server";
@@ -103,7 +103,15 @@ export async function senders() {
 // The delivery mutation is internal: a public one would let a client deliver timers' and links' events.
 declare const publicDelivery: FunctionReference<"mutation", "public", ObjectType<typeof deliveryArgs>, { status: "done"; reasons: string[]; budget: number }>;
 // @ts-expect-error a public mutation can't be the delivery
-defineMachines(schema, [], { mutation: mutationGeneric, internalMutation: internalMutationGeneric, deliver: publicDelivery });
+defineMachines(schema, [], { mutation: mutationGeneric, internalMutation: internalMutationGeneric, internalQuery: internalQueryGeneric, deliver: publicDelivery });
+
+// The internal query's ctx reads: it can watch failedTimers, but a step needs a mutation's ctx.
+export const watchesTimers = machines.internalQuery({ args: {}, handler: async (ctx) => await machines.failedTimers(ctx, {}) });
+export const cannotStep = machines.internalQuery({
+  args: { projectId: v.id("projects") },
+  // @ts-expect-error a query can't send an event: a step writes
+  handler: async (ctx, { projectId }) => await project.send(ctx, projectId, { type: "BUILD" }),
+});
 
 // A row is born by a start event, with its own fields: the machine picks the state.
 export async function creates() {

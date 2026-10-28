@@ -1,7 +1,7 @@
 // A timer's step sends HOP with ignore to a receiver, which sends BACK with
 // rollback. The source is done by then and refuses BACK, so the receiver's
 // step rolls back on its own and the timer's step stands.
-import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
+import { defineSchema, defineTable, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { v } from "convex/values";
 import { defineMachine, defineMachines, deliveryArgs, machineTimers } from "@convex-dev/state-machines";
 import { components } from "./_generated/api";
@@ -70,6 +70,7 @@ const delivery = makeFunctionReference<"mutation">("isolationProbe.fixture:deliv
 const catalog = defineMachines(isolationSchema, [source, receiver], {
   mutation: mutationGeneric,
   internalMutation: internalMutationGeneric,
+  internalQuery: internalQueryGeneric,
   deliver: delivery,
   component: components.stateMachines,
 });

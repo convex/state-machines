@@ -109,21 +109,21 @@ export const version = defineMachine(schema, {
 
 ### 3. Wiring it up
 
-Every machine goes in one catalog, which checks them together when the app loads and makes the app's mutation builders.
+Every machine goes in one catalog, which checks them together when the app loads and makes the app's builders.
 
 ```ts
 // convex/machines.ts
 import { defineMachines, deliveryArgs, type Machines } from "@convex-dev/state-machines";
 
 export const machines: Machines<typeof schema> = defineMachines(schema, [project, version], {
-  ...{ mutation, internalMutation }, // Convex's raw builders, from ./_generated/server
+  ...{ mutation, internalMutation, internalQuery }, // Convex's raw builders, from ./_generated/server
   deliver: internal.machines.deliver,
   component: components.stateMachines,
 });
 export const deliver = machines.internalMutation({ args: deliveryArgs, handler: machines.deliver }); // timers and links
 
 // convex/functions.ts: what app code imports instead of ./_generated/server
-export const { mutation, internalMutation } = machines;
+export const { mutation, internalMutation, internalQuery } = machines;
 ```
 
 ### 4. Calling it
@@ -206,7 +206,7 @@ History starts from the first step each row takes through the machine.
 - **Timers** are events the clock sends: `after` a delay, or `at` a time in the state's data. A machine with timers keeps them on its row, in `stateTimers` beside its state: each one's event, due time and scheduled job. Leaving a state cancels them. A timer whose step throws stays pending, and `failedTimers` and `rearmTimer` are there for an operator.
 - **History** is a fact per step, kept by the `stateMachines` component and read with `machine.history(ctx, id, { paginationOpts })`. Each step makes one call to it. Turn it off per machine with `history: false`: then nothing is recorded, the machine never calls the component, and its refusals go to the logs.
 - **Deleting** a row is a transition into a final state. `purge` is for operators, and `ctx.db.delete` on a machine's table is refused.
-- **The write guard.** The app's builders give a `ctx.db` that can't write a machine's state: a type error, an error at runtime, and a lint rule for casts. `server` events and `purge` need the `internalMutation` builder's ctx.
+- **The write guard.** The app's mutation builders give a `ctx.db` that can't write a machine's state: a type error, an error at runtime, and a lint rule for casts. `server` events and `purge` need the `internalMutation` builder's ctx. The `internalQuery` builder carries the same brand, for what an operator's page reads live.
 
 ## API
 
@@ -228,7 +228,8 @@ await project.armTimers(ctx, id)             // internal ctx only: arms its stat
 await project.history(ctx, id, { paginationOpts, order? }) // its history, oldest first, from the component
 project.events.owner, project.startEvents.owner // validators for an endpoint's args
 project.results.send                         // validators for its `returns`: create, send and inspect
-machines.failedTimers(ctx, { limit? }), machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
+machines.failedTimers(ctx, { limit? })       // internal ctx only, a query's too: timers whose delivery threw, newest first
+machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
 // Refusals: NOT_ALLOWED, NOT_ACCEPTED, GUARD_BLOCKED. Thrown: ConvexError({ code, message }). A wiring mistake throws when the app loads.
 ```
 
@@ -270,7 +271,7 @@ With a migration, like any Convex data ([the migrations component](https://www.c
 
 **What if a row ends up somewhere it shouldn't?**
 - A step threw: nothing commits, so the row is still where it was. Fix the bug and send the event again.
-- A timer's step threw: the row stays in its state, and the timer stays pending with its job failed. `failedTimers` lists it, and a cron can check it, as the example's `checkTimers` does. Fix the bug, then `rearmTimer`.
+- A timer's step threw: the row stays in its state, and the timer stays pending with its job failed. `failedTimers` lists it: an admin page can watch it as a query, and a cron can check it, as the example's `checkTimers` does. Fix the bug, then `rearmTimer`.
 - Its stored state doesn't match its member (an import, or a deploy with schema validation off): `send` and `inspect` refuse it with `UNKNOWN_STATE` rather than hand a guard half a state. Fix it with a migration.
 - It needs moving by hand: add an event for it, such as an admin's `RESET`, so the move is on the diagram and in history. A raw write works too, as a migration does, but it skips everything the machine does.
 - It needs to go: `purge(ctx, id, { force: true })` deletes it from any state, cancels its timers, and records that it was forced.

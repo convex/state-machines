@@ -8,7 +8,7 @@ import { machines } from "./machines";
 // library's tables (a compile error, and STATE_WRITE_OUTSIDE_MACHINE at
 // runtime). The providers' webhooks and the workers' reports are server
 // events, sent with `send` from the internal endpoints.
-export const { mutation, internalMutation } = machines;
+export const { mutation, internalMutation, internalQuery } = machines;
 
 /** The ctx of the app's mutations and of effects. */
 export type MutationCtx = AppCtx<DataModel>;

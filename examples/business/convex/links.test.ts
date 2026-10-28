@@ -103,7 +103,7 @@ test("an ignored receiver's bug fails expiry, preserving stock, state, history a
   expect(jobs).toHaveLength(1);
   expect(jobs[0].state.kind).toBe("failed");
   expect(jobs).not.toContainEqual(expect.objectContaining({ name: "machines:pruneHistory" }));
-  expect(await s.t.mutation(internal.machines.failedTimers, {})).toEqual([{ machine: "payment", id: s.id, event: "NEVER_PAID", dueAt: expect.any(Number) }]);
+  expect(await s.t.query(internal.machines.failedTimers, {})).toEqual([{ machine: "payment", id: s.id, event: "NEVER_PAID", dueAt: expect.any(Number) }]);
   broken.mockRestore();
   await s.t.mutation(internal.machines.rearmTimer, { machine: "payment", id: s.id, event: "NEVER_PAID" });
   await advance(s.t, 1_000);

@@ -1,6 +1,6 @@
 import { validate } from "convex-helpers/validators";
 import { convexTest } from "convex-test";
-import { internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
+import { internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
@@ -533,7 +533,7 @@ describe("transactions, links and the boundary", () => {
     expect(machines.manifests.map((machine) => machine.name)).toEqual(["project", "version"]);
     let problems = "";
     try {
-      defineMachines(schema, [project], { mutation: mutationGeneric, internalMutation: internalMutationGeneric });
+      defineMachines(schema, [project], { mutation: mutationGeneric, internalMutation: internalMutationGeneric, internalQuery: internalQueryGeneric });
     } catch (error) {
       problems = (error as Error).message;
     }

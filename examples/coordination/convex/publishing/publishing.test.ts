@@ -220,13 +220,13 @@ describe("a scheduled publish", () => {
     const publish = vi.spyOn(callbacks(revision).effects, "publish").mockRejectedValueOnce(new Error("Publisher unavailable."));
     await advance(p.t, DAY + 1_000);
     expect(await p.kinds(p.first)).toEqual(["scheduled"]);
-    expect(await p.t.mutation(internal.machines.failedTimers, {})).toEqual([{ machine: "revision", id: p.first, event: "PUBLISH_DUE", dueAt: expect.any(Number) }]);
+    expect(await p.t.query(internal.machines.failedTimers, {})).toEqual([{ machine: "revision", id: p.first, event: "PUBLISH_DUE", dueAt: expect.any(Number) }]);
     expect((await p.t.query(api.publishing.functions.revisionSteps, { revisionId: p.first }))!.timers).toEqual([{ event: "PUBLISH_DUE", dueAt: Date.now() - 1_000 }]);
     publish.mockRestore();
     await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: p.first, event: "PUBLISH_DUE" });
     await advance(p.t, 1_000);
     expect(await p.kinds(p.first)).toEqual(["published"]);
-    expect(await p.t.mutation(internal.machines.failedTimers, {})).toEqual([]);
+    expect(await p.t.query(internal.machines.failedTimers, {})).toEqual([]);
   });
 
   test("manual publication rolls back with a broken supersession below its post", async () => {
@@ -256,14 +256,14 @@ describe("a scheduled publish", () => {
     expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: p.first });
     expect(await historyOf(p.t, "revision", second)).toEqual(history);
     expect(await timersOf(p.t, "revision", second)).toEqual([{ event: "PUBLISH_DUE", dueAt: Date.now() - 1 }]);
-    expect(await p.t.mutation(internal.machines.failedTimers, {})).toEqual([
+    expect(await p.t.query(internal.machines.failedTimers, {})).toEqual([
       { machine: "revision", id: second, event: "PUBLISH_DUE", dueAt: expect.any(Number) },
     ]);
     await p.t.mutation(internal.machines.rearmTimer, { machine: "revision", id: second, event: "PUBLISH_DUE" });
     await advance(p.t, 1);
     expect(await p.kinds(p.first, second)).toEqual(["superseded", "published"]);
     expect((await p.t.run((ctx) => ctx.db.get("posts", p.postId)))!.state).toMatchObject({ kind: "published", live: second });
-    expect(await p.t.mutation(internal.machines.failedTimers, {})).toEqual([]);
+    expect(await p.t.query(internal.machines.failedTimers, {})).toEqual([]);
   });
 
   test("without the postOpen guard, an orphan publishes and records the ignored link", async () => {

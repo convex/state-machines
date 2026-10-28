@@ -1,6 +1,6 @@
 # Business workflows
 
-A Convex app with five business workflows, built from nine state machines on `@convex-dev/state-machines`, installed as any app would. Each machine owns one field on its table, a union of its states. A machine with timers keeps them beside it on the row, and the library's `machineHistory` component keeps every machine's history. App code writes through the guarded builders in `convex/functions.ts`, so it can only change a machine's state by sending it an event. Diagrams of every machine, generated from their definitions, are in [docs/diagrams.md](docs/diagrams.md).
+A Convex app with five business workflows, built from nine state machines on `@convex-dev/state-machines`, installed as any app would. Each machine owns one field on its table, a union of its states. A machine with timers keeps them beside it on the row, and the library's `stateMachines` component keeps every machine's history. App code writes through the guarded builders in `convex/functions.ts`, so it can only change a machine's state by sending it an event. Diagrams of every machine, generated from their definitions, are in [docs/diagrams.md](docs/diagrams.md).
 
 ## Running it
 

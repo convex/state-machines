@@ -1,4 +1,4 @@
-import { defineSchema, defineTable, internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
+import { defineSchema, defineTable, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
 import { ConvexError, v, type GenericId, type ObjectType } from "convex/values";
 import { validate } from "convex-helpers/validators";
 import { convexTest } from "convex-test";
@@ -71,7 +71,7 @@ const makeTesters = (t: T, count: number) =>
 const testerState = (t: T, id: GenericId<"testers">) => t.run(async (ctx) => (await ctx.db.get("testers", id))!.state);
 const poke = (t: T, id: GenericId<"testers">) => t.run((ctx) => tester.send(ctx, id, { type: "POKE" }));
 // What an app passes the catalog: Convex's raw builders.
-const builders = { mutation: mutationGeneric, internalMutation: internalMutationGeneric };
+const builders = { mutation: mutationGeneric, internalMutation: internalMutationGeneric, internalQuery: internalQueryGeneric };
 // A tiny schema and machine, for the definition checks.
 const tiny = defineSchema({
   things: defineTable({ state: v.union(v.object({ kind: v.literal("here") }), v.object({ kind: v.literal("gone") })), stateTimers: machineTimers }),
@@ -268,6 +268,18 @@ describe("timers", () => {
     await advance(t, 100);
     expect((await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((job) => job.state.kind === "failed"))).length).toBe(4);
     expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { limit: 1 }))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+  });
+
+  test("failedTimers runs from the app's internalQuery too, so a page can watch it live", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+    const failedTimersLive = makeFunctionReference<"query", { limit?: number }>("fixtures/machines.fixture:failedTimersLive");
+    expect(await t.query(failedTimersLive, {})).toEqual([]);
+    vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
+    await advance(t, 61_000);
+    expect(await t.query(failedTimersLive, {})).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+    // A query built with Convex's own builder has no brand.
+    expect(await codeOf(t.run((ctx) => machines.failedTimers(ctx as never, {})))).toBe("INTERNAL_ONLY");
   });
 
   test("a timer's deletion is its step's first write: internal code that catches its guard's error can't commit it alone", async () => {
