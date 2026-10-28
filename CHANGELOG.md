@@ -8,6 +8,9 @@
 - The lint rules take the same list, `machines.recommended({ notMachines })`.
   `no-optional-on-machine-tables` counts a field as a machine's only when
   it's named `state` or `<name>State`, as the runtime does.
+- `create` refuses a machine's state or timers in its fields, even past the
+  types, rather than overwriting them. Any other field it keeps, so a
+  `notMachines` field on a machine's own table comes in through a cast.
 
 ## 0.1.0
 

@@ -631,6 +631,12 @@ const machinesOn = (run: Runtime) => [...catalogOf(run).machines.values()].filte
 // machine's timers and history begin. A start sends nothing, so no step runs
 // on a half-born row.
 async function birth(ctx: AnyCtx, run: Runtime, fields: Loose, event: Event, by: By, shared: Run): Promise<CreateResult> {
+  // Each machine's state and timers are its start's to pick, even past the
+  // types. Every other field is the app's, a state field on the catalog's
+  // `notMachines` included: `create`'s types can't tell that one from another
+  // machine's, so it comes in through a cast.
+  const taken = machinesOn(run).flatMap((machine) => [machine.field, ...(machine.timers ? [machine.timers] : [])]).filter((field) => field in fields);
+  if (taken.length) fail("STATE_WRITE_OUTSIDE_MACHINE", `${taken.map((field) => `${run.table}.${field}`).join(", ")} belongs to a machine: its start picks it.`);
   const starts = [];
   for (const machine of machinesOn(run)) {
     const transition = await machine.admit(ctx, fields, event, by);

@@ -1015,13 +1015,15 @@ describe("the checks at definition and in the catalog", () => {
 });
 
 describe("state fields that aren't machines yet", () => {
-  // An app moving one lifecycle at a time: things has its machine, and
-  // renewals has a state union that will be a machine later.
+  // An app moving one lifecycle at a time: things has its machine on
+  // `state`, and renewals.state and things.refundState are state unions that
+  // will be machines later.
   const renewalState = v.union(v.object({ kind: v.literal("pending") }), v.object({ kind: v.literal("paid"), paidAt: v.number() }));
   const adopting = defineSchema({
-    things: tiny.tables.things,
+    things: defineTable({ label: v.string(), state: v.union(v.object({ kind: v.literal("here") }), v.object({ kind: v.literal("gone") })), stateTimers: machineTimers, refundState: renewalState }),
     renewals: defineTable({ memberId: v.string(), state: renewalState, stateTimers: machineTimers }),
   });
+  const notMachines = ["renewals.state", "things.refundState"] as const;
   const makeThing = () =>
     defineMachine(
       adopting,
@@ -1040,7 +1042,7 @@ describe("state fields that aren't machines yet", () => {
 
   test("a state field with no machine fails the load, unless notMachines lists it", () => {
     expect(thrown(() => defineMachines(adopting, [makeThing()], builders))).toContain("renewals.state holds a state union, but no machine in the catalog is on it.");
-    expect(thrown(() => defineMachines(adopting, [makeThing()], { ...builders, notMachines: ["renewals.state"] }))).toBe("");
+    expect(thrown(() => defineMachines(adopting, [makeThing()], { ...builders, notMachines }))).toBe("");
   });
 
   test("an entry that isn't a state field, or that a machine is on, fails the load", () => {
@@ -1049,6 +1051,7 @@ describe("state fields that aren't machines yet", () => {
         ...builders,
         notMachines: [
           "renewals.state",
+          "things.refundState",
           // @ts-expect-error not a state field: the types take only the schema's
           "renewals.memberId",
           // @ts-expect-error not a table
@@ -1061,13 +1064,13 @@ describe("state fields that aren't machines yet", () => {
     const notAField = (entry: string) =>
       `notMachines has "${entry}", which isn't a state field in the schema: name it "table.field", where the field is \`state\` or \`<name>State\` holding a union tagged with \`kind\`.`;
     for (const entry of ["renewals.memberId", "members.state", "renewals"]) expect(problems).toContain(notAField(entry));
-    expect(thrown(() => defineMachines(adopting, [makeThing()], { ...builders, notMachines: ["renewals.state", "things.state"] }))).toContain(
+    expect(thrown(() => defineMachines(adopting, [makeThing()], { ...builders, notMachines: [...notMachines, "things.state"] }))).toContain(
       "things.state is in notMachines, but thing is on it: take it off the list.",
     );
   });
 
   test("the catalog's builders write a field on the list, types and runtime, and still guard the machines'", async () => {
-    const catalog = defineMachines(adopting, [makeThing()], { ...builders, notMachines: ["renewals.state"] });
+    const catalog = defineMachines(adopting, [makeThing()], { ...builders, notMachines });
     const t = convexTest(adopting, modules);
     const renew = catalog.mutation({
       args: { memberId: v.string() },
@@ -1090,8 +1093,23 @@ describe("state fields that aren't machines yet", () => {
       // @ts-expect-error things.state belongs to a machine
       handler: async (ctx, { id }) => await ctx.db.patch("things", id, { state: { kind: "gone" } }),
     });
-    const thing = await t.run((ctx) => ctx.db.insert("things", { state: { kind: "here" }, stateTimers: [] }));
+    const thing = await t.run((ctx) => ctx.db.insert("things", { label: "x", state: { kind: "here" }, stateTimers: [], refundState: { kind: "pending" } }));
     expect(await codeOf(t.run((ctx) => body(sneak, ctx, { id: thing })))).toBe("STATE_WRITE_OUTSIDE_MACHINE");
+  });
+
+  test("on a machine's own table, create takes a field on the list through a cast, and refuses a machine's", async () => {
+    const thing = makeThing();
+    defineMachines(adopting, [thing], { ...builders, notMachines });
+    const t = convexTest(adopting, modules);
+    // @ts-expect-error create's types can't tell a field on the list from another machine's, so they leave it out
+    const typed = (ctx: Ctx) => thing.create(ctx, { label: "x", refundState: { kind: "pending" } }, { type: "MAKE" });
+    expect(typed).toBeTypeOf("function");
+    const fields = { label: "x", refundState: { kind: "pending" } } as { label: string };
+    const id = await created(t.run((ctx) => thing.create(ctx, fields, { type: "MAKE" })));
+    expect(await t.run((ctx) => ctx.db.get("things", id))).toMatchObject({ label: "x", state: { kind: "here" }, refundState: { kind: "pending" } });
+    expect(await codeOf(t.run((ctx) => thing.create(ctx, { ...fields, state: { kind: "gone" } } as typeof fields, { type: "MAKE" })))).toBe(
+      "STATE_WRITE_OUTSIDE_MACHINE",
+    );
   });
 
   test("off the list, a state field is a machine's to the types", () => {

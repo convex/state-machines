@@ -208,7 +208,7 @@ export const machines: Machines<typeof schema, "renewals.state"> = defineMachine
 });
 ```
 
-Those fields are then the app's, as before: the catalog's builders insert, patch and delete their rows with no check, and their types allow it, as `Machines` takes the same list. Give the lint rules the list too, with `machines.recommended({ notMachines })` (see [Lint rules](#lint-rules)). A machine's effects are typed before the catalog is, so their `ctx.db` still refuses those writes at compile time, though not at runtime: write them from the handler. When a machine takes the field, take it off the list. The catalog refuses an entry that a machine is on, or that isn't a state field in the schema.
+Those fields are then the app's, as before: the catalog's builders insert, patch and delete their rows with no check, and their types allow it, as `Machines` takes the same list. Give the lint rules the list too, with `machines.recommended({ notMachines })` (see [Lint rules](#lint-rules)). A machine's effects are typed before the catalog is, so their `ctx.db` still refuses those writes at compile time, though not at runtime: write them from the handler. For the same reason, if the field is on a machine's own table, that machine's `create` types leave it out, as they can't tell it from another machine's state: pass it with a cast. At runtime `create` takes it, and refuses a machine's state or timers passed that way. When a machine takes the field, take it off the list. The catalog refuses an entry that a machine is on, or that isn't a state field in the schema.
 
 ## The pieces
 

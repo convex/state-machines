@@ -156,18 +156,27 @@ export default {
       return null;
     }
 
+    // The table a union is a top-level field of, with the field's name:
+    // `defineTable({ state: v.union(...) })`, or with the fields in a
+    // `v.object(...)`. Null for a union anywhere else.
+    function fieldOf(call) {
+      let node = call;
+      while (node.parent.type === "CallExpression" && isV(unwrap(node.parent.callee), "optional")) node = node.parent;
+      const property = node.parent.type === "Property" && node.parent.value === node ? node.parent : null;
+      const object = property?.parent;
+      const wrapper = object?.parent;
+      const fields = wrapper?.type === "CallExpression" && isV(unwrap(wrapper.callee), "object") && wrapper.arguments[0] === object ? wrapper : object;
+      const table = fields?.parent;
+      if (table?.type !== "CallExpression" || !isDefineTable(unwrap(table.callee)) || table.arguments[0] !== fields) return null;
+      return { table, name: keyName(property, context) };
+    }
+
     // Whether a union written inside a table is app data: anywhere but as a
     // state field's value, or on a state field that isn't a machine yet. A
     // union outside a table may be any table's state, so it's checked.
     function isAppData(call) {
-      let node = call;
-      while (node.parent.type === "CallExpression" && isV(unwrap(node.parent.callee), "optional")) node = node.parent;
-      const property = node.parent.type === "Property" && node.parent.value === node ? node.parent : null;
-      const table = property?.parent.parent;
-      if (table?.type === "CallExpression" && isDefineTable(unwrap(table.callee)) && table.arguments[0] === property.parent) {
-        const field = keyName(property, context);
-        return !isStateName(field) || notMachines.has(`${tableName(table) ?? ""}.${field}`);
-      }
+      const field = fieldOf(call);
+      if (field) return !isStateName(field.name) || notMachines.has(`${tableName(field.table) ?? ""}.${field.name}`);
       for (let up = call.parent; up; up = up.parent) if (up.type === "CallExpression" && isDefineTable(unwrap(up.callee))) return true;
       return false;
     }
@@ -180,12 +189,8 @@ export default {
       const parent = node.parent;
       if (parent.type === "VariableDeclarator" && parent.id.type === "Identifier") return parent.id.name;
       if (parent.type === "CallExpression" && isDefineTable(unwrap(parent.callee))) return `the ${tableName(parent) ?? "table"} row`;
-      if (parent.type === "Property" && parent.value === node && parent.parent.parent?.type === "CallExpression") {
-        const owner = parent.parent.parent;
-        const key = keyName(parent, context);
-        if (isDefineTable(unwrap(owner.callee))) return `${tableName(owner) ?? "this table"}.${key}`;
-      }
-      return "this union";
+      const field = fieldOf(call);
+      return field ? `${tableName(field.table) ?? "this table"}.${field.name}` : "this union";
     }
 
     // A field outside the state union, and whatever it holds: an object's

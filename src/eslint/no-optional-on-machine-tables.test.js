@@ -316,6 +316,15 @@ syntaxTester.run("no-optional-on-machine-tables, state fields only", rule, {
       });`,
       options: notMachines,
     },
+    // The same with the table's fields in a v.object.
+    {
+      code: `defineSchema({
+        renewals: defineTable(v.object({
+          state: v.union(v.object({ kind: v.literal("pending"), note: v.optional(v.string()) }), v.object({ kind: v.literal("paid"), note: v.optional(v.string()) })),
+        })),
+      });`,
+      options: notMachines,
+    },
     // A not-yet field beside a machine's: neither it nor its members are held to the rule.
     {
       code: `defineSchema({
@@ -330,6 +339,15 @@ syntaxTester.run("no-optional-on-machine-tables, state fields only", rule, {
   invalid: [
     // Off the list, renewals.state is a machine's.
     { code: renewals, errors: [{ messageId: "optional", data: { path: "renewals.declinedAt", how: "optional", owner: "a machine's state (renewals.state)", union: "renewals.state" } }] },
+    // A machine's union in a table whose fields are in a v.object is still checked.
+    {
+      code: `defineSchema({
+        renewals: defineTable(v.object({
+          state: v.union(v.object({ kind: v.literal("pending"), note: v.optional(v.string()) }), v.object({ kind: v.literal("paid"), note: v.optional(v.string()) })),
+        })),
+      });`,
+      errors: [{ messageId: "optionalEverywhere", data: { field: "note", how: "optional", union: "renewals.state" } }],
+    },
     // The list frees what it names, and nothing else.
     {
       code: `defineSchema({ orders: defineTable({ state: orderState, trackingCode: v.optional(v.string()) }) });`,
