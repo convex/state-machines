@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- A table with an optional field and no state field is a plain table to
+  the types again: the guarded `ctx.db` takes its `insert`, `replace` and
+  `delete`, rather than refusing them as a machine's rows.
+
 ## 0.1.1
 
 - `notMachines` in `defineMachines`: state fields that aren't machines yet,

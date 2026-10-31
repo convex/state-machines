@@ -11,3 +11,5 @@ node_modules
 # npm pack output
 *.tgz
 *.tsbuildinfo
+# check:probes writes this copy while it runs
+examples/coordination/convex/probe.audit.ts

@@ -117,11 +117,12 @@ type HasData<DM extends DM0, C, K> = [Exclude<keyof Member<DM, C, K>, "kind">] e
 /**
  * A table's state fields: `state` or `<name>State`, holding a union tagged
  * with `kind`. `Free` is the catalog's `notMachines`, as "table.field": those
- * are left out, as the app writes them.
+ * are left out, as the app writes them. `-?`, or an optional field adds
+ * `undefined` to the list, and a plain table would read as a machine's.
  */
 type StateFieldsOf<DM extends DM0, T, Free extends string = never> = T extends TableNamesInDataModel<DM>
   ? {
-      [F in keyof DocumentByName<DM, T>]: F extends "state" | `${string}State`
+      [F in keyof DocumentByName<DM, T>]-?: F extends "state" | `${string}State`
         ? `${T}.${F & string}` extends Free
           ? never
           : DocumentByName<DM, T>[F] extends { kind: string }

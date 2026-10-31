@@ -1125,6 +1125,25 @@ describe("state fields that aren't machines yet", () => {
     ];
     expect(check).toBeTypeOf("function");
   });
+
+  test("an optional field doesn't make a plain table a machine's to the types", () => {
+    // An optional field once read as `undefined` among a table's state fields, which isn't never.
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- only its types are checked
+    const tables = defineSchema({
+      requests: defineTable({ at: v.number(), nearby: v.optional(v.boolean()) }),
+      things: defineTable({ label: v.optional(v.string()), state: v.union(v.object({ kind: v.literal("here") })), stateTimers: machineTimers }),
+    });
+    type DM = DataModelFromSchemaDefinition<typeof tables>;
+    const check = (db: AppCtx<DM>["db"], request: GenericId<"requests">, thing: GenericId<"things">) => [
+      db.insert("requests", { at: 1, nearby: true }),
+      db.replace("requests", request, { at: 2 }),
+      db.delete("requests", request),
+      db.patch("things", thing, { label: "x" }),
+      // @ts-expect-error things is still a machine's
+      db.insert("things", { state: { kind: "here" }, stateTimers: [] }),
+    ];
+    expect(check).toBeTypeOf("function");
+  });
 });
 
 describe("diagrams", () => {
