@@ -475,7 +475,7 @@ export type Manifest = {
 };
 
 // What a client may see: a code, and a sentence with no state's data and no other row's ID.
-type ErrorCode = "NOT_FOUND" | "INVALID_EVENT" | "INTERNAL_ONLY" | "UNKNOWN_STATE" | "WRONG_STATE" | "NOT_FINAL" | "CONCURRENT_SEND"
+type ErrorCode = "NOT_FOUND" | "TOO_MANY_JOBS" | "INVALID_EVENT" | "INTERNAL_ONLY" | "UNKNOWN_STATE" | "WRONG_STATE" | "NOT_FINAL" | "CONCURRENT_SEND"
   | "UNDECLARED_CREATE" | "LINK_REFUSED" | "LINK_TARGET" | "LINK_DEPTH" | "LINK_BUDGET" | "STATE_WRITE_OUTSIDE_MACHINE"; // prettier-ignore
 function fail(code: ErrorCode, message: string): never {
   throw new ConvexError({ code, message });
@@ -1314,11 +1314,13 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
      * look through. Other functions' failures (crons, actions) aren't
      * counted, so a burst of them can't hide an older stuck timer. That
      * record has no index on a job's state, so this looks at the newest
-     * `scan` jobs at most (2,000 by default), under Convex's 4,096 reads a
-     * function: a busy app schedules more than that in a week. To go
-     * through all of them, use failedTimersPage.
+     * `scan` jobs at most (3,500 by default, with room for `limit` rows under
+     * Convex's 4,096 reads a function). When there are more and it hasn't
+     * reached `limit`, it throws TOO_MANY_JOBS rather than answer "none"
+     * for jobs it didn't look at: use failedTimersPage, which goes through
+     * a busy app's week a page at a time.
      */
-    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100, scan = 2000 }: { limit?: number; scan?: number } = {}) {
+    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100, scan = 3500 }: { limit?: number; scan?: number } = {}) {
       internalOnly(ctx, "machines.failedTimers");
       const db = raw(ctx);
       const failed: FailedTimer[] = [];
@@ -1326,7 +1328,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       let seen = 0;
       let looked = 0;
       for await (const job of db.system.query("_scheduled_functions").order("desc")) {
-        if (looked++ >= scan) break;
+        if (looked++ >= scan) fail("TOO_MANY_JOBS", `More than ${scan} scheduled jobs to look through for failed timers: page through them with failedTimersPage.`);
         if (!isFailedDelivery(job)) continue;
         if (seen++ >= limit) break;
         const timer = await stillFailed(db, job);
@@ -1337,12 +1339,13 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
     /**
      * failedTimers a page of scheduled jobs at a time, newest first, for
      * going through all 7 days of them: call it again with `continueCursor`
-     * until `isDone`. `numItems` is how many jobs a page looks at (1,000 by
-     * default); keep it well under 4,096, as each failed delivery reads its
-     * row too. Jobs scheduled after the first page (rearmTimer's own) are
+     * until `isDone`. `numItems` is how many jobs a page looks at (500 by
+     * default). A page costs about numItems + 2 reads per failed delivery
+     * when each is rearmed too, and rearming schedules one job each, under
+     * Convex's 4,096 reads and 1,000 schedules a mutation. Jobs scheduled after the first page (rearmTimer's own) are
      * newer than the cursor, so a loop that rearms as it goes ends.
      */
-    async failedTimersPage(ctx: ReaderCtx<DM> & InternalCtx, { cursor = null, numItems = 1000 }: { cursor?: string | null; numItems?: number } = {}) {
+    async failedTimersPage(ctx: ReaderCtx<DM> & InternalCtx, { cursor = null, numItems = 500 }: { cursor?: string | null; numItems?: number } = {}) {
       internalOnly(ctx, "machines.failedTimersPage");
       const db = raw(ctx);
       const page: FailedTimer[] = [];
