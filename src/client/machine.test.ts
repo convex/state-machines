@@ -270,7 +270,7 @@ describe("timers", () => {
     expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { limit: 1 }))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
   });
 
-  test("failedTimers looks at the newest `scan` jobs only, under Convex's read limit; failedTimersPage goes through them all", async () => {
+  test("failedTimers refuses past `scan` jobs rather than miss a stuck timer, under Convex's read limit; failedTimersPage goes through them all", async () => {
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);
     vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
@@ -281,7 +281,8 @@ describe("timers", () => {
     });
     await advance(t, 100);
     const stuck = { machine: "tester", id, event: "DUE", dueAt: expect.any(Number) };
-    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { scan: 3 }))).toEqual([]);
+    // It doesn't answer "none" for jobs it didn't look at.
+    expect(await codeOf(t.run(async (ctx) => machines.failedTimers(await internal(ctx), { scan: 3 })))).toBe("TOO_MANY_JOBS");
     expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), {}))).toEqual([stuck]);
     const found: unknown[] = [];
     let cursor: string | null = null;
