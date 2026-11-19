@@ -323,7 +323,7 @@ await project.history(ctx, id, { paginationOpts, order? }) // its history, oldes
 project.events.owner, project.startEvents.owner // validators for an endpoint's args
 project.results.send                         // validators for its `returns`: create, send and inspect
 defineMachines(schema, machines, { mutation, internalMutation, internalQuery, deliver?, component?, notMachines?: ["table.field"] })
-machines.failedTimers(ctx, { limit?, scan? }) // internal ctx only, a query's too: timers whose delivery threw, newest first, in the newest `scan` jobs
+machines.failedTimers(ctx, { limit?, scan? }) // internal ctx only, a query's too: timers whose delivery threw, newest first, in the newest `scan` jobs (TOO_MANY_JOBS past them)
 machines.failedTimersPage(ctx, { cursor?, numItems? }) // the same a page of jobs at a time, for all 7 days: { page, continueCursor, isDone }
 machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
 missingDescriptions(machines.manifests)      // ["version: state building", ...]: what has no description yet
