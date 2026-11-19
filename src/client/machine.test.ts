@@ -270,6 +270,32 @@ describe("timers", () => {
     expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { limit: 1 }))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
   });
 
+  test("failedTimers looks at the newest `scan` jobs only, under Convex's read limit; failedTimersPage goes through them all", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+    vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
+    await advance(t, 61_000);
+    const crashes = makeFunctionReference<"mutation", Record<string, never>>("fixtures/machines.fixture:crashes");
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 5; i++) await ctx.scheduler.runAfter(0, crashes, {});
+    });
+    await advance(t, 100);
+    const stuck = { machine: "tester", id, event: "DUE", dueAt: expect.any(Number) };
+    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { scan: 3 }))).toEqual([]);
+    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), {}))).toEqual([stuck]);
+    const found: unknown[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; ; pages++) {
+      const r = await t.run(async (ctx) => machines.failedTimersPage(await internal(ctx), { cursor, numItems: 2 }));
+      found.push(...r.page);
+      if (r.isDone) break;
+      cursor = r.continueCursor;
+      expect(pages).toBeLessThan(20);
+    }
+    expect(found).toEqual([stuck]);
+    expect(await codeOf(t.run((ctx) => machines.failedTimersPage(ctx as never, {})))).toBe("INTERNAL_ONLY");
+  });
+
   test("failedTimers runs from the app's internalQuery too, so a page can watch it live", async () => {
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);
