@@ -1216,6 +1216,18 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
     return run;
   };
   // A machine's pending timer on a row, by its event (and its due time, for a delivery), with the row's list it's in.
+  type FailedTimer = { machine: string; id: string; event: string; dueAt: number };
+  type Job = { _id: GenericId<"_scheduled_functions">; name: string; args: unknown[]; state: { kind: string } };
+  // A job of the app's delivery mutation that threw.
+  const isFailedDelivery = (job: Job) => !!catalog.deliver && job.state.kind === "failed" && functionKey(job.name) === functionKey(getFunctionName(catalog.deliver));
+  // The timer a failed delivery was for, if its row still waits on that job: not rearmed since, nor gone with its state.
+  async function stillFailed(db: Db, job: Job): Promise<FailedTimer | undefined> {
+    const args = job.args[0] as Partial<DeliveryArgs> | undefined;
+    const run = typeof args?.machine === "string" ? byName.get(args.machine) : undefined;
+    if (!run || typeof args?.id !== "string" || typeof args.event !== "string" || typeof args.dueAt !== "number") return undefined;
+    const pending = await pendingTimer(db, run, { id: args.id, event: args.event, dueAt: args.dueAt });
+    return pending?.timer.job === job._id ? { machine: run.name, id: args.id, event: args.event, dueAt: args.dueAt } : undefined;
+  }
   async function pendingTimer(db: Db, run: Runtime, { id, event, dueAt }: { id: string; event: string; dueAt?: number }) {
     const normal = run.timers ? db.normalizeId(run.table as never, id) : null;
     const list = timersOf(run, normal && ((await db.get(normal)) as Loose | null));
@@ -1300,26 +1312,48 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
      * watches it live. Read from Convex's own record of scheduled functions,
      * which it keeps for 7 days: `limit` is how many failed deliveries to
      * look through. Other functions' failures (crons, actions) aren't
-     * counted, so a burst of them can't hide an older stuck timer.
+     * counted, so a burst of them can't hide an older stuck timer. That
+     * record has no index on a job's state, so this looks at the newest
+     * `scan` jobs at most (2,000 by default), under Convex's 4,096 reads a
+     * function: a busy app schedules more than that in a week. To go
+     * through all of them, use failedTimersPage.
      */
-    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
+    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100, scan = 2000 }: { limit?: number; scan?: number } = {}) {
       internalOnly(ctx, "machines.failedTimers");
       const db = raw(ctx);
-      const failed: { machine: string; id: string; event: string; dueAt: number }[] = [];
+      const failed: FailedTimer[] = [];
       if (!catalog.deliver) return failed;
-      const delivery = functionKey(getFunctionName(catalog.deliver));
-      // There's no index on a job's state or name, so this reads newest first until it has seen `limit` failed deliveries.
       let seen = 0;
+      let looked = 0;
       for await (const job of db.system.query("_scheduled_functions").order("desc")) {
-        if (job.state.kind !== "failed" || functionKey(job.name) !== delivery) continue;
+        if (looked++ >= scan) break;
+        if (!isFailedDelivery(job)) continue;
         if (seen++ >= limit) break;
-        const args = job.args[0] as Partial<DeliveryArgs> | undefined;
-        const run = typeof args?.machine === "string" ? byName.get(args.machine) : undefined;
-        if (!run || typeof args?.id !== "string" || typeof args.event !== "string" || typeof args.dueAt !== "number") continue;
-        const pending = await pendingTimer(db, run, { id: args.id, event: args.event, dueAt: args.dueAt });
-        if (pending?.timer.job === job._id) failed.push({ machine: run.name, id: args.id, event: args.event, dueAt: args.dueAt });
+        const timer = await stillFailed(db, job);
+        if (timer) failed.push(timer);
       }
       return failed;
+    },
+    /**
+     * failedTimers a page of scheduled jobs at a time, newest first, for
+     * going through all 7 days of them: call it again with `continueCursor`
+     * until `isDone`. `numItems` is how many jobs a page looks at (1,000 by
+     * default); keep it well under 4,096, as each failed delivery reads its
+     * row too. Jobs scheduled after the first page (rearmTimer's own) are
+     * newer than the cursor, so a loop that rearms as it goes ends.
+     */
+    async failedTimersPage(ctx: ReaderCtx<DM> & InternalCtx, { cursor = null, numItems = 1000 }: { cursor?: string | null; numItems?: number } = {}) {
+      internalOnly(ctx, "machines.failedTimersPage");
+      const db = raw(ctx);
+      const page: FailedTimer[] = [];
+      if (!catalog.deliver) return { page, continueCursor: cursor ?? "", isDone: true };
+      const jobs = await db.system.query("_scheduled_functions").order("desc").paginate({ cursor, numItems });
+      for (const job of jobs.page) {
+        if (!isFailedDelivery(job)) continue;
+        const timer = await stillFailed(db, job);
+        if (timer) page.push(timer);
+      }
+      return { page, continueCursor: jobs.continueCursor, isDone: jobs.isDone };
     },
     /**
      * For a page that draws the machines (viewer/): its reads, and an
