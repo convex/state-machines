@@ -30,5 +30,5 @@ export const rearmTimer = machines.internalMutation({
   handler: machines.rearmTimer,
 });
 
-export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
+export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()), before: v.optional(v.number()) }, handler: machines.failedTimers });
 export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

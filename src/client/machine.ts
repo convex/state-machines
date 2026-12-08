@@ -22,7 +22,7 @@ import type { Auth, DataModelFromSchemaDefinition, DocumentByName, FunctionRefer
 import type { GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter, MutationBuilder, QueryBuilder } from "convex/server";
 import type { GenericMutationCtx, GenericQueryCtx, SchemaDefinition, TableNamesInDataModel, WithoutSystemFields } from "convex/server";
 import { getFunctionName } from "convex/server";
-import { compareValues, ConvexError, convexToJson, jsonToConvex, v, type GenericId, type Infer, type ObjectType } from "convex/values";
+import { compareValues, ConvexError, convexToJson, getDocumentSize, jsonToConvex, v, type GenericId, type Infer, type ObjectType } from "convex/values";
 import type { PropertyValidators, Validator, Value } from "convex/values";
 import { customMutation, customQuery } from "convex-helpers/server/customFunctions";
 import { validate, ValidationError } from "convex-helpers/validators";
@@ -448,6 +448,9 @@ type AnyValidator = Validator<unknown, "required" | "optional", string> & { fiel
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any schema, as convex/server types it
 type AnySchema = SchemaDefinition<any, boolean>;
 type Item0 = Manifest["transitions"][number];
+// What one failedTimers call reads of _scheduled_functions: half of Convex's 32,000 documents and 16 MiB a function, leaving room for the caller's own reads.
+const FAILED_TIMERS_MAX_RECORDS = 16_000;
+const FAILED_TIMERS_MAX_BYTES = 8 * 1024 * 1024;
 // Below Convex's cap of 8 nested calls, even for a step entered through runMutation.
 const MAX_LINK_DEPTH = 4;
 const LINK_BUDGET = 100;
@@ -1199,17 +1202,29 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
      * watches it live. Read from Convex's own record of scheduled functions,
      * which it keeps for 7 days: `limit` is how many failed deliveries to
      * look through. Other functions' failures (crons, actions) aren't
-     * counted, so a burst of them can't hide an older stuck timer.
+     * counted toward `limit`.
+     *
+     * One call reads about 16,000 records or 8 MiB, half of what Convex
+     * allows a function. If it stops there, a stuck timer in an older record
+     * is not in the result, and it warns with the `before` (a record's
+     * creation time) to call it again with for the older ones.
      */
-    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
+    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100, before }: { limit?: number; before?: number } = {}) {
       internalOnly(ctx, "machines.failedTimers");
       const db = raw(ctx);
       const failed: { machine: string; id: string; event: string; dueAt: number }[] = [];
       if (!catalog.deliver) return failed;
       const delivery = functionKey(getFunctionName(catalog.deliver));
-      // There's no index on a job's state or name, so this reads newest first until it has seen `limit` failed deliveries.
-      let seen = 0;
-      for await (const job of db.system.query("_scheduled_functions").order("desc")) {
+      // There's no index on a job's state or name, so this reads newest first until it has seen `limit` failed deliveries, or reached the caps below.
+      const jobs = db.system.query("_scheduled_functions").withIndex("by_creation_time", (q) => (before === undefined ? q : q.lt("_creationTime", before)));
+      let [seen, records, bytes, oldest] = [0, 0, 0, 0];
+      for await (const job of jobs.order("desc")) {
+        if (records >= FAILED_TIMERS_MAX_RECORDS || bytes >= FAILED_TIMERS_MAX_BYTES) {
+          console.warn(`machines.failedTimers stopped after ${records} scheduled functions, so older failed timers aren't listed. For those, call it with { before: ${oldest} }.`);
+          break;
+        }
+        // Counts every record, because Convex's read limits count the ones the filter below skips too.
+        [records, bytes, oldest] = [records + 1, bytes + getDocumentSize(job), job._creationTime];
         if (job.state.kind !== "failed" || functionKey(job.name) !== delivery) continue;
         if (seen++ >= limit) break;
         const args = job.args[0] as Partial<DeliveryArgs> | undefined;

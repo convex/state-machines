@@ -11,8 +11,8 @@ import schema from "./fixtures/schema.fixture.js";
 export const modules = import.meta.glob("./**/*.*s");
 export const components = componentsGeneric() as unknown as { stateMachines: ComponentApi };
 
-export function initFixtureTest() {
-  const t = convexTest(schema, modules);
+export function initFixtureTest(options: { transactionLimits?: boolean } = {}) {
+  const t = convexTest({ schema, modules, ...options });
   register(t);
   return t;
 }

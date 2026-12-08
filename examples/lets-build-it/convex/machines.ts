@@ -31,7 +31,7 @@ export const deliver = machines.internalMutation({ args: deliveryArgs, handler: 
 //   npx convex run machines:failedTimers
 //   npx convex run machines:rearmTimer '{"machine":"version","id":"...","event":"TIMED_OUT"}'
 //   npx convex run machines:pruneHistory '{"before":1767225600000}'   (until `more` is false, or from a cron)
-export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
+export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()), before: v.optional(v.number()) }, handler: machines.failedTimers });
 export const rearmTimer = machines.internalMutation({ args: { machine: v.string(), id: v.string(), event: v.string() }, handler: machines.rearmTimer });
 export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });
 

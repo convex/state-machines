@@ -34,5 +34,5 @@ export const rearmTimer = machines.internalMutation({
 });
 
 // Operator recovery and bounded retention, separate from provider inboxes.
-export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
+export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()), before: v.optional(v.number()) }, handler: machines.failedTimers });
 export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

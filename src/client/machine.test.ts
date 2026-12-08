@@ -270,6 +270,24 @@ describe("timers", () => {
     expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { limit: 1 }))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
   });
 
+  test("failedTimers stops before Convex's read limits, warns, and reads older jobs when called with `before`", async () => {
+    const t = initFixtureTest({ transactionLimits: true });
+    const [id] = await makeTesters(t, 1);
+    vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
+    await advance(t, 61_000);
+    // Then 18 MiB of newer jobs: more than one function may read (16 MiB).
+    const crashes = makeFunctionReference<"mutation", { pad: string }>("fixtures/machines.fixture:crashes");
+    for (let i = 0; i < 20; i++) await t.run((ctx) => ctx.scheduler.runAfter(1e9, crashes, { pad: "x".repeat(900_000) }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failedTimersLive = makeFunctionReference<"query", { before?: number }>("fixtures/machines.fixture:failedTimersLive");
+    expect(await t.query(failedTimersLive, {})).toEqual([]);
+    const before = Number(/before: ([\d.]+)/.exec(warn.mock.calls[0][0] as string)![1]);
+    expect(await t.query(failedTimersLive, { before })).toEqual([]);
+    const older = Number(/before: ([\d.]+)/.exec(warn.mock.calls[1][0] as string)![1]);
+    expect(await t.query(failedTimersLive, { before: older })).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
   test("failedTimers runs from the app's internalQuery too, so a page can watch it live", async () => {
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);

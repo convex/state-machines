@@ -243,7 +243,7 @@ await project.history(ctx, id, { paginationOpts, order? }) // its history, oldes
 project.events.owner, project.startEvents.owner // validators for an endpoint's args
 project.results.send                         // validators for its `returns`: create, send and inspect
 defineMachines(schema, machines, { mutation, internalMutation, internalQuery, deliver?, component?, notMachines?: ["table.field"] })
-machines.failedTimers(ctx, { limit? })       // internal ctx only, a query's too: timers whose delivery threw, newest first
+machines.failedTimers(ctx, { limit?, before? }) // internal ctx only, a query's too: timers whose delivery threw, newest first
 machines.rearmTimer(ctx, { machine, id, event }), machines.pruneHistory(ctx, { before }) // internal ctx only
 // Refusals: NOT_ALLOWED, NOT_ACCEPTED, GUARD_BLOCKED. Thrown: ConvexError({ code, message }). A wiring mistake throws when the app loads.
 ```
@@ -286,7 +286,7 @@ With a migration, like any Convex data ([the migrations component](https://www.c
 
 **What if a row ends up somewhere it shouldn't?**
 - A step threw: nothing commits, so the row is still where it was. Fix the bug and send the event again.
-- A timer's step threw: the row stays in its state, and the timer stays pending with its job failed. `failedTimers` lists it: an admin page can watch it as a query, and a cron can check it, as the example's `checkTimers` does. Fix the bug, then `rearmTimer`.
+- A timer's step threw: the row stays in its state, and the timer stays pending with its job failed. `failedTimers` lists it: an admin page can watch it as a query, and a cron can check it, as the example's `checkTimers` does. Fix the bug, then `rearmTimer`. One call reads about 16,000 records or 8 MiB of Convex's scheduled functions, newest first. In a busy app, an older failure is not in the result: the call warns in your logs with the `before` to pass to read further back.
 - Its stored state doesn't match its member (an import, or a deploy with schema validation off): `send` and `inspect` refuse it with `UNKNOWN_STATE` rather than hand a guard half a state. Fix it with a migration.
 - It needs moving by hand: add an event for it, such as an admin's `RESET`, so the move is on the diagram and in history. A raw write works too, as a migration does, but it skips everything the machine does.
 - It needs to go: `purge(ctx, id, { force: true })` deletes it from any state, cancels its timers, and records that it was forced.
