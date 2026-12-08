@@ -448,6 +448,10 @@ type AnyValidator = Validator<unknown, "required" | "optional", string> & { fiel
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any schema, as convex/server types it
 type AnySchema = SchemaDefinition<any, boolean>;
 type Item0 = Manifest["transitions"][number];
+// What one page of failedTimers reads of _scheduled_functions: half of Convex's 32,000 documents and 16 MiB a function, leaving room for the caller's own reads.
+const FAILED_TIMERS_MAX_ROWS = 16_000;
+const FAILED_TIMERS_MAX_BYTES = 8 * 1024 * 1024;
+type FailedTimer = { machine: string; id: string; event: string; dueAt: number };
 // Below Convex's cap of 8 nested calls, even for a step entered through runMutation.
 const MAX_LINK_DEPTH = 4;
 const LINK_BUDGET = 100;
@@ -1194,31 +1198,37 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
     },
     /**
      * For an operator, a cron or a page: timers whose delivery threw, newest
-     * first. Each stays pending on its row until rearmTimer delivers it. It
-     * only reads, so it runs from the app's internalQuery too, where a page
-     * watches it live. Read from Convex's own record of scheduled functions,
-     * which it keeps for 7 days: `limit` is how many failed deliveries to
-     * look through. Other functions' failures (crons, actions) aren't
-     * counted, so a burst of them can't hide an older stuck timer.
+     * first, a page at a time. Each stays pending on its row until rearmTimer
+     * delivers it. It only reads, so it runs from the app's internalQuery
+     * too, where a page watches it live. Read from Convex's own record of
+     * scheduled functions, which it keeps for 7 days and has no index on a
+     * job's state or name. So `numItems` counts failed jobs of any function,
+     * a page holds the stuck timers among them, and a page stops early, with
+     * `isDone` false, once it has read FAILED_TIMERS_MAX_ROWS records or
+     * FAILED_TIMERS_MAX_BYTES. Nothing is stuck only when every page up to
+     * `isDone` is empty.
      */
-    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { limit = 100 }: { limit?: number } = {}) {
+    async failedTimers(ctx: ReaderCtx<DM> & InternalCtx, { paginationOpts }: { paginationOpts: PaginationOptions }): Promise<PaginationResult<FailedTimer>> {
       internalOnly(ctx, "machines.failedTimers");
       const db = raw(ctx);
-      const failed: { machine: string; id: string; event: string; dueAt: number }[] = [];
-      if (!catalog.deliver) return failed;
+      if (!catalog.deliver) return { page: [], isDone: true, continueCursor: "" };
       const delivery = functionKey(getFunctionName(catalog.deliver));
-      // There's no index on a job's state or name, so this reads newest first until it has seen `limit` failed deliveries.
-      let seen = 0;
-      for await (const job of db.system.query("_scheduled_functions").order("desc")) {
-        if (job.state.kind !== "failed" || functionKey(job.name) !== delivery) continue;
-        if (seen++ >= limit) break;
+      // `maximumRowsRead` and `maximumBytesRead` count the records `filter` skips too, which Convex's read limits also count.
+      const jobs = await db.system
+        .query("_scheduled_functions")
+        .order("desc")
+        .filter((q) => q.eq(q.field("state.kind"), "failed"))
+        .paginate({ maximumRowsRead: FAILED_TIMERS_MAX_ROWS, maximumBytesRead: FAILED_TIMERS_MAX_BYTES, ...paginationOpts });
+      const page: FailedTimer[] = [];
+      for (const job of jobs.page) {
+        if (functionKey(job.name) !== delivery) continue;
         const args = job.args[0] as Partial<DeliveryArgs> | undefined;
         const run = typeof args?.machine === "string" ? byName.get(args.machine) : undefined;
         if (!run || typeof args?.id !== "string" || typeof args.event !== "string" || typeof args.dueAt !== "number") continue;
         const pending = await pendingTimer(db, run, { id: args.id, event: args.event, dueAt: args.dueAt });
-        if (pending?.timer.job === job._id) failed.push({ machine: run.name, id: args.id, event: args.event, dueAt: args.dueAt });
+        if (pending?.timer.job === job._id) page.push({ machine: run.name, id: args.id, event: args.event, dueAt: args.dueAt });
       }
-      return failed;
+      return { ...jobs, page };
     },
     /** For an operator or a cron: deletes up to 500 history rows written before `before` (ms), oldest first. Run it until `more` is false. */
     async pruneHistory(ctx: StepCtx<DM> & InternalCtx, { before }: { before: number }) {

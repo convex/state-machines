@@ -145,6 +145,8 @@ describe("a row is born by an event", () => {
   });
 });
 
+const firstPage = { paginationOpts: { numItems: 100, cursor: null as string | null } };
+
 describe("timers", () => {
   test("a due time in the state's data: each heartbeat moves it, and it fires when they stop", async () => {
     const t = initFixtureTest();
@@ -246,16 +248,16 @@ describe("timers", () => {
     expect(await ledger(t)).toEqual([]);
     expect(await t.run((ctx) => tester.inspect(ctx, id))).toMatchObject({ timers: [{ event: "DUE", dueAt: expect.any(Number) }] });
     // An operator finds it without knowing the row, and retries it.
-    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), {}))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), firstPage)).then((r) => r.page)).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
     await t.run(async (ctx) => machines.rearmTimer(await internal(ctx), { machine: "tester", id, event: "DUE" }));
     await advance(t, 100);
     expect(await testerState(t, id)).toMatchObject({ n: 1 });
     // Its due time didn't move, so it's spent, and nothing is failed any more.
     expect(await timers(t, "tester", id)).toEqual([]);
-    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), {}))).toEqual([]);
+    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), firstPage)).then((r) => r.page)).toEqual([]);
   });
 
-  test("failedTimers' limit counts failed deliveries only: other functions' failures can't hide an older stuck timer", async () => {
+  test("failedTimers pages past other functions' failures to an older stuck timer, and says when it has read them all", async () => {
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);
     vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
@@ -267,19 +269,43 @@ describe("timers", () => {
     });
     await advance(t, 100);
     expect((await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((job) => job.state.kind === "failed"))).length).toBe(4);
-    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { limit: 1 }))).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+    // A page of one failed job at a time: three empty pages for the crashes, then the timer's.
+    const pages = [];
+    for (let cursor: string | null = null, done = false; !done; ) {
+      const result = await t.run(async (ctx) => machines.failedTimers(await internal(ctx), { paginationOpts: { numItems: 1, cursor } }));
+      pages.push(result.page);
+      [cursor, done] = [result.continueCursor, result.isDone];
+    }
+    expect(pages.flat()).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+    expect(pages.slice(0, 3)).toEqual([[], [], []]);
+  });
+
+  test("a page of failedTimers stops before Convex's read limits, and the next pages reach an older stuck timer", async () => {
+    const t = initFixtureTest({ transactionLimits: true });
+    const [id] = await makeTesters(t, 1);
+    vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
+    await advance(t, 61_000);
+    // Then 18 MiB of newer jobs: more than one function may read (16 MiB).
+    const crashes = makeFunctionReference<"mutation", { pad: string }>("fixtures/machines.fixture:crashes");
+    for (let i = 0; i < 20; i++) await t.run((ctx) => ctx.scheduler.runAfter(1e9, crashes, { pad: "x".repeat(900_000) }));
+    const failedTimersLive = makeFunctionReference<"query", typeof firstPage>("fixtures/machines.fixture:failedTimersLive");
+    const first = await t.query(failedTimersLive, firstPage);
+    expect(first).toMatchObject({ page: [], isDone: false });
+    const pages = [first];
+    while (!pages.at(-1)!.isDone) pages.push(await t.query(failedTimersLive, { paginationOpts: { numItems: 100, cursor: pages.at(-1)!.continueCursor } }));
+    expect(pages.flatMap((result) => result.page)).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
   });
 
   test("failedTimers runs from the app's internalQuery too, so a page can watch it live", async () => {
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);
-    const failedTimersLive = makeFunctionReference<"query", { limit?: number }>("fixtures/machines.fixture:failedTimersLive");
-    expect(await t.query(failedTimersLive, {})).toEqual([]);
+    const failedTimersLive = makeFunctionReference<"query", typeof firstPage>("fixtures/machines.fixture:failedTimersLive");
+    expect((await t.query(failedTimersLive, firstPage)).page).toEqual([]);
     vi.spyOn(probe, "poke").mockRejectedValueOnce(new Error("payments service unavailable"));
     await advance(t, 61_000);
-    expect(await t.query(failedTimersLive, {})).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
+    expect((await t.query(failedTimersLive, firstPage)).page).toEqual([{ machine: "tester", id, event: "DUE", dueAt: expect.any(Number) }]);
     // A query built with Convex's own builder has no brand.
-    expect(await codeOf(t.run((ctx) => machines.failedTimers(ctx as never, {})))).toBe("INTERNAL_ONLY");
+    expect(await codeOf(t.run((ctx) => machines.failedTimers(ctx as never, firstPage)))).toBe("INTERNAL_ONLY");
   });
 
   test("a timer's deletion is its step's first write: internal code that catches its guard's error can't commit it alone", async () => {
@@ -325,7 +351,7 @@ describe("timers", () => {
     const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" })));
     await advance(t, KIT_MS + 1_000);
     expect(await t.run(async (ctx) => (await ctx.db.get("kits", kitId))!.state)).toEqual({ kind: "open" });
-    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), {}))).toEqual([expect.objectContaining({ machine: "kit", id: kitId, event: "LAPSED" })]);
+    expect(await t.run(async (ctx) => machines.failedTimers(await internal(ctx), firstPage)).then((r) => r.page)).toEqual([expect.objectContaining({ machine: "kit", id: kitId, event: "LAPSED" })]);
   });
 });
 
@@ -866,7 +892,7 @@ describe("purge and the operator's functions", () => {
     const calls: ((ctx: Ctx) => Promise<unknown>)[] = [
       (ctx: Ctx) => machines.deliver(ctx as never, { machine: "tester", id, event: "DUE", dueAt: Date.now() + 60_000 }),
       (ctx: Ctx) => machines.rearmTimer(ctx as never, { machine: "tester", id, event: "DUE" }),
-      (ctx: Ctx) => machines.failedTimers(ctx as never, {}),
+      (ctx: Ctx) => machines.failedTimers(ctx as never, firstPage),
       (ctx: Ctx) => machines.pruneHistory(ctx as never, { before: Date.now() }),
     ];
     for (const call of calls) expect(await codeOf(t.run((ctx) => call(ctx)))).toBe("INTERNAL_ONLY");

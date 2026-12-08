@@ -1,4 +1,4 @@
-import { internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, type FunctionReference } from "convex/server";
+import { paginationOptsValidator, internalMutationGeneric, internalQueryGeneric, makeFunctionReference, mutationGeneric, type FunctionReference } from "convex/server";
 import { v, type GenericId, type ObjectType } from "convex/values";
 import { componentsGeneric } from "convex/server";
 import type { ComponentApi } from "../../component/_generated/component.js";
@@ -420,7 +420,7 @@ export const buildKit = machines.mutation({
 });
 
 // The operator's view of failed timers, live: a page watches this query.
-export const failedTimersLive = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
+export const failedTimersLive = machines.internalQuery({ args: { paginationOpts: paginationOptsValidator }, handler: machines.failedTimers });
 
 // Some other scheduled function that fails: a cron or a job of the app's own, nothing to do with a timer.
 export const crashes = machines.internalMutation({
