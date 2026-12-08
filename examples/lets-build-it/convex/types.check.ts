@@ -87,9 +87,9 @@ export async function senders() {
   // @ts-expect-error a public mutation's ctx can't arm timers
   await version.armTimers(ctx, versionId);
   // Nor run the operator's functions, or a delivery.
-  await machines.failedTimers(internalCtx, {});
+  await machines.failedTimers(internalCtx, { paginationOpts: { numItems: 100, cursor: null } });
   // @ts-expect-error a public mutation's ctx can't list the failed timers
-  await machines.failedTimers(ctx, {});
+  await machines.failedTimers(ctx, { paginationOpts: { numItems: 100, cursor: null } });
   // @ts-expect-error nor rearm one
   await machines.rearmTimer(ctx, { machine: "version", id: versionId, event: "TIMED_OUT" });
   // @ts-expect-error nor prune history
@@ -106,7 +106,7 @@ declare const publicDelivery: FunctionReference<"mutation", "public", ObjectType
 defineMachines(schema, [], { mutation: mutationGeneric, internalMutation: internalMutationGeneric, internalQuery: internalQueryGeneric, deliver: publicDelivery });
 
 // The internal query's ctx reads: it can watch failedTimers, but a step needs a mutation's ctx.
-export const watchesTimers = machines.internalQuery({ args: {}, handler: async (ctx) => await machines.failedTimers(ctx, {}) });
+export const watchesTimers = machines.internalQuery({ args: {}, handler: async (ctx) => await machines.failedTimers(ctx, { paginationOpts: { numItems: 100, cursor: null } }) });
 export const cannotStep = machines.internalQuery({
   args: { projectId: v.id("projects") },
   // @ts-expect-error a query can't send an event: a step writes

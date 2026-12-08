@@ -9,7 +9,7 @@ import { internal } from "./_generated/api";
 declare const ctx: MutationCtx;
 export async function publicOperators() {
   // @ts-expect-error failedTimers requires the internal brand
-  await machines.failedTimers(ctx, {});
+  await machines.failedTimers(ctx, { paginationOpts: { numItems: 100, cursor: null } });
   // @ts-expect-error rearmTimer requires the internal brand
   await machines.rearmTimer(ctx, { machine: "payment", id: "id", event: "NEVER_PAID" });
   // @ts-expect-error pruneHistory requires the internal brand

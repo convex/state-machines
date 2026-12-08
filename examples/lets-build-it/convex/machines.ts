@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { internalMutation, internalQuery, mutation } from "./_generated/server";
@@ -28,21 +29,25 @@ export const machines: Machines<typeof schema> = defineMachines(schema, [project
 export const deliver = machines.internalMutation({ args: deliveryArgs, handler: machines.deliver });
 
 // For an operator, or a page that watches failedTimers live (it's a query):
-//   npx convex run machines:failedTimers
+//   npx convex run machines:failedTimers '{"paginationOpts":{"numItems":100,"cursor":null}}'   (the next page: its continueCursor, until isDone)
 //   npx convex run machines:rearmTimer '{"machine":"version","id":"...","event":"TIMED_OUT"}'
 //   npx convex run machines:pruneHistory '{"before":1767225600000}'   (until `more` is false, or from a cron)
-export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
+export const failedTimers = machines.internalQuery({ args: { paginationOpts: paginationOptsValidator }, handler: machines.failedTimers });
 export const rearmTimer = machines.internalMutation({ args: { machine: v.string(), id: v.string(), event: v.string() }, handler: machines.rearmTimer });
 export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });
 
 // For the cron in crons.ts: throws while a timer's delivery has failed, so a
-// failed timer shows in the logs without an operator asking. Fixed, rearmTimer delivers it.
+// failed timer shows in the logs without an operator asking. Fixed, rearmTimer
+// delivers it. machines.failedTimers reads one page of Convex's scheduled
+// functions per call, so while `isDone` is false this schedules itself with
+// `continueCursor` to check the next page.
 export const checkTimers = machines.internalMutation({
-  args: {},
+  args: { cursor: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx) => {
-    const failed = await machines.failedTimers(ctx, {});
-    if (failed.length) throw new Error(`Failed timers, to rearm once fixed: ${failed.map(({ machine, event, id }) => `${machine} ${event} on ${id}`).join(", ")}.`);
+  handler: async (ctx, { cursor = null }) => {
+    const { page, isDone, continueCursor } = await machines.failedTimers(ctx, { paginationOpts: { numItems: 100, cursor } });
+    if (page.length) throw new Error(`Failed timers, to rearm once fixed: ${page.map(({ machine, event, id }) => `${machine} ${event} on ${id}`).join(", ")}.`);
+    if (!isDone) await ctx.scheduler.runAfter(0, internal.machines.checkTimers, { cursor: continueCursor });
     return null;
   },
 });

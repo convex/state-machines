@@ -65,7 +65,7 @@ export const publicOperator = mutation({
   args: { operation: v.union(v.literal("deliver"), v.literal("rearm"), v.literal("failedTimers"), v.literal("prune")) },
   handler: async (ctx, { operation }) => {
     if (operation === "prune") return await machines.pruneHistory(ctx as never, { before: 0 });
-    if (operation === "failedTimers") return await machines.failedTimers(ctx as never, {});
+    if (operation === "failedTimers") return await machines.failedTimers(ctx as never, { paginationOpts: { numItems: 100, cursor: null } });
     const args = { machine: "booking", id: "unused", event: "HOLD_LAPSED" };
     return operation === "deliver" ? await machines.deliver(ctx as never, args) : await machines.rearmTimer(ctx as never, args);
   },

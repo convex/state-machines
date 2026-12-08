@@ -271,13 +271,13 @@ describe("capacity and the waitlist", () => {
     expect(await b.kinds(mia, ann)).toEqual(["held", "waitlisted"]);
     expect((await b.t.run((ctx) => ctx.db.get("slots", b.slotId)))!.price).toBe(40);
     expect(await historyOf(b.t, "booking", mia)).toEqual(history);
-    expect(await b.t.query(internal.machines.failedTimers, {})).toEqual([
+    expect((await b.t.query(internal.machines.failedTimers, { paginationOpts: { numItems: 100, cursor: null } })).page).toEqual([
       { machine: "booking", id: mia, event: "HOLD_LAPSED", dueAt: expect.any(Number) },
     ]);
     await b.t.mutation(internal.machines.rearmTimer, { machine: "booking", id: mia, event: "HOLD_LAPSED" });
     await advance(b.t, 1);
     expect(await b.kinds(mia, ann)).toEqual(["expired", "offered"]);
-    expect(await b.t.query(internal.machines.failedTimers, {})).toEqual([]);
+    expect((await b.t.query(internal.machines.failedTimers, { paginationOpts: { numItems: 100, cursor: null } })).page).toEqual([]);
   });
 
   test("a slot whose capacity was lowered: the hold still lapses, and the offer it can't make is on the record", async () => {

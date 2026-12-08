@@ -1,3 +1,4 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { defineMachines, deliveryArgs, type Machines } from "@convex-dev/state-machines";
 import { components, internal } from "./_generated/api";
@@ -34,5 +35,5 @@ export const rearmTimer = machines.internalMutation({
 });
 
 // Operator recovery and bounded retention, separate from provider inboxes.
-export const failedTimers = machines.internalQuery({ args: { limit: v.optional(v.number()) }, handler: machines.failedTimers });
+export const failedTimers = machines.internalQuery({ args: { paginationOpts: paginationOptsValidator }, handler: machines.failedTimers });
 export const pruneHistory = machines.internalMutation({ args: { before: v.number() }, handler: machines.pruneHistory });

@@ -1217,6 +1217,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       const jobs = await db.system
         .query("_scheduled_functions")
         .order("desc")
+        // eslint-disable-next-line @convex-dev/no-filter-in-query -- _scheduled_functions has no index on a job's state, so `filter` is the only way to skip the other jobs in the database
         .filter((q) => q.eq(q.field("state.kind"), "failed"))
         .paginate({ maximumRowsRead: FAILED_TIMERS_MAX_ROWS, maximumBytesRead: FAILED_TIMERS_MAX_BYTES, ...paginationOpts });
       const page: FailedTimer[] = [];

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3
+
+- Breaking: `machines.failedTimers` takes `{ paginationOpts }` and returns a
+  page, `{ page, isDone, continueCursor }`, as `history` does. Before, it took
+  `{ limit }`, returned an array, and threw on Convex's read limits in an app
+  with more scheduled functions than one function may read. A page stops
+  before those limits with `isDone` false, so call it with `continueCursor`
+  until `isDone` is true. The functions that wrap it take
+  `args: { paginationOpts: paginationOptsValidator }`.
+
 ## 0.1.2
 
 - A table with an optional field and no state field is a plain table to

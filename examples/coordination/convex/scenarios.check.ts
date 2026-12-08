@@ -217,7 +217,7 @@ export const nestedFunctions: Effect<typeof booking, "cancel"> = async (effectCt
 // Operators need the internal brand. The casted fixture checks the runtime too.
 export async function publicOperatorsRefused() {
   // @ts-expect-error operators require the catalog's internal brand
-  await machines.failedTimers(ctx, {});
+  await machines.failedTimers(ctx, { paginationOpts: { numItems: 100, cursor: null } });
   // @ts-expect-error operators require the catalog's internal brand
   await machines.pruneHistory(ctx, { before: 0 });
   // @ts-expect-error operators require the catalog's internal brand

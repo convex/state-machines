@@ -616,6 +616,22 @@ describe("transactions, links and the boundary", () => {
     expect(await t.base.mutation(internal.machines.checkTimers, {})).toBeNull();
   });
 
+  test("the cron's check walks on to the next page when a failed timer is behind more jobs than one page reads", async () => {
+    const { base } = withProjectBug();
+    const t = await setup(START, base);
+    await t.sendAll(BUILD);
+    await advance(t.base, BUILD_TIMEOUT_MS + 1_000);
+    // 9 MiB of newer pending jobs: a page of machines.failedTimers stops at 8 MiB, before the failed timeout.
+    await t.base.run(async (ctx) => {
+      for (let i = 0; i < 10; i++) await ctx.scheduler.runAfter(1e9, internal.machines.pruneHistory, { before: 0, pad: "x".repeat(900_000) } as never);
+    });
+    // The first run finds nothing on its page and schedules itself with the cursor. That run finds the timeout and throws, so its job fails.
+    expect(await t.base.mutation(internal.machines.checkTimers, {})).toBeNull();
+    await advance(t.base, 100);
+    const failed = await t.base.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).flatMap((job) => (job.state.kind === "failed" ? [job.name] : [])));
+    expect(failed.filter((name) => name.endsWith("checkTimers"))).toHaveLength(1);
+  });
+
   test("the results' validators are this machine's: `created` has only the tables it creates, and inspect's events are its own", () => {
     const done = { status: "done", from: "noApp", to: "building" } as const;
     expect(validate(project.results.send, { ...done, created: { versions: [] } })).toBe(true);
