@@ -1545,7 +1545,13 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
     async retryFailingTimers(ctx: Omit<GenericMutationCtx<DM>, "db"> & { db: object } & InternalCtx, args: { machine?: string; state?: string; event?: string } = {}) {
       internalOnly(ctx, "machines.retryFailingTimers");
       if (!catalog.component || !catalog.timers) return 0;
-      const retried = await (ctx as unknown as AnyCtx).runMutation(catalog.component.lib.retryTimers, args);
+      // `retryTimers` clears up to 1,000 failures a call, so repeat it until it says none are left.
+      let retried = 0;
+      for (let more = true; more; ) {
+        const cleared: { retried: number; more: boolean } = await (ctx as unknown as AnyCtx).runMutation(catalog.component.lib.retryTimers, args);
+        retried += cleared.retried;
+        more = cleared.more;
+      }
       await pingWorker(ctx as unknown as AnyCtx, catalog.component, catalog.timers);
       return retried;
     },

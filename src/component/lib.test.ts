@@ -59,3 +59,18 @@ describe("history", () => {
     expect((await page(t)).page.map((entry) => entry.event)).toEqual(["ONE", "TWO"]);
   });
 });
+
+describe("timer failures", () => {
+  const fail = (t: ReturnType<typeof convexTest>, machine: string, count: number) =>
+    t.run(async (ctx) => {
+      for (let index = 0; index < count; index++) await ctx.db.insert("failures", { machine, subject: `row${index}`, state: "idle", event: "DUE", dueAt: 1, error: "down", attempts: 1, retryAt: 1e12 });
+    });
+
+  test("retryTimers clears 1,000 a call and says when more may match, as prune does", async () => {
+    const t = convexTest(schema, modules);
+    await fail(t, "order", 1_001);
+    expect(await t.mutation(api.lib.retryTimers, { machine: "order" })).toEqual({ retried: 1_000, more: true });
+    expect(await t.mutation(api.lib.retryTimers, { machine: "order" })).toEqual({ retried: 1, more: false });
+    expect(await t.run((ctx) => ctx.db.query("failures").collect())).toEqual([]);
+  });
+});

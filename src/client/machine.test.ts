@@ -297,6 +297,18 @@ describe("timers", () => {
     expect(await failing(t)).toEqual([]);
   });
 
+  test("retryFailingTimers clears every matching failure, past the 1,000 the component clears in one call", async () => {
+    const t = initFixtureTest();
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 1_001; index++) {
+        await ctx.runMutation(components.stateMachines.lib.timerFailed, { machine: "tester", subject: `row${index}`, state: "idle", event: "DUE", dueAt: 1, error: "down" });
+      }
+    });
+    expect(await t.mutation(retryFailingTimers, { machine: "tester" })).toBe(1_001);
+    // None is left behind with its backoff.
+    expect(await t.mutation(retryFailingTimers, { machine: "tester" })).toBe(0);
+  });
+
   test("a timer's step whose create is refused fails its delivery too, which listFailingTimers lists", async () => {
     const t = initFixtureTest();
     const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" })));
