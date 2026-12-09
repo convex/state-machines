@@ -26,7 +26,7 @@
 // `decide` is the one code path send and inspect share, so inspect predicts
 // the role check and the transition send would take (LBI #635). It can't
 // foresee an effect, a create or a rollback link failing.
-import type { Auth, DataModelFromSchemaDefinition, DocumentByName, FunctionReference, PaginationOptions, PaginationResult } from "convex/server";
+import type { Auth, DataModelFromSchemaDefinition, DocumentByName, FunctionReference, FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
 import type { GenericDataModel, GenericDatabaseReader, GenericDatabaseWriter, MutationBuilder, QueryBuilder } from "convex/server";
 import type { GenericMutationCtx, GenericQueryCtx, SchemaDefinition, TableNamesInDataModel, WithoutSystemFields } from "convex/server";
 import { createFunctionHandle, internalMutationGeneric, internalQueryGeneric, mutationGeneric, queryGeneric } from "convex/server";
@@ -672,6 +672,7 @@ const MAX_SLEEP_MS = 7 * 24 * 3_600_000;
 const BATCH = 25;
 // Rows failing on one timer in one state before the loop stops scanning it, until `retryFailingTimers`.
 const FAILING_CAP = 50;
+const FAILING_PAGE = 1_000;
 /** How the deadline loop paces itself, for an app's tests and dashboards. */
 export const timerLimits = { batch: BATCH, failingCap: FAILING_CAP, maxSleepMs: MAX_SLEEP_MS } as const;
 
@@ -712,6 +713,18 @@ const pinged = new WeakSet<object>();
 const delivering = new WeakSet<object>();
 // The app's two functions as handles, which the loop calls them by: made in the app's ctx, once per catalog in an isolate.
 const handles = new WeakMap<TimerRefs, { work: string; run: string }>();
+/** Every failing timer: the component's `failingTimers` a page at a time, so the loop skips rows past the first page too. */
+async function readFailing(ctx: { runQuery: GenericQueryCtx<DM0>["runQuery"] }, component: ComponentApi) {
+  const rows = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const result: FunctionReturnType<ComponentApi["lib"]["failingTimers"]> = await ctx.runQuery(component.lib.failingTimers, { paginationOpts: { numItems: FAILING_PAGE, cursor } });
+    rows.push(...result.page);
+    if (result.isDone) return rows;
+    cursor = result.continueCursor;
+  }
+}
+
 async function pingWorker(ctx: AnyCtx, component: ComponentApi, refs: TimerRefs) {
   let made = handles.get(refs);
   if (!made) handles.set(refs, (made = { work: await createFunctionHandle(refs.work), run: await createFunctionHandle(refs.run) }));
@@ -1459,7 +1472,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       internalOnly(ctx, "machines.findDueTimers");
       const db = raw(ctx);
       const now = Date.now();
-      const failing = catalog.component ? await ctx.runQuery(catalog.component.lib.failingTimers, {}) : [];
+      const failing = catalog.component ? await readFailing(ctx, catalog.component) : [];
       const failure = new Map(failing.map((item) => [`${item.machine} ${item.subject} ${item.state} ${item.event}`, item]));
       const count = new Map<string, number>();
       for (const item of failing) count.set(`${item.machine} ${item.state} ${item.event}`, (count.get(`${item.machine} ${item.state} ${item.event}`) ?? 0) + 1);
@@ -1535,7 +1548,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
     /** For an operator, a cron or a page: the deadline timers whose delivery is failing, with the state, the error and the next try. It only reads. */
     async listFailingTimers(ctx: ReadCtx<DM> & InternalCtx) {
       internalOnly(ctx, "machines.listFailingTimers");
-      return catalog.component ? await ctx.runQuery(catalog.component.lib.failingTimers, {}) : [];
+      return catalog.component ? await readFailing(ctx, catalog.component) : [];
     },
     /**
      * For an operator, once the bug is fixed: forgets the failures of a
