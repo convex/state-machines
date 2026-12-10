@@ -1470,8 +1470,9 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       for (const watch of watches) {
         if (failingOn(watch) >= FAILING_CAP) continue;
         const atPath = `${watch.run.field}.${watch.at}`;
+        // Every number up to now: a deadline below zero is long past too, and -0 sorts below 0.
         // Enough to fill the batch past the rows that are waiting for a retry, which sort among the due ones.
-        for (const row of (await scan(watch, (q) => range(watch)(q).gte(atPath, 0).lte(atPath, now)).take(BATCH + failingOn(watch))) as Loose[]) {
+        for (const row of (await scan(watch, (q) => range(watch)(q).gte(atPath, Number.NEGATIVE_INFINITY).lte(atPath, now)).take(BATCH + failingOn(watch))) as Loose[]) {
           const dueAt = (row[watch.run.field] as Loose)[watch.at] as number;
           const known = failure.get(`${watch.run.name} ${row._id as string} ${watch.kind} ${watch.event}`);
           if (known && known.dueAt === dueAt && known.retryAt > now) continue;
@@ -1775,6 +1776,8 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
       if (events.has(timer)) problems.push(`"${kind}"'s timer ${timer} has the name of an event.`);
       const at = "at" in spec ? members.get(kind)?.fields?.[spec.at] : undefined;
       if ("at" in spec && (at?.kind !== "float64" || at.isOptional !== "required")) problems.push(`"${kind}"'s timer ${timer} is at "${spec.at}", not a required number in its data.`);
+      const twin = Object.entries(rule.timers!).find(([, other]) => "at" in spec && "at" in other && other.at === spec.at)?.[0];
+      if (twin !== undefined && twin !== timer) problems.push(`"${kind}"'s timers ${twin} and ${timer} are both at "${spec.at}": each timer needs its own field.`);
       if (spec.after !== undefined && !(Number.isFinite(spec.after) && spec.after > 0)) problems.push(`"${kind}"'s timer ${timer} is after ${spec.after} ms: it must be finite and above 0.`);
       if (!manifest.transitions.some((item) => item.event === timer && item.from === kind)) problems.push(`"${kind}"'s timer ${timer} has no transition.`);
     }

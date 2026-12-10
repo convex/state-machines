@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A timer whose deadline is below zero, or `-0`, fires at once. Before, the
+  loop never found it, so it was never delivered.
+- `defineMachine` refuses two timers in one state that share an `at` field.
+  Before, one fired at the other's time and the other never fired.
 - The `./test` helpers: `advanceTime` jumps from one due timer to the next, so
   a day-long wait finishes at once, and runs a whole chain of immediate jobs.
   `listHistoryOf` returns every entry, not the first 1000.

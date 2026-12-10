@@ -1428,6 +1428,30 @@ describe("the checks at definition and in the catalog", () => {
       `"waiting"'s timer DUE is at "retryAt", not a required number in its data.`,
     );
   });
+
+  test("two timers in one state can't share an `at` field, with `after` or without: one would fire at the other's time", () => {
+    const pairs = defineSchema({
+      pairs: defineTable({ state: v.union(v.object({ kind: v.literal("waiting"), aBy: v.number(), bBy: v.number() }), v.object({ kind: v.literal("done") })) }),
+    });
+    const problems = (a: object, b: object) =>
+      thrown(() =>
+        defineMachine(
+          pairs,
+          {
+            name: "pair",
+            table: "pairs",
+            callers: { anyone: "" },
+            events: { anyone: { MAKE: {} } },
+            states: { start: { on: { MAKE: { to: "waiting", effect: "make" } } }, waiting: { timers: { A: a, B: b }, on: { A: { to: "done" }, B: { to: "done" } } }, done: {} },
+          } as never,
+          { callers: { anyone: () => true }, effects: { make: async () => ({ kind: "waiting", aBy: 0, bBy: 0 }) } } as never,
+        ),
+      );
+    const shared = `"waiting"'s timers A and B are both at "aBy": each timer needs its own field.`;
+    expect(problems({ at: "aBy", after: 1_000 }, { at: "aBy", after: 5_000 })).toContain(shared);
+    expect(problems({ at: "aBy" }, { at: "aBy" })).toContain(shared);
+    expect(problems({ at: "aBy", after: 1_000 }, { at: "bBy", after: 5_000 })).toBe("");
+  });
 });
 
 describe("state fields that aren't machines yet", () => {

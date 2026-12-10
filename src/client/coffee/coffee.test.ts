@@ -205,6 +205,17 @@ describe("the loop's sleep", () => {
     expect((await listHistoryOf(t, components.stateMachines, "till", soon)).find((fact) => fact.event === "COUNT")?.at).toBe(countBy);
   });
 
+  test("a deadline below zero, or -0, is long past: it fires at once", async () => {
+    const t = initCoffeeTest();
+    const below = await created(t.run((ctx) => till.create(ctx, { name: "below" }, { type: "OPEN", countBy: -1_000 })));
+    const negativeZero = await created(t.run((ctx) => till.create(ctx, { name: "negativeZero" }, { type: "OPEN", countBy: -0 })));
+    await advanceTime(t, 0);
+    for (const id of [below, negativeZero]) {
+      expect(await t.run(async (ctx) => (await ctx.db.get("tills", id))!.state)).toEqual({ kind: "open", counts: 1, countBy: Date.now() + COUNT_EVERY_MS });
+      expect(Math.floor((await listHistoryOf(t, components.stateMachines, "till", id)).find((fact) => fact.event === "COUNT")!.at)).toBe(Date.now());
+    }
+  });
+
   test("a deadline far off, or a nonsense one, is never handed to the scheduler: the loop sleeps at most a week, and other timers still fire", async () => {
     const t = initCoffeeTest();
     const never = await created(t.run((ctx) => till.create(ctx, { name: "never" }, { type: "OPEN", countBy: Number.MAX_SAFE_INTEGER })));
