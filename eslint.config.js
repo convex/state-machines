@@ -1,6 +1,7 @@
 import pluginJs from "@eslint/js";
 import convexPlugin from "@convex-dev/eslint-plugin";
 import globals from "globals";
+import oracles from "@tanstack/eslint-plugin-oracles";
 import tseslint from "typescript-eslint";
 import machines from "./src/eslint/index.js";
 
@@ -77,4 +78,8 @@ export default [
   },
   // Each app's convex/machines.ts registers the delivery.
   { files: ["examples/*/convex/machines.ts"], rules: { "machines/no-brand-bypass": ["error", { deliverEvent: false }] } },
+  // The oracle tests (src/client/*.oracle.test.ts) and their fixtures: only
+  // `oracleProperty` declares a law there, and no comment switches a rule off.
+  oracles.configs.recommended,
+  oracles.configs.production,
 ];
