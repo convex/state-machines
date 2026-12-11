@@ -1,3 +1,12 @@
+# For agents
+
+`npm run check` is the full gate. Its `npm test` runs the oracle tests
+(`src/client/*.oracle.test.ts`) with every other suite, and so does CI.
+
+When the work is on an oracle, or on code an oracle owns, follow the section
+below: there the gap check is the run to use, since it also reports the
+changes to that code that no law would notice.
+
 <!-- BEGIN @tanstack/oracles (template 4) -->
 
 ## Oracle tests
