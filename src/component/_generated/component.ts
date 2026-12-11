@@ -27,17 +27,32 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       failingTimers: FunctionReference<
         "query",
         "internal",
-        {},
-        Array<{
-          attempts: number;
-          dueAt: number;
-          error: string;
-          event: string;
-          machine: string;
-          retryAt: number;
-          state: string;
-          subject: string;
-        }>,
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            attempts: number;
+            dueAt: number;
+            error: string;
+            event: string;
+            machine: string;
+            retryAt: number;
+            state: string;
+            subject: string;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        },
         Name
       >;
       list: FunctionReference<

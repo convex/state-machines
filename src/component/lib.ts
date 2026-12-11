@@ -84,12 +84,14 @@ export const timerResolved = mutation({
   },
 });
 
-/** Every timer failing now, up to 1,000: what the loop skips, and an operator's list. */
+/** The timers failing now, a page at a time: what the loop skips, and an operator's list. Read pages until `isDone`: a table with more rows than one read allows would otherwise lose the rest. */
 export const failingTimers = query({
-  args: {},
-  returns: v.array(failureRow),
-  handler: async (ctx) =>
-    (await ctx.db.query("failures").take(FAILURES_READ)).map(({ machine, subject, state, event, dueAt, error, attempts, retryAt }) => ({ machine, subject, state, event, dueAt, error, attempts, retryAt })),
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(failureRow),
+  handler: async (ctx, { paginationOpts }) => {
+    const result = await paginator(ctx.db, schema).query("failures").paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ machine, subject, state, event, dueAt, error, attempts, retryAt }) => ({ machine, subject, state, event, dueAt, error, attempts, retryAt })) };
+  },
 });
 
 /**

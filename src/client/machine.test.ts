@@ -297,6 +297,25 @@ describe("timers", () => {
     expect(await failing(t)).toEqual([]);
   });
 
+  test("a failure past the first 1,000 recorded is still waited out, and listed", async () => {
+    const t = initFixtureTest();
+    // 1,000 testers whose DUE is a day off, each already recorded as failing, so the component's oldest 1,000 failures are these.
+    const dueAt = Date.now() + 24 * 3_600_000;
+    const ids = await t.run(async (ctx) => {
+      const made: GenericId<"testers">[] = [];
+      for (let index = 0; index < 1_000; index++) made.push(await created(tester.create(ctx, { name: `t${index}` }, { type: "MAKE", dueAt })));
+      for (const id of made) await ctx.runMutation(components.stateMachines.lib.timerFailed, { machine: "tester", subject: id, state: "idle", event: "DUE", dueAt, error: "old failure" });
+      return made;
+    });
+    // A kit's timer fails after them. Its failure is the 1,001st row.
+    const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" })));
+    await advanceTime(t, KIT_MS + 1_000);
+    const all = await failing(t);
+    expect(all).toHaveLength(ids.length + 1);
+    // It was tried once and waits for its retry: the loop didn't try it again on every pass.
+    expect(all.find((failure) => failure.subject === kitId)).toMatchObject({ attempts: 1 });
+  });
+
   test("a timer's step whose create is refused fails its delivery too, which listFailingTimers lists", async () => {
     const t = initFixtureTest();
     const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" })));

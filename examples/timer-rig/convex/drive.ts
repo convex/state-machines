@@ -255,7 +255,11 @@ export const results = query({
 export const failures = query({
   args: {},
   handler: async (ctx) =>
-    await ctx.runQuery(components.stateMachines.lib.failingTimers, {}),
+    (
+      await ctx.runQuery(components.stateMachines.lib.failingTimers, {
+        paginationOpts: { numItems: 1000, cursor: null },
+      })
+    ).page,
 });
 
 // A chain of relays, the first armed, `hops` more each sending HOP on to the next, the last arming itself.
