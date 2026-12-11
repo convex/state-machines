@@ -95,11 +95,12 @@ export const failingTimers = query({
 /**
  * Forgets the failures of a machine's timer in a state (or in any state, all
  * of a machine's state's, all of a machine's, or every one), so the loop tries
- * those rows at once. Returns how many.
+ * those rows at once. Clears up to 1,000 a call: `retried` is how many, and
+ * `more` is true when others may match, so call again until it's false.
  */
 export const retryTimers = mutation({
   args: { machine: v.optional(v.string()), state: v.optional(v.string()), event: v.optional(v.string()) },
-  returns: v.number(),
+  returns: v.object({ retried: v.number(), more: v.boolean() }),
   handler: async (ctx, { machine, state, event }) => {
     const rows =
       machine === undefined
@@ -114,7 +115,8 @@ export const retryTimers = mutation({
             .take(FAILURES_READ);
     const matching = rows.filter((row) => (state === undefined || row.state === state) && (event === undefined || row.event === event));
     for (const row of matching) await ctx.db.delete("failures", row._id);
-    return matching.length;
+    // `rows` hit the read limit, so rows past it may match too. With nothing cleared, calling again would read the same rows, so it stops.
+    return { retried: matching.length, more: matching.length > 0 && rows.length === FAILURES_READ };
   },
 });
 

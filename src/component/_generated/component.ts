@@ -109,7 +109,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { event?: string; machine?: string; state?: string },
-        number,
+        { more: boolean; retried: number },
         Name
       >;
       timerFailed: FunctionReference<
