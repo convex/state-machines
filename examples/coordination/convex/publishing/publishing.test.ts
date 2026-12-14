@@ -29,7 +29,12 @@ async function setup() {
   const toPost = (event: PostEvent) => t.mutation(api.publishing.functions.sendToPost, { postId, event });
   const toRevision = (revisionId: Id<"revisions">, event: RevisionEvent) => t.mutation(api.publishing.functions.sendToRevision, { revisionId, event });
   const steps = async (revisionId: Id<"revisions">, ...events: RevisionEvent[]) => {
-    for (const event of events) await toRevision(revisionId, event);
+    for (const event of events) {
+      if (event.type === "SUBMIT") {
+        const draft = await t.query(api.publishing.functions.readDraft, { revisionId });
+        expect(await t.mutation(api.publishing.functions.submitReviewed, { revisionId, expectedVersion: draft!.contentVersion })).toMatchObject({ status: "done" });
+      } else await toRevision(revisionId, event);
+    }
   };
   // EDIT hands back the revision it started.
   const edit = async () => (await toPost({ type: "EDIT" })).revisionId!;
@@ -45,6 +50,58 @@ async function published() {
   await p.steps(p.first, SUBMIT, PUBLISH);
   return p;
 }
+
+describe("reviewing a shared draft", () => {
+  const f = api.publishing.functions;
+  test.each([
+    { change: "title", edits: [{ title: "Hi" }] },
+    { change: "body", edits: [{ body: "Second draft." }] },
+    { change: "title changed back", edits: [{ title: "Hi" }, { title: "Hello" }] },
+  ])("an earlier review expires after an edit ($change)", async ({ edits }) => {
+    const { t, first: revisionId, revisionRow } = await setup();
+    const read = () => t.query(f.readDraft, { revisionId });
+    const submit = (expectedVersion: number) => t.mutation(f.submitReviewed, { revisionId, expectedVersion });
+    const reviewed = (await read())!;
+    const history = await listHistoryOf(t, "revision", revisionId);
+    for (const edit of edits) await t.mutation(f.editRevision, { revisionId, title: reviewed.title, body: reviewed.body, ...edit });
+
+    const edited = await revisionRow(revisionId);
+    expect(edited.contentVersion).toBe(reviewed.contentVersion + edits.length);
+    expect((await t.query(f.revisionSteps, { revisionId }))?.events).toContainEqual(expect.objectContaining({ event: "SUBMIT", allowed: true }));
+    expect(await submit(reviewed.contentVersion)).toEqual({ status: "stale" });
+    expect(await revisionRow(revisionId)).toEqual(edited);
+    expect(await listHistoryOf(t, "revision", revisionId)).toEqual(history);
+
+    const current = (await read())!;
+    expect(current).toEqual({ title: edited.title, body: edited.body, contentVersion: edited.contentVersion });
+    expect(await submit(current.contentVersion)).toMatchObject({ status: "done", to: "in_review" });
+    expect(await read()).toBeNull();
+    expect(await submit(current.contentVersion)).toMatchObject({ status: "rejected" });
+    expect(await listHistoryOf(t, "revision", revisionId)).toHaveLength(history.length + 1);
+  });
+
+  test("the first review of an untouched older draft can submit version zero", async () => {
+    const { t, first: revisionId } = await setup();
+    await t.run((ctx) => ctx.db.patch("revisions", revisionId, { contentVersion: undefined }));
+    expect(await t.mutation(f.submitReviewed, { revisionId, expectedVersion: 0 })).toMatchObject({ status: "done", to: "in_review" });
+  });
+
+  test("a draft saved before versioning starts at zero and the first edit expires its review", async () => {
+    const { t, first: revisionId } = await setup();
+    await t.run((ctx) => ctx.db.patch("revisions", revisionId, { contentVersion: undefined }));
+    const read = () => t.query(f.readDraft, { revisionId });
+    expect(await read()).toMatchObject({ contentVersion: 0 });
+    await t.mutation(f.editRevision, { revisionId, title: "Changed", body: "First draft." });
+    expect(await read()).toMatchObject({ contentVersion: 1 });
+    expect(await t.mutation(f.submitReviewed, { revisionId, expectedVersion: 0 })).toEqual({ status: "stale" });
+  });
+
+  test("the general event endpoint cannot submit without a version", async () => {
+    const p = await setup();
+    expect(await codeOf(p.toRevision(p.first, SUBMIT))).toBe("VERSION_REQUIRED");
+    expect(await p.kinds(p.first)).toEqual(["draft"]);
+  });
+});
 
 describe("a post", () => {
   test("the post keeps no history, its revisions do, and the operator can prune", async () => {
@@ -131,7 +188,7 @@ describe("a post", () => {
     const p = await setup();
     // OPEN comes only from the post, so even an internal `create` can't open
     // a second draft.
-    const fields = { postId: p.postId, number: 9, title: "Sneaky", body: "" };
+    const fields = { postId: p.postId, contentVersion: 0, number: 9, title: "Sneaky", body: "" };
     expect(await codeOf(p.t.run((ctx) => revision.create(ctx, fields, { type: "OPEN" } as never)))).toBe("INVALID_EVENT");
     expect(await p.t.run((ctx) => ctx.db.query("revisions").collect())).toHaveLength(1);
   });

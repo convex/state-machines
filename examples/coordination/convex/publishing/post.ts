@@ -77,11 +77,11 @@ export const post = defineMachine(
       },
       openRevision: async (ctx, { id, state, create }) => {
         const live = (await ctx.db.get("revisions", state.live))!;
-        await create(revision, { postId: id, number: (await lastNumber(ctx.db, id)) + 1, title: live.title, body: live.body }, { type: "OPEN" });
+        await create(revision, { contentVersion: 0, postId: id, number: (await lastNumber(ctx.db, id)) + 1, title: live.title, body: live.body }, { type: "OPEN" });
         return state;
       },
       startOver: async (ctx, { id, row, state, create }) => {
-        await create(revision, { postId: id, number: (await lastNumber(ctx.db, id)) + 1, title: row.title, body: "" }, { type: "OPEN" });
+        await create(revision, { contentVersion: 0, postId: id, number: (await lastNumber(ctx.db, id)) + 1, title: row.title, body: "" }, { type: "OPEN" });
         return state;
       },
       unpublish: async (_ctx, { state }) => ({ kind: "unpublished", lastLive: state.live, unpublishedAt: Date.now() }),

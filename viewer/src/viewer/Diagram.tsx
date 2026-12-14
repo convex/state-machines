@@ -482,6 +482,11 @@ export function Diagram({ manifest, all, details, path, counts, pinned, onPin, r
   // Each arrow's part in the picture, or none: hidden.
   type Role = "faint" | "spine" | "door" | "shut" | "in" | "out" | "route" | "lit";
   const hotEdge = hover?.on === "edge" ? hover.id : hoverDoor?.edge.id;
+  const hoveredEdge = hover?.on === "edge" ? lay.byId[hover.id] : undefined;
+  // The start dot normally has no card. A job on a start needs one too, so you can see what creating the row queues.
+  const hasStartJob = hover?.on === "edge" && hoveredEdge?.from === "start" && manifest.transitions.some(
+    (item) => item.from === "start" && item.to === hoveredEdge.to && (!hover.event || item.event === hover.event) && item.jobs?.length,
+  );
   const looks = lay.edges.flatMap((edge) => {
     let role: Role | undefined;
     // At rest every state is tied in: the happy path, and one faint arrow into each state off it.
@@ -1409,17 +1414,17 @@ export function Diagram({ manifest, all, details, path, counts, pinned, onPin, r
             <TransitionCard manifest={manifest} all={all} from={token!} events={[hoverDoor.key]} surveyed={hoverDoor.event} tone="out" via={hoverDoor.event.via ? row!.ref(row!.tableOf(hoverDoor.event.from), hoverDoor.event.via).label : undefined} />
           </Floating>
         )}
-        {hover?.on === "edge" && lay.byId[hover.id] && lay.byId[hover.id].from !== "start" && !(lay.byId[hover.id].from === token && doorEdges.has(hover.id)) && (
+        {hover?.on === "edge" && hoveredEdge && (hoveredEdge.from !== "start" || hasStartJob) && !(hoveredEdge.from === token && doorEdges.has(hover.id)) && (
           <Floating
             key="edge"
             // Beside the pill that was hovered, so it's plain which arrow it's about (Mike, 20 Nov: it used to sit
             // by the arrow's middle, sometimes far from its name).
-            anchor={toPx(hover.pill ?? allLabels.find((label) => label.key.endsWith(`:${hover.id}`))?.rect ?? around(along(lay.byId[hover.id].poly, lay.byId[hover.id].len / 2), 12, 12))}
+            anchor={toPx(hover.pill ?? allLabels.find((label) => label.key.endsWith(`:${hover.id}`))?.rect ?? around(along(hoveredEdge.poly, hoveredEdge.len / 2), 12, 12))}
             avoid={avoid}
-            room={cardRoom}
+            room={hasStartJob && zoom === 1 ? { ...cardRoom, t: 6 } : cardRoom}
             beside
           >
-            <TransitionCard manifest={manifest} all={all} from={lay.byId[hover.id].from} events={hover.event ? [hover.event] : lay.byId[hover.id].events} to={lay.byId[hover.id].stay ? null : lay.byId[hover.id].to} tone={hotTone} />
+            <TransitionCard manifest={manifest} all={all} from={hoveredEdge.from} events={hover.event ? [hover.event] : hoveredEdge.events} to={hoveredEdge.stay ? null : hoveredEdge.to} tone={hotTone} />
           </Floating>
         )}
         {hovered && hovered === token && ownAbout.cut && lay.boxes[token] && (
@@ -2087,7 +2092,7 @@ function TransitionCard({ manifest, all, from, events, to, surveyed, via, tone }
   );
 }
 
-/** What a step does to other machines: rows it creates, and machines it tells, with what happens if one refuses. */
+/** What a step does outside its state: rows it creates, machines it tells, and background jobs it starts. */
 function Links({ item, inline }: { item: Transition; inline?: boolean }) {
   const creates = item.creates.map((rule) => (
     <p key={`c${rule.machine}${rule.event}`}>
@@ -2100,17 +2105,24 @@ function Links({ item, inline }: { item: Transition; inline?: boolean }) {
       <em>{send.onRefused === "rollback" ? ", undone if it refuses" : ", kept if it refuses"}</em>
     </p>
   ));
+  const jobs = (item.jobs ?? []).map((name) => (
+    <p key={`j${name}`}>
+      <code>{`${name}()`}</code>
+    </p>
+  ));
   if (inline)
     return (
       <>
         {creates.length > 0 && <div className="mv-card-kv"><span>Creates</span><div>{creates}</div></div>}
         {tells.length > 0 && <div className="mv-card-kv"><span>Tells</span><div>{tells}</div></div>}
+        {jobs.length > 0 && <div className="mv-card-kv"><span>Jobs</span><div>{jobs}</div></div>}
       </>
     ); // prettier-ignore
   return (
     <>
       {creates.length > 0 && <Section label="Creates">{creates}</Section>}
       {tells.length > 0 && <Section label="Tells">{tells}</Section>}
+      {jobs.length > 0 && <Section label="Jobs">{jobs}</Section>}
     </>
   );
 }

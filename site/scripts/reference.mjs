@@ -14,6 +14,7 @@ const section = (heading) => {
 const links = (text) =>
   text
     .replaceAll("(#using-it-in-an-existing-app)", "(/existing-apps)")
+    .replaceAll("(#when-a-person-and-an-agent-edit-the-same-form)", "(/patterns)")
     .replaceAll("(#lint-rules)", "(/testing#lint-rules)")
     .replace(/\[([^\]]+)\]\(docs\/[^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]\(src\/eslint\/README\.md\)/g, "the rules' own README")

@@ -8,5 +8,41 @@
 - **A wide fan-out.** One step sends 100 links at most. To tell more rows than that, have the effect schedule an internal mutation that sends a server event to one page of rows and schedules the next.
 - **Webhook dedupe.** Keep the provider's event ID once the step is done, as Let's Build It's `projects.report` does, so a retry is dropped and a refused report can run again.
 - **Suspend and restore.** Keep the state to go back to in the suspended state's data, and give the restoring event a guarded list, one guard per state it can return to.
-- **Calling an outside service.** A step is one mutation, so its effect schedules an action, the state says the call is out (`building`), and the action reports back through an internal mutation as a `server` event (Let's Build It's `projects.report`).
+- **Calling an outside service.** For a payment, enter `charging` with a unique `opId`. Have the transition's job await `pool.enqueueAction(ctx, internal.payments.charge, { opId }, { retry: true, context: { id, opId }, onComplete: internal.payments.finish })`. [Workpool](https://www.convex.dev/components/workpool) can retry the action, so use the same `opId` as the provider's idempotency key on every attempt.
+  - Define `finish` with `machines.internalMutation` and `args: vOnCompleteArgs(v.object({ id: v.id("payments"), opId: v.string() }))` so it can send a `server` event. Ignore a late result unless the row is still `charging` with that `opId`. Map the action's return value to `PAID` or `DECLINED` and handle failed and canceled work too.
+  - The charge can go through even if the completion callback fails. Give `charging` a deadline that checks the payment with the provider before deciding what to do next.
 - **Two independent things on one row.** Give each its own machine on its own field (`paymentState`, `fulfillmentState`), both born by the same event. Each draws its own diagram.
+
+### When a person and an agent edit the same form
+
+An agent reads a draft. While it's deciding whether to submit it, you change the title. It's still a draft, so `SUBMIT` can succeed with a title the agent never saw.
+
+The [publishing example](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/publishing/functions.ts) keeps the title and body beside `state`. Comparing the whole state, as the [booking example](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/booking/functions.ts) does, would miss a change to either field.
+
+If the agent has to review the exact text it submits, add a `contentVersion: v.optional(v.number())` field to the [revisions table](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/schema.ts). Set it to zero when you [create a revision](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/publishing/post.ts). Treat a missing version on older revisions as zero when reading, editing or submitting. If you want to make the field required later, backfill it first.
+
+In every mutation that edits the text, read the draft and bump the version in the same write, even if the edit puts the old title back.
+
+```ts
+// In writeDraft, after checking access and that the row is still a draft
+await ctx.db.patch("revisions", revisionId, {
+  title, body, contentVersion: (row.contentVersion ?? 0) + 1,
+});
+```
+
+In the example, `readDraft` returns the text and its version together. The tool passes that version back to `submitReviewed` as a required argument (`expectedVersion: v.number()`). The example lets anyone review. In your app, check the caller's access on both calls. Compare the version and send the event in the same mutation.
+
+```ts
+const draft = await ctx.db.get("revisions", revisionId);
+if (!draft) throw new Error("Draft not found");
+if ((draft.contentVersion ?? 0) !== expectedVersion) {
+  return { status: "stale" as const };
+}
+return await revision.trySend(ctx, revisionId, { type: "SUBMIT" });
+```
+
+On `stale`, read the draft again and decide whether to submit the new text. Retrying with the latest number alone would submit the unseen title. Give the agent only the checked endpoint. If two people can overwrite each other's text, use the same check on save.
+
+The [publishing tests](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/publishing/publishing.test.ts) cover an edit, an edit that gets undone and an attempt to submit through the general event endpoint.
+
+This counter belongs to your app. It covers the text. If the decision also depends on another row, such as stock at a warehouse, check that condition in a guard when the event runs.
