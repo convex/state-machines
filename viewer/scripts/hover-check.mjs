@@ -191,6 +191,8 @@ await open("?s=contentSet");
   const tab = await scrolling.newPage({ viewport: { width: 1540, height: 1281 }, colorScheme: "dark" });
   await tab.goto(`${base}/#/fixture/postEmail`);
   await tab.waitForTimeout(1500);
+  // macOS overlay scroll bars take no space even without --hide-scrollbars. Reserve a real 15 px only on overflow.
+  await tab.addStyleTag({ content: "::-webkit-scrollbar { width: 15px; height: 15px; background: #222 }" });
   const box = await tab.locator(".mv-state", { hasText: /^Cancelled/ }).first().boundingBox();
   // From before the hover: one change as it opens (it may widen for the open box), and none after it, as the
   // scroll bar comes (a cross-lab review found it shrank 15 px a frame later, every hover).
