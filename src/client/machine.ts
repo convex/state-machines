@@ -1504,8 +1504,12 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
         const normal = run && db.normalizeId(run.table as never, item.subject);
         const state = (normal && ((await db.get(normal)) as Loose | null)?.[run.field]) as State | undefined;
         const at = state?.kind === item.state ? run!.manifest.states.find((each) => each.kind === state.kind)?.timers.find((timer) => timer.event === item.event)?.at : undefined;
-        if (at === undefined || state![at] !== item.dueAt) stale.push({ machine: item.machine, subject: item.subject, state: item.state, event: item.event });
-        else if ((count.get(`${item.machine} ${item.state} ${item.event}`) ?? 0) < FAILING_CAP) waiting.push(item.retryAt);
+        if (at === undefined || state![at] !== item.dueAt) {
+          stale.push({ machine: item.machine, subject: item.subject, state: item.state, event: item.event });
+          // Each cleanup costs a component mutation. Leave room for deliveries
+          // and let the next worker run pick up the rest before sleeping.
+          if (stale.length === BATCH) break;
+        } else if ((count.get(`${item.machine} ${item.state} ${item.event}`) ?? 0) < FAILING_CAP) waiting.push(item.retryAt);
       }
       if (items.length || stale.length) return { kind: "work", batch: { items, stale } };
       // Asleep until the next deadline or retry. With neither, fully asleep: nothing runs until a ping.
@@ -1748,8 +1752,8 @@ function buildManifest(rules: Rules, field: string, members: Map<string, AnyVali
 }
 
 // A name like "constructor" is legal, but inherited methods aren't application code.
-function hasImplementation(code: Record<string, unknown> | undefined, name: string) {
-  return code !== undefined && Object.hasOwn(code, name) && typeof code[name] === "function";
+function hasImplementation(code: Record<string, unknown> | null | undefined, name: string) {
+  return code != null && Object.hasOwn(code, name) && typeof code[name] === "function";
 }
 
 /** Throws on the mistakes the types can't see, or that plain JS makes. */

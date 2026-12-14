@@ -174,6 +174,10 @@ const invalid = scenario("bad date", 1, "asc", write(3), prune("bad"));
 const full = scenario("full batch", 128, "desc", write(500, 0, true), prune("now"), prune("now"));
 const leftover = scenario("second batch", 128, "default", write(499, 0, true), write(2, 1, true), prune("all"), prune("all"), write(2));
 
+// Both calls use the same finite cutoff. Crossing the global batch boundary
+// must leave the records at that cutoff intact, even on a shared subject.
+const survivors = scenario("cutoff after a full batch", 128, "desc", write(501, 0, true), write(2, 1, true), prune("last"), prune("last"));
+
 function histories(allowPrune: boolean, constructed: ReturnType<typeof scenario>[]) {
   const arbitrary: fc.Arbitrary<History> = fc.record({
     order: fc.constantFrom("default", "asc", "desc"), pageSize: fc.constantFrom(1, 2, 3, 5, 128),
@@ -227,9 +231,11 @@ oracleProperty<History, Snapshot[], Plan>({
     authority: "pruneHistory API in machine.ts, machine.test.ts bounded pruning and src/component/lib.test.ts NaN regression.",
     limits: "Sequential writes and prunes. Cutoffs at batch boundaries, before or after all facts, or NaN.",
   },
-  histories: histories(true, [cutoff, invalid, full, leftover]),
+  histories: histories(true, [cutoff, invalid, full, leftover, survivors]),
   reached: (p, _trace, expected) => [
     ...(p.steps.some((s, i) => p.steps.slice(0, i).some(w => w.facts.length && w.at === s.before)) ? ["exact cutoff"] : []),
+    ...(expected.some((s, i) => typeof s.result === "object" && s.result?.more && p.steps[i].before === p.steps[i + 1]?.before &&
+      s.rows.some(rows => rows.some(row => row.at === p.steps[i].before))) ? ["cutoff after a full batch"] : []),
     ...(expected.some(s => s.result === "invalid date") ? ["bad date"] : []),
     ...expected.flatMap(s => typeof s.result === "object" && s.result?.more ? [s.rows.some(r => r.length) ? "second batch" : "full batch"] : []),
   ],

@@ -9,6 +9,7 @@
   unless it has `after`. The definition check now catches a missing effect.
 - The worker, `listFailingTimers` and `retryFailingTimers` include failures
   beyond the first 1,000, even when earlier failures belong to other timers.
+  Each worker run clears up to 25 stale failures alongside due timers.
   Direct callers of the component's `failingTimers` pass `paginationOpts`
   and receive a page. The catalog's API stays the same.
 - A timer whose deadline is below zero, or `-0`, fires at once. Before, the

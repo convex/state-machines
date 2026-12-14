@@ -64,12 +64,16 @@ const acceptInvalid = (law: string) => ({
 
 const names = ["constructor", "toString", "valueOf", "hasOwnProperty", "ordinary"];
 const slots = ["caller", "role events", "guard", "guard declaration", "guard list", "effect", "state", "sender"] as const;
-type Binding = { name: string; slot: typeof slots[number]; supplied: boolean };
+type Binding = { name: string; slot: typeof slots[number]; supplied: boolean; nullGroup?: boolean };
+const bindings: Binding[] = names.flatMap(name => slots.flatMap(slot => [false, true].map(supplied => ({ name, slot, supplied }))));
+for (const name of names)
+  for (const slot of ["caller", "guard", "effect"] as const)
+    bindings.push({ name, slot, supplied: false, nullGroup: true });
 
 // Pass plain JS shapes at the public boundary so a type error can't mask
 // a missing runtime check. Supplying the same name is the positive control.
-function loadBinding({ name, slot, supplied }: Binding) {
-  const entry = (value: unknown) => supplied ? { [name]: value } : {};
+function loadBinding({ name, slot, supplied, nullGroup }: Binding) {
+  const entry = (value: unknown) => supplied ? { [name]: value } : nullGroup ? null : {};
   const role = slot === "caller" || slot === "sender" || slot === "role events";
   const guarded = slot === "guard" || slot === "guard declaration" || slot === "guard list";
   const to = slot === "state" ? name : "done";
@@ -96,10 +100,10 @@ oracleProperty<Binding, boolean>({
   law: {
     statement: "For every referenced role, guard, effect, state or sender, only a binding supplied by the app counts, even for an Object.prototype name.",
     authority: "README.md API, rules and implementations. Each state has rules and each event has a sender.",
-    limits: "Plain objects with a missing or supplied key. Functions are not called.",
+    limits: "Plain objects with a missing or supplied key, or a null implementation group. Functions are not called.",
   },
-  histories: { enumerated: names.flatMap(name => slots.flatMap(slot => [false, true].map(supplied => ({ name, slot, supplied })))), states: [...slots] },
-  label: p => [p.slot, p.name, p.supplied ? "present" : "missing"].join(" "),
+  histories: { enumerated: bindings, states: [...slots] },
+  label: p => [p.slot, p.name, p.supplied ? "present" : p.nullGroup ? "null group" : "missing"].join(" "),
   reached: p => [p.slot],
   model: p => p.supplied,
   driver: (p, observe) => observeDefinition(observe, p.name, () => loadBinding(p)),
@@ -107,7 +111,7 @@ oracleProperty<Binding, boolean>({
   calibrations: [acceptInvalid("app bindings")],
 });
 
-type Destination = { resolver: boolean; atBirth: boolean; existing: boolean; policy: "rollback" | "ignore" };
+type Destination = { resolver: boolean | null; atBirth: boolean; existing: boolean; policy: "rollback" | "ignore" };
 function loadSend({ atBirth, existing, policy, resolver }: Destination) {
   const tables = defineSchema({ orders: defineTable({ state }), jobs: defineTable({ state }) });
   const job = defineMachine(tables, {
@@ -120,7 +124,7 @@ function loadSend({ atBirth, existing, policy, resolver }: Destination) {
   const sends = [{ machine: "job", event: "ASK", onRefused: policy }];
   const order = defineMachine(tables, {
     ...base, name: "order", table: "orders", states: { start, live: { on: { CLOSE: { sends } } }, done: {} },
-  } as never, { links: resolver ? { "job.ASK": () => [] } : {} } as never);
+  } as never, { links: resolver ? { "job.ASK": () => [] } : resolver === null ? null : {} } as never);
   const ref = makeFunctionReference("machines:deliverEvent");
   return defineMachines(tables, [order, job] as never, { functions: { deliverEvent: ref, findDueTimers: ref, deliverDueTimers: ref } } as never);
 }
@@ -134,12 +138,16 @@ oracleProperty<Destination, boolean>({
     limits: "One link with the right sender. Actual row state and guard results are runtime decisions.",
   },
   histories: {
-    enumerated: (["rollback", "ignore"] as const).flatMap(policy => [true, false].flatMap(atBirth => [false, true].map(existing => ({ policy, atBirth, existing, resolver: true })))).concat([{ policy: "rollback", atBirth: false, existing: true, resolver: false }]),
+    enumerated: (["rollback", "ignore"] as const).flatMap((policy): Destination[] => [
+      ...[true, false].flatMap(atBirth => [false, true].map(existing => ({ policy, atBirth, existing, resolver: true }))),
+      { policy, atBirth: false, existing: true, resolver: false },
+      { policy, atBirth: false, existing: true, resolver: null },
+    ]),
     states: ["birth only", "both", "existing only", "neither"],
   },
   reached: p => [p.atBirth ? (p.existing ? "both" : "birth only") : (p.existing ? "existing only" : "neither")],
   label: p => JSON.stringify(p),
-  model: p => p.existing && p.resolver,
+  model: p => p.existing && p.resolver === true,
   driver: (p, observe) => observeDefinition(observe, "ASK", () => loadSend(p)),
   check: checkLoad("existing receiver"),
   calibrations: [acceptInvalid("existing receiver")],
