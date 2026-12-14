@@ -14,6 +14,7 @@ timers", `wake`, `fire`, `findDueTimers`, `deliverDueTimers`, `wakeTimerLoop`), 
 - `MAX_SLEEP`: the longest single sleep (7 days in the library), 3 ticks in the main modules, so deadlines
   further ahead need more than one sleep.
 - Failure records (one per row) with `dueAt`, `retryAt`, `attempts`; backoff `RETRY` ticks, then `5 * RETRY`.
+  A failure at a different deadline starts again at one attempt, even if that deadline is already due.
 - `buggy` per row: its delivery throws until a `fix`.
 - `snaps`: the states the loop's snapshot read may return.
 - Ghosts: `covered` per row (when its current deadline was covered, see below), delivery records, and

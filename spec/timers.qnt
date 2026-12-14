@@ -217,7 +217,8 @@ module timers {
       else rows.get(r))
     val newFailures = ROWS.mapBy(r =>
       if (failed.contains(r))
-        (val attempts = failures.get(r).attempts + 1
+        (val prior = failures.get(r)
+         val attempts = if (prior.has and prior.dueAt == snap.get(r).due) prior.attempts + 1 else 1
          { has: true, dueAt: snap.get(r).due, retryAt: now + backoff(attempts), attempts: attempts })
       // success, a skipped item that was failing (`failed` flag), or a stale failure: resolved
       else if (ok.contains(r) or items.contains(r) or stl.contains(r)) NO_FAILURE

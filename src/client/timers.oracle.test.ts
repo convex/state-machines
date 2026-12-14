@@ -38,8 +38,9 @@
  * the timer's own firing, kept by any other step that stays, and one field
  * per timer (decision by Mike Cann (GitHub mikecann), 2026-12-10). A failing
  * delivery (README "A timer whose step throws"): the row stays, the batch
- * goes on, and the count is per row and timer, carried over to a new
- * deadline (decision by Mike Cann (GitHub mikecann), 2026-12-10). Order and
+ * goes on, and failures count from one for each deadline. A different
+ * deadline starts over even if already due (failure.dueAt in
+ * src/component/schema.ts). Order and
  * isolation (spec p7). Sleeping and waking (spec p4-p5). A broken law shows
  * as a row still waiting past its deadline, a timer fact early or twice, a
  * deadline that moved, a record whose count or next try is off, or a loop
@@ -254,7 +255,7 @@ function resolve(history: History): Plan {
 //   holds their deadline (laws 1, 3, 4);
 // - a delivery whose row moved on is skipped; one that throws, or leaves the
 //   deadline still past, leaves the row and its history, and counts one more
-//   attempt on the row and timer's record, its next try after the backoff
+//   attempt for this deadline, its next try after the backoff
 //   (law 3); one that gets through clears its record (law 3);
 // - a run that found work runs again at once; one that didn't sleeps until the
 //   earliest deadline or retry on a timer not paused, at most 7 days, or with
@@ -367,8 +368,9 @@ function model(plan: Plan): Expected {
     else next = { kind: "idle" };
     if (error !== undefined) {
       const previous = records.get(key);
-      const attempts = (previous?.attempts ?? 0) + 1;
-      if (previous && previous.dueAt !== item.dueAt) reach.add("the count carried to a new deadline already due");
+      const moved = previous && previous.dueAt !== item.dueAt;
+      if (moved) reach.add("a new deadline already due starts at one");
+      const attempts = !previous || moved ? 1 : previous.attempts + 1;
       if (attempts > BACKOFF.length) reach.add("a try after the fifth waits 6 hours");
       reach.add(error === BROKEN ? "a delivery threw" : "a delivery left its deadline past");
       records.set(key, { machine: item.machine, row: item.row, state: item.state, event: item.event, dueAt: item.dueAt, error, attempts, retryAt: now + backoff(attempts) });
@@ -855,7 +857,7 @@ function check(law: Law) {
 // Every state a law needs has a constructed history that enters it: each
 // kind of deadline number, the boundary 1 ms before a deadline, the 7-day
 // sleep, 25 and 26 due together, 49 and 50 rows failing on one timer, the
-// count carrying over or clearing, and each shape of retry filter. The
+// count rising for one deadline or restarting for another, and each shape of retry filter. The
 // model names the states a history entered, from the plan alone.
 
 const REACH = [
@@ -890,7 +892,7 @@ const REACH = [
   "a try after the fifth waits 6 hours",
   "healed at its next try",
   "a failing row's new deadline delivered in a single run, its record cleared by it",
-  "the count carried to a new deadline already due",
+  "a new deadline already due starts at one",
   "a record cleared as its new deadline is ahead",
   "a record cleared as the row left its state",
   "a purged row's record cleared",
@@ -1007,17 +1009,23 @@ const SCENARIOS = {
     rows: [row("alarm", "waiting", "second", "broken")],
     acts: [advance(1_000), advance(MINUTE), advance(5 * MINUTE), advance(60 * MINUTE), advance(6 * 60 * MINUTE), advance(6 * 60 * MINUTE), setMode(0, "ok"), advance(6 * 60 * MINUTE)],
   }),
-  carry: scenario({
-    name: "after two failures, a new deadline already due fails as the third",
-    enters: ["the count carried to a new deadline already due"],
+  reset: scenario({
+    name: "after two failures a new deadline starts at one and retries a minute later",
+    enters: ["a new deadline already due starts at one"],
     rows: [row("job", "waiting", "second", "broken")],
-    acts: [advance(1_000), advance(MINUTE), send(0, "SET", "now")],
+    acts: [advance(1_000), advance(MINUTE), send(0, "SET", "now"), advance(59_999), advance(1)],
+  }),
+  resetAfterLongWait: scenario({
+    name: "after four failures the next deadline waits one minute instead of six hours",
+    enters: ["a new deadline already due starts at one"],
+    rows: [row("alarm", "waiting", "second", "broken")],
+    acts: [advance(1_000), advance(MINUTE), advance(5 * MINUTE), advance(60 * MINUTE), send(0, "SET", "justPast"), setMode(0, "ok"), advance(59_999), advance(1)],
   }),
   healedOnce: scenario({
     name: "a failing row, fixed, given a past deadline raw: one run delivers it and clears its record",
-    enters: ["a failing row's new deadline delivered in a single run, its record cleared by it", "the count carried to a new deadline already due"],
+    enters: ["a failing row's new deadline delivered in a single run, its record cleared by it", "a new deadline already due starts at one"],
     rows: [row("job", "waiting", "second", "broken"), row("job", "waiting", "second", "broken")],
-    // r1 fails once more at its new deadline, as r0 heals: the count carries over in the same run.
+    // In the same run r0 heals and r1 fails for the first time at its new deadline.
     acts: [advance(1_000), setMode(0, "ok"), rawWrite(0, "waiting", "past"), rawWrite(1, "waiting", "justPast"), once],
   }),
   clear: scenario({
@@ -1213,19 +1221,19 @@ oracleProperty<History, Expected, Plan>({
   owns: ["src/client/machine.ts#deliverEvent", "src/client/machine.ts#errorText", "src/component/lib.ts#timerFailed", "src/component/lib.ts#timerResolved", "src/component/lib.ts#failingTimers"],
   law: {
     statement:
-      "For every delivery that throws, or leaves the row in its state with that deadline still past, the row and its history are unchanged, the rest of the batch runs, and the row and timer's record holds the error, a count from 1 that rises with each failure, carried over to a new deadline, and the next try after 1, 5, 25, 125, then 360 minutes; it clears when a delivery gets through, on retryFailingTimers, or when a run sees the row no longer holds that deadline.",
+      "For every delivery that throws, or leaves the row in its state with that deadline still past, the row and its history are unchanged, the rest of the batch runs, and the row and timer's record holds the error, a count from 1 that rises only for repeated failures at the same deadline and restarts at 1 when the deadline changes, and the next try after 1, 5, 25, 125, then 360 minutes; it clears when a delivery gets through, on retryFailingTimers, or when a run sees the row no longer holds that deadline.",
     authority:
-      "README.md \"The pieces\", A timer whose step throws; FAQ \"What if a row ends up somewhere it shouldn't?\"; src/component/lib.ts backoff comment; spec/timers.qnt L218-224; decision by Mike Cann (GitHub mikecann), 2026-12-10: the count is per row and timer, and carries over to a new deadline.",
+      "README.md \"The pieces\", A timer whose step throws; FAQ \"What if a row ends up somewhere it shouldn't?\"; src/component/lib.ts backoff comment; src/component/schema.ts failure.dueAt (a row whose deadline moved is no longer this failure).",
     limits: "A still-due failure's error is checked only as some text other than a throwing effect's message.",
   },
-  histories: histories([], [SCENARIOS.failBatch, SCENARIOS.backoff, SCENARIOS.carry, SCENARIOS.clear, SCENARIOS.stale, SCENARIOS.healedOnce]),
+  histories: histories([], [SCENARIOS.failBatch, SCENARIOS.backoff, SCENARIOS.reset, SCENARIOS.resetAfterLongWait, SCENARIOS.clear, SCENARIOS.stale, SCENARIOS.healedOnce]),
   check: check("failing"),
   calibrations: [
     {
-      name: "the count reset on a new deadline",
+      name: "the old deadline's two attempts carried over",
       law: LAW.failing,
-      history: { constructed: SCENARIOS.carry.name },
-      corrupt: corrupt("step 2", (world) => ({ ...world, failures: (world.failures as FailureView[]).map((item) => ({ ...item, attempts: 1, retryAt: BASE + 61_000 + MINUTE })) })),
+      history: { constructed: SCENARIOS.reset.name },
+      corrupt: corrupt("step 2", (world) => ({ ...world, failures: (world.failures as FailureView[]).map((item) => ({ ...item, attempts: 3, retryAt: BASE + 61_000 + 25 * MINUTE })) })),
     },
   ],
 });
