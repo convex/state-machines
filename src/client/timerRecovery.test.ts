@@ -63,3 +63,43 @@ test.each([
   expect(alone.count).toBe(1);
   expect(await measureRetry(filter, Array(12).fill(other))).toEqual(alone);
 });
+
+const waitingJob = (name: string) => ({ name, mode: "ok", state: { kind: "waiting", dueBy: dueAt } }) as const;
+
+test("a batch with no jobs to run needs at most four document reads per delivery", async () => {
+  const t = convexTest({ schema, modules, transactionLimits: true });
+  register(t);
+  const size = 25;
+  await t.run(async (ctx) => {
+    for (let i = 0; i < size; i++) await ctx.db.insert("jobs", waitingJob(String(i)));
+  });
+  const work = await t.run(async (ctx) => machines.findDueTimers(await getInternalCtx(machines, ctx), { name: "timers" }));
+  if (work.kind !== "work") throw new Error("Expected a full batch");
+  expect(work.batch.items).toHaveLength(size);
+  const reads = await t.run(async (ctx) => {
+    await machines.deliverDueTimers(await getInternalCtx(machines, ctx), work.batch);
+    return (await ctx.meta.getTransactionMetrics()).documentsRead.used;
+  });
+  const rows = await t.run((ctx) => ctx.db.query("jobs").collect());
+  expect(rows.map((row) => row.state.kind)).toEqual(Array(size).fill("idle"));
+  // Revalidate the deadline, load the row for the step, patch it (counts as a read), then check the result.
+  expect(reads).toBeLessThanOrEqual(4 * size);
+});
+
+test("a scan during backoff needs only the failure and the indexed row per timer", async () => {
+  const t = convexTest({ schema, modules, transactionLimits: true });
+  const component = register(t);
+  const size = 40; // More than a delivery batch, below the pause threshold of 50.
+  await t.run(async (ctx) => {
+    for (let i = 0; i < size; i++) {
+      const subject = await ctx.db.insert("jobs", waitingJob(String(i)));
+      await ctx.runMutation(component.lib.timerFailed, { ...timer, subject, dueAt, error: "down" });
+    }
+  });
+  const { work, reads } = await t.run(async (ctx) => {
+    const work = await machines.findDueTimers(await getInternalCtx(machines, ctx), { name: "timers" });
+    return { work, reads: (await ctx.meta.getTransactionMetrics()).documentsRead.used };
+  });
+  expect(work).toMatchObject({ kind: "idle", timeoutMs: 60_000 });
+  expect(reads).toBeLessThanOrEqual(2 * size);
+});

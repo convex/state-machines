@@ -1490,8 +1490,11 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
         fail("STILL_DUE", `${run.name}'s ${event} timer fired, and the row is still ${before.kind} with ${at} in the past: its step must set a later ${at}, or leave ${before.kind}.`);
     };
     await checkDue();
-    await flushJobs(ctx, catalog, shared);
-    await checkDue();
+    if (shared.jobs.length) {
+      await flushJobs(ctx, catalog, shared);
+      // A job can put the row back on an expired deadline.
+      await checkDue();
+    }
     return { status: result.status, reasons: [], budget: shared.budget };
   }
   // The app's mutation builders (convex-helpers' customMutation): a guarded
@@ -1578,6 +1581,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       const range = (watch: Watch) => (q: Range) => q.eq(`${watch.run.field}.kind`, watch.kind);
       const scan = (watch: Watch, within: (q: Range) => Range) => db.query(watch.run.table as never).withIndex(watch.index as never, within as never);
       const due: TimerBatch["items"] = [];
+      const waiting = new Set<(typeof failing)[number]>();
       for (const watch of watches) {
         if (failingOn(watch) >= FAILING_CAP) continue;
         const atPath = `${watch.run.field}.${watch.at}`;
@@ -1586,7 +1590,11 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
         for (const row of (await scan(watch, (q) => range(watch)(q).gte(atPath, Number.NEGATIVE_INFINITY).lte(atPath, now)).take(BATCH + failingOn(watch))) as Loose[]) {
           const dueAt = (row[watch.run.field] as Loose)[watch.at] as number;
           const known = failure.get(`${watch.run.name} ${row._id as string} ${watch.kind} ${watch.event}`);
-          if (known && known.dueAt === dueAt && known.retryAt > now) continue;
+          if (known && known.dueAt === dueAt && known.retryAt > now) {
+            // This scan already confirmed the failure still matches the row.
+            waiting.add(known);
+            continue;
+          }
           due.push({ machine: watch.run.name, id: row._id as string, state: watch.kind, event: watch.event, dueAt, ...(known ? { failed: true } : {}) });
         }
       }
@@ -1595,9 +1603,8 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       // A failure whose row no longer has that deadline (it moved on, or is gone), and isn't being delivered anew.
       const sent = new Set(items.map((item) => `${item.machine} ${item.id} ${item.state} ${item.event}`));
       const stale: TimerBatch["stale"] = [];
-      const waiting: number[] = [];
       for (const item of failing) {
-        if (sent.has(`${item.machine} ${item.subject} ${item.state} ${item.event}`)) continue;
+        if (waiting.has(item) || sent.has(`${item.machine} ${item.subject} ${item.state} ${item.event}`)) continue;
         const run = byName.get(item.machine);
         const normal = run && db.normalizeId(run.table as never, item.subject);
         const state = (normal && ((await db.get(normal)) as Loose | null)?.[run.field]) as State | undefined;
@@ -1607,7 +1614,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
           // Each cleanup costs a component mutation. Leave room for deliveries
           // and let the next worker run pick up the rest before sleeping.
           if (stale.length === BATCH) break;
-        } else if ((count.get(`${item.machine} ${item.state} ${item.event}`) ?? 0) < FAILING_CAP) waiting.push(item.retryAt);
+        } else if ((count.get(`${item.machine} ${item.state} ${item.event}`) ?? 0) < FAILING_CAP) waiting.add(item);
       }
       if (items.length || stale.length) return { kind: "work", batch: { items, stale } };
       // Asleep until the next deadline or retry. With neither, fully asleep: nothing runs until a ping.
@@ -1619,7 +1626,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
         const dueAt = next && ((next[watch.run.field] as Loose)[watch.at] as number);
         if (Number.isFinite(dueAt)) wakeAt = Math.min(wakeAt, dueAt as number);
       }
-      for (const retryAt of waiting) wakeAt = Math.min(wakeAt, retryAt);
+      for (const item of waiting) wakeAt = Math.min(wakeAt, item.retryAt);
       if (wakeAt === Infinity) return { kind: "idle", cooldownMs: 0 };
       // A deadline past the longest sleep (or a nonsense one, such as Number.MAX_SAFE_INTEGER) only wakes the loop to sleep again.
       return { kind: "idle", cooldownMs: 0, timeoutMs: Math.min(MAX_SLEEP_MS, Math.max(0, wakeAt - now)) };
