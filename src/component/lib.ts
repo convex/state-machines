@@ -60,7 +60,8 @@ export const timerFailed = mutation({
       .query("failures")
       .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject).eq("state", state).eq("event", event))
       .unique();
-    const attempts = (known?.attempts ?? 0) + 1;
+    // A row whose deadline moved isn't the failure `known` recorded (see `failure.dueAt` in schema.ts), so its count starts over.
+    const attempts = (known?.dueAt === dueAt ? known.attempts : 0) + 1;
     const row = { machine, subject, state, event, dueAt, error, attempts, retryAt: Date.now() + backoff(attempts) };
     if (known) await ctx.db.replace("failures", known._id, row);
     else await ctx.db.insert("failures", row);

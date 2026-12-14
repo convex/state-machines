@@ -297,6 +297,23 @@ describe("timers", () => {
     expect(await failing(t)).toEqual([]);
   });
 
+  test("a row whose deadline moved to one already due starts its failures over, rather than inheriting the old backoff", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+    vi.spyOn(probe, "due").mockRejectedValue(new Error("payments are down"));
+    await advanceTime(t, 61_000);
+    expect(await failing(t)).toMatchObject([{ attempts: 1 }]);
+    // The row's deadline moves to one already past, while the old failure's retry is still ahead.
+    const moved = Date.now() - 1;
+    vi.spyOn(probe, "poke").mockImplementationOnce(async (_ctx, { state }) => ({ ...state, dueAt: moved }));
+    await poke(t, id);
+    await advanceTime(t, 1_000);
+    // The new deadline has failed once, so it waits the first backoff (a minute), not the second (five).
+    const [failure] = await failing(t);
+    expect(failure).toMatchObject({ subject: id, dueAt: moved, attempts: 1 });
+    expect(failure.retryAt).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
   test("a timer's step whose create is refused fails its delivery too, which listFailingTimers lists", async () => {
     const t = initFixtureTest();
     const kitId = await created(t.run((ctx) => kit.create(ctx, { name: "empty" }, { type: "OPEN" })));
