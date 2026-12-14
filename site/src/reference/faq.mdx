@@ -57,7 +57,13 @@ Yes. In the [booking example](https://github.com/convex/state-machines/blob/main
 If pickup always drops the shipping address and quote, keep those fields in the delivery member of one state union. The effect returns the whole pickup state, so both fields disappear together. For independent lifecycles, [put two machines on the same row](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/kyc/parallel.ts). A [rollback link](https://github.com/convex/state-machines/blob/main/examples/business/convex/order/fulfillment.ts) can make both steps succeed or fail together. Links run in order, so a later one can see earlier writes. They carry the event name and sender reference. Read any extra data from the sender's row.
 
 **What does it cost?**
-A step is your own mutation, plus one call to the component when history is on. A deadline is a field on the row, so reading it costs nothing extra, and the timers' loop runs only while a deadline is due: one query and one mutation per 25 rows, then it sleeps. `inspect` is a query that runs the guards, so it reads what they read. An `ignore` link runs its receiver as a nested mutation.
+A simple `send` runs in your mutation. It reads the row and patches it if the state changes. History is on by default and adds one nested component mutation per recorded fact. An `ignore` link runs the receiver in a nested mutation so a refusal can roll back just that branch. These [nested calls](https://docs.convex.dev/api/interfaces/server.GenericMutationCtx#runmutation) share the transaction's limits and add server work without another client round trip.
+
+`inspect` reads the row. Both `inspect` and `send` also pay for any reads your role checks and guards make.
+
+A deadline lives on the row. A step that sets or moves a deadline can wake the loop by calling the component, which calls Batch Worker. Each time the worker calls `findDueTimers`, the query reads all timer failures in pages of 1,000 and checks each active timer's index. The worker checks again before sleeping.
+
+The worker passes up to 25 due rows to `deliverDueTimers` in one mutation. Each delivery runs in a nested mutation so it can roll back independently. A full batch of simple, successful steps with history on makes 25 delivery calls and 25 history calls inside that mutation. Recording or clearing a failure takes another component call.
 
 **What does history keep?**
 For each recorded step you get the event name, the previous and next state kinds, the time and the sender (a role, `server`, a timer or a linked row). An ignored link can also record why the receiver refused it. History leaves out event payloads and snapshots of the row. Prune it with `pruneHistory`, or turn it off per machine.
