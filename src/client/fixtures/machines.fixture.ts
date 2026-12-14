@@ -1,4 +1,4 @@
-import { makeFunctionReference, queryGeneric, type FunctionReference } from "convex/server";
+import { internalMutationGeneric, makeFunctionReference, queryGeneric, type DataModelFromSchemaDefinition, type FunctionReference, type MutationBuilder } from "convex/server";
 import { v, type GenericId, type ObjectType } from "convex/values";
 import { componentsGeneric } from "convex/server";
 import { customCtx, customMutation } from "convex-helpers/server/customFunctions";
@@ -358,6 +358,8 @@ export const probe = {
   due: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 1, dueAt: Date.now() + 60_000 }),
   ok: async (_ctx: unknown, _args: unknown): Promise<boolean> => true,
   targets: (_args: { id: string }): unknown => [],
+  job: async (_ctx: unknown, _args: unknown): Promise<void> => {},
+  startJob: async (_ctx: unknown, _args: unknown): Promise<void> => {},
   // A kit's FILL: the parts it makes, in order, and which it catches. A part of the empty kit's is refused, and a flaky
   // one writes and throws. Left alone, the empty kit's (caught), then its own.
   fill: ({ own, empty }: { own: GenericId<"kits">; empty?: GenericId<"kits"> }): { kitId: GenericId<"kits">; flaky: boolean; caught: boolean }[] => [
@@ -374,18 +376,18 @@ export const tester = defineMachine(
     events: { anyone: { MAKE: { dueAt: v.number() }, POKE: {}, PING: {}, PUSH: {}, STOCK: {}, STOP: {} }, tester: { ECHO: {} } },
     guards: { ok: "The test's guard said no." },
     states: {
-      start: { on: { MAKE: { to: "idle", effect: "make" } } },
+      start: { on: { MAKE: { to: "idle", effect: "make", job: "onBorn" } } },
       idle: {
         timers: { DUE: { at: "dueAt" } },
         on: {
-          POKE: { guard: "ok", effect: "poke" },
+          POKE: { guard: "ok", effect: "poke", job: "afterStep" },
           // One link, both ways: PING's receiver steps in its own sub-transaction, PUSH's inline. ECHO passes it on inline.
-          PING: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "ignore" }] },
-          PUSH: { effect: "poke", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
-          ECHO: { effect: "echo", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
+          PING: { effect: "poke", job: "afterStep", sends: [{ machine: "tester", event: "ECHO", onRefused: "ignore" }] },
+          PUSH: { effect: "poke", job: "afterStep", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
+          ECHO: { effect: "echo", job: "afterStep", sends: [{ machine: "tester", event: "ECHO", onRefused: "rollback" }] },
           // Fills the open kits, then echoes: an ignore receiver's caught, refused birth, and the links after it.
           STOCK: { effect: "poke", sends: [{ machine: "kit", event: "FILL", onRefused: "ignore" }, { machine: "tester", event: "ECHO", onRefused: "ignore" }] },
-          DUE: { effect: "due" },
+          DUE: { effect: "due", job: "afterStep" },
           STOP: { to: "done", effect: "stop" },
         },
       },
@@ -401,6 +403,10 @@ export const tester = defineMachine(
       echo: async (ctx, args) => (await probe.echo(ctx, args)) as never,
       due: async (ctx, args) => (await probe.due(ctx, args)) as never,
       stop: async (_ctx, { state }) => ({ kind: "done", n: state.n }),
+    },
+    jobs: {
+      onBorn: async (ctx, args) => await probe.startJob(ctx, args),
+      afterStep: async (ctx, args) => await probe.job(ctx, args),
     },
     links: {
       "tester.ECHO": (args) => probe.targets(args) as never,
@@ -456,3 +462,34 @@ const pokeCaught = {
 };
 export const pokeThroughTriggers = customMutation(machines.mutation as never, wrappers.triggers as never)(pokeCaught as never);
 export const pokeThroughRls = customMutation(machines.mutation as never, wrappers.rls as never)(pokeCaught as never);
+
+// Stand-ins for a component call (such as Workpool's enqueueAction) from a transition's `job`.
+export const recordJobNote = machines.internalMutation({
+  args: { note: v.string() },
+  handler: async (ctx, { note }) => {
+    await ctx.db.insert("ledger", { note });
+  },
+});
+export const countLedger = machines.internalQuery({
+  args: {},
+  handler: async (ctx) => (await ctx.db.query("ledger").collect()).length,
+});
+const rawInternalMutation = internalMutationGeneric as MutationBuilder<DataModelFromSchemaDefinition<typeof schema>, "internal">;
+export const setExpiredDue = rawInternalMutation({
+  args: { id: v.id("testers"), dueAt: v.number() },
+  handler: async (ctx, { id, dueAt }) => {
+    const row = (await ctx.db.get("testers", id))!;
+    await ctx.db.patch("testers", id, { state: { ...(row.state as { kind: "idle"; n: number; dueAt: number; data: ArrayBuffer }), dueAt } });
+  },
+});
+export const pokeCatchingError = machines.mutation({
+  args: { id: v.id("testers") },
+  handler: async (ctx, { id }) => {
+    try {
+      await tester.send(ctx, id, { type: "POKE" });
+      return "ok";
+    } catch {
+      return "caught";
+    }
+  },
+});

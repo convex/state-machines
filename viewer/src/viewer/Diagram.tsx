@@ -2087,7 +2087,7 @@ function TransitionCard({ manifest, all, from, events, to, surveyed, via, tone }
   );
 }
 
-/** What a step does to other machines: rows it creates, and machines it tells, with what happens if one refuses. */
+/** What a step does outside its state: rows it creates, machines it tells, and background jobs it starts. */
 function Links({ item, inline }: { item: Transition; inline?: boolean }) {
   const creates = item.creates.map((rule) => (
     <p key={`c${rule.machine}${rule.event}`}>
@@ -2100,17 +2100,24 @@ function Links({ item, inline }: { item: Transition; inline?: boolean }) {
       <em>{send.onRefused === "rollback" ? ", undone if it refuses" : ", kept if it refuses"}</em>
     </p>
   ));
+  const jobs = (item.jobs ?? []).map((name) => (
+    <p key={`j${name}`}>
+      <code>{`${name}()`}</code>
+    </p>
+  ));
   if (inline)
     return (
       <>
         {creates.length > 0 && <div className="mv-card-kv"><span>Creates</span><div>{creates}</div></div>}
         {tells.length > 0 && <div className="mv-card-kv"><span>Tells</span><div>{tells}</div></div>}
+        {jobs.length > 0 && <div className="mv-card-kv"><span>Jobs</span><div>{jobs}</div></div>}
       </>
     ); // prettier-ignore
   return (
     <>
       {creates.length > 0 && <Section label="Creates">{creates}</Section>}
       {tells.length > 0 && <Section label="Tells">{tells}</Section>}
+      {jobs.length > 0 && <Section label="Jobs">{jobs}</Section>}
     </>
   );
 }

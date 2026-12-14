@@ -24,6 +24,7 @@ export type Transition = {
   to: string | null;
   guards: string[];
   effect?: string;
+  jobs?: string[];
   sends: { machine: string; event: string; onRefused: "rollback" | "ignore" }[];
   creates: { machine: string; event: string }[];
   order?: { index: number; of: number };

@@ -58,6 +58,7 @@ function transitionText(machine: Manifest, item: Transition, siblings: string[])
     ...(item.from === "start" && siblings.length ? [`born with ${siblings.join(" and ")}`] : []),
     ...item.creates.map((rule) => `creates 1+ ${rule.machine} by ${rule.event}`),
     ...item.sends.map((send) => `sends ${send.event} to ${send.machine} (${send.onRefused})`),
+    ...(item.jobs ?? []).map((job) => `starts job ${job}`),
   ];
   return clean([text, ...links].join(", "));
 }

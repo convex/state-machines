@@ -1774,3 +1774,321 @@ describe("diagrams", () => {
     expect([20_000, 1_209_600_000, 90_000, 3_600_000, 1_500].map(formatDuration)).toEqual(["20 seconds", "14 days", "90 seconds", "1 hour", "1500 ms"]);
   });
 });
+
+describe("jobs", () => {
+  const recordJobNote = makeFunctionReference<"mutation", { note: string }, null>("fixtures/machines.fixture:recordJobNote");
+  const countLedger = makeFunctionReference<"query", Record<string, never>, number>("fixtures/machines.fixture:countLedger");
+  const setExpiredDue = makeFunctionReference<"mutation", { id: GenericId<"testers">; dueAt: number }, null>("fixtures/machines.fixture:setExpiredDue");
+  const pokeCatchingError = makeFunctionReference<"mutation", { id: GenericId<"testers"> }, string>("fixtures/machines.fixture:pokeCatchingError");
+  const viewerSend = makeFunctionReference<"mutation", { machine: string; id: string; event: { type: string } }, unknown>("fixtures/machines.fixture:viewerSend");
+  const viewerCreate = makeFunctionReference<"mutation", { machine: string; fields: { name: string }; event: { type: string; dueAt: number } }, unknown>("fixtures/machines.fixture:viewerCreate");
+
+  test("start and step jobs run with full ctx (runMutation, runQuery, guarded db), and draw on the diagram", async () => {
+    const t = initFixtureTest();
+    const calls: { kind: string; id: string; stateKind?: string; nextKind: string; eventType: string; from?: unknown; count: number }[] = [];
+    vi.spyOn(probe, "startJob").mockImplementation(async (ctx, args) => {
+      const c = ctx as Ctx;
+      const a = args as { id: GenericId<"testers">; row: { name: string; state: { kind: string; n: number } }; state: undefined; next: { kind: string; n: number }; event: { type: string }; from: undefined };
+      const count = await c.runQuery(countLedger, {});
+      await c.runMutation(recordJobNote, { note: `born:${a.row.name}` });
+      calls.push({ kind: "start", id: a.id, stateKind: a.state, nextKind: a.next.kind, eventType: a.event.type, from: a.from, count });
+    });
+    vi.spyOn(probe, "job").mockImplementation(async (ctx, args) => {
+      const c = ctx as Ctx;
+      const a = args as { id: GenericId<"testers">; row: { name: string; state: { kind: string; n: number } }; state: { kind: string; n: number }; next: { kind: string; n: number }; event: { type: string }; from?: unknown };
+      const count = await c.runQuery(countLedger, {});
+      await c.runMutation(recordJobNote, { note: `step:${a.event.type}:${a.state.n}->${a.next.n}` });
+      // Plain non-state fields may be patched (e.g. storing a Workpool workId).
+      await c.db.patch("testers", a.id, { name: `${a.row.name}-job` });
+      calls.push({ kind: "step", id: a.id, stateKind: a.state.kind, nextKind: a.next.kind, eventType: a.event.type, from: a.from, count });
+    });
+
+    const [id] = await makeTesters(t, 1);
+    await poke(t, id);
+
+    expect(calls).toEqual([
+      { kind: "start", id, stateKind: undefined, nextKind: "idle", eventType: "MAKE", from: undefined, count: 0 },
+      { kind: "step", id, stateKind: "idle", nextKind: "idle", eventType: "POKE", from: undefined, count: 1 },
+    ]);
+    expect(await ledger(t)).toEqual(["born:t0", "step:POKE:0->1"]);
+    expect(await t.run(async (ctx) => (await ctx.db.get("testers", id))!.name)).toBe("t0-job");
+    expect(drawStateDiagram(tester.manifest)).toContain("idle --> idle : POKE (anyone) [ok] / poke, starts job afterStep");
+    expect(drawStateDiagram(tester.manifest)).toContain("[*] --> idle : MAKE(dueAt) (anyone) / make, starts job onBorn");
+  });
+
+  test("a job still enforces the write guard and blocks re-entrant sends, and a throw rolls back even if caught", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+
+    // Guarded db refuses direct state writes inside a job.
+    vi.spyOn(probe, "job").mockImplementationOnce(async (ctx) => {
+      await (ctx as Ctx).db.patch("testers", id, { state: { kind: "done", n: 99 } });
+    });
+    expect(await codeOf(poke(t, id))).toBe("STATE_WRITE_OUTSIDE_MACHINE");
+    expect(await testerState(t, id)).toMatchObject({ kind: "idle", n: 0 });
+
+    // Re-entrant send on the same ctx is refused as CONCURRENT_SEND.
+    vi.spyOn(probe, "job").mockImplementationOnce(async (ctx) => {
+      await tester.send(ctx as Ctx, id, { type: "STOP" });
+    });
+    expect(await codeOf(poke(t, id))).toBe("CONCURRENT_SEND");
+    expect(await testerState(t, id)).toMatchObject({ kind: "idle", n: 0 });
+
+    // Throwing inside a job rolls back the whole mutation (state + nested component writes) even if the handler caught send().
+    vi.spyOn(probe, "job").mockImplementationOnce(async (ctx) => {
+      await (ctx as Ctx).runMutation(recordJobNote, { note: "should-roll-back" });
+      throw new Error("Workpool enqueue failed");
+    });
+    await expect(t.mutation(pokeCatchingError, { id })).rejects.toThrow("Workpool enqueue failed");
+    expect(await testerState(t, id)).toMatchObject({ kind: "idle", n: 0 });
+    expect(await ledger(t)).toEqual([]);
+  });
+
+  test("refused steps and failed rollback links never run jobs; committed ignore links flush their jobs at the outer step", async () => {
+    const t = initFixtureTest();
+    const [a, b, c] = await makeTesters(t, 3);
+    // Stop c so any ECHO sent to it is refused.
+    await t.run((ctx) => tester.send(ctx, c, { type: "STOP" }));
+
+    const seen: { id: string; event: string; from?: unknown; nNow: number }[] = [];
+    vi.spyOn(probe, "job").mockImplementation(async (_ctx, args) => {
+      const item = args as { id: string; row: { state: { n: number } }; event: { type: string }; from?: unknown };
+      seen.push({ id: item.id, event: item.event.type, from: item.from, nNow: item.row.state.n });
+    });
+
+    // Refused step (guard blocked) never runs jobs.
+    vi.spyOn(probe, "ok").mockResolvedValueOnce(false);
+    expect(await t.run((ctx) => tester.trySend(ctx, a, { type: "POKE" }))).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED" });
+    expect(seen).toEqual([]);
+
+    // Rollback link refused (a -> c): neither a's nor c's job runs.
+    vi.spyOn(probe, "targets").mockReturnValueOnce([c]);
+    expect(await codeOf(t.run((ctx) => tester.send(ctx, a, { type: "PUSH" })))).toBe("LINK_REFUSED");
+    expect(seen).toEqual([]);
+    expect(await testerState(t, a)).toMatchObject({ n: 0 });
+
+    // Ignore links (a -> b succeeds, a -> c refuses): a's job and b's forwarded job both flush at the outer step, c's does not.
+    vi.spyOn(probe, "targets").mockImplementation(({ id }) => (id === a ? [b, c] : []));
+    await t.run((ctx) => tester.send(ctx, a, { type: "PING" }));
+    expect(seen).toEqual([
+      { id: a, event: "PING", from: undefined, nNow: 1 },
+      { id: b, event: "ECHO", from: { machine: "tester", id: a }, nNow: 10 },
+    ]);
+
+    // Ignore branch whose own rollback link fails (a -ignore-> b -rollback-> c): b's job is discarded, only a's job runs.
+    seen.length = 0;
+    vi.spyOn(probe, "targets").mockImplementation(({ id }) => (id === a ? [b] : id === b ? [c] : []));
+    await t.run((ctx) => tester.send(ctx, a, { type: "PING" }));
+    expect(seen).toEqual([{ id: a, event: "PING", from: undefined, nNow: 2 }]);
+    expect(await testerState(t, b)).toMatchObject({ n: 10 });
+    // A link resolver mutating an ArrayBuffer in `next` can't corrupt the `next` snapshot seen by queued jobs.
+    const bytes = new ArrayBuffer(1);
+    new Uint8Array(bytes)[0] = 1;
+    vi.spyOn(probe, "poke").mockImplementationOnce(async (_ctx, { state }) => ({ ...state, n: state.n + 1, data: bytes }));
+    vi.spyOn(probe, "targets").mockImplementationOnce((args) => {
+      const next = (args as unknown as { next: { data: ArrayBuffer } }).next;
+      new Uint8Array(next.data)[0] = 9;
+      return [];
+    });
+    let jobByte = -1;
+    vi.spyOn(probe, "job").mockImplementationOnce(async (_ctx, args) => {
+      jobByte = new Uint8Array((args as { next: { data: ArrayBuffer } }).next.data)[0];
+    });
+    await t.run((ctx) => tester.send(ctx, a, { type: "PING" }));
+    expect(jobByte).toBe(1);
+  });
+
+  test("timer deliveries flush jobs when valid, skip them on STILL_DUE, and retry when a job throws", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+    const seen: string[] = [];
+
+    // A timer transition that leaves its deadline in the past throws STILL_DUE before flushing jobs.
+    vi.spyOn(probe, "due").mockImplementationOnce(async (_ctx, { state }) => ({ ...state, n: state.n + 1 }));
+    vi.spyOn(probe, "job").mockImplementation(async (_ctx, args) => {
+      seen.push((args as { event: { type: string } }).event.type);
+    });
+    await advanceTime(t, 60_000);
+    expect(seen).toEqual([]);
+    expect(await failing(t)).toHaveLength(1);
+
+    // A job whose runMutation restores an expired deadline on the same state is caught by STILL_DUE too.
+    vi.spyOn(probe, "job").mockImplementationOnce(async (ctx) => {
+      await (ctx as Ctx).runMutation(setExpiredDue, { id, dueAt: Date.now() - 1 });
+    });
+    await t.mutation(retryFailingTimers, { machine: "tester" });
+    await advanceTime(t, 0);
+    expect(await testerState(t, id)).toMatchObject({ n: 0 });
+    expect(await failing(t)).toMatchObject([{ error: expect.stringMatching(/still idle with dueAt in the past/) }]);
+
+    // Fix the timer step, but make the job throw once: the timer step rolls back and records the failure.
+    vi.spyOn(probe, "job").mockRejectedValueOnce(new Error("enqueue boom"));
+    await t.mutation(retryFailingTimers, { machine: "tester" });
+    await advanceTime(t, 0);
+    expect(await testerState(t, id)).toMatchObject({ n: 0 });
+    expect(await failing(t)).toMatchObject([{ error: "enqueue boom" }]);
+
+    // On retry, the timer step and its job succeed together.
+    await t.mutation(retryFailingTimers, { machine: "tester" });
+    await advanceTime(t, 0);
+    expect(await testerState(t, id)).toMatchObject({ n: 1 });
+    expect(seen).toEqual(["DUE"]);
+    expect(await failing(t)).toEqual([]);
+  });
+
+  test("viewer createRow and sendEvent flush jobs too", async () => {
+    const t = initFixtureTest();
+    const seen: string[] = [];
+    vi.spyOn(probe, "startJob").mockImplementation(async (_ctx, args) => {
+      seen.push(`start:${(args as { event: { type: string } }).event.type}`);
+    });
+    vi.spyOn(probe, "job").mockImplementation(async (_ctx, args) => {
+      seen.push(`step:${(args as { event: { type: string } }).event.type}`);
+    });
+    const made = (await t.mutation(viewerCreate, { machine: "tester", fields: { name: "v0" }, event: { type: "MAKE", dueAt: Date.now() + 60_000 } })) as { status: string; id: string };
+    expect(made.status).toBe("done");
+    await t.mutation(viewerSend, { machine: "tester", id: made.id, event: { type: "POKE" } });
+    expect(seen).toEqual(["start:MAKE", "step:POKE"]);
+  });
+
+  test("multiple jobs on one transition, shared tables, and creates flush in order and drop on failure", async () => {
+    const orderSchema = defineSchema({
+      orders: defineTable({
+        tag: v.string(),
+        aState: v.union(v.object({ kind: v.literal("open"), opId: v.string() }), v.object({ kind: v.literal("done") })),
+        bState: v.union(v.object({ kind: v.literal("open") })),
+      }),
+      children: defineTable({
+        parentId: v.id("orders"),
+        state: v.union(v.object({ kind: v.literal("born"), opId: v.string() })),
+      }),
+    });
+    const log: string[] = [];
+    let failParent = false;
+    const child = defineMachine(
+      orderSchema,
+      {
+        name: "child",
+        table: "children",
+        history: false,
+        events: { a: { SPAWN: {} } },
+        states: {
+          start: { on: { SPAWN: { to: "born", effect: "make", job: "runChild" } } },
+          born: {},
+        },
+      },
+      {
+        effects: { make: async () => ({ kind: "born", opId: "c1" }) },
+        jobs: {
+          runChild: async (_ctx, { id, state, next, from }) => {
+            expect(state).toBeUndefined();
+            log.push(`child:${id}:${next.opId}:from-${from.machine}`);
+          },
+        },
+      },
+    );
+    const a = defineMachine(
+      orderSchema,
+      {
+        name: "a",
+        table: "orders",
+        field: "aState",
+        history: false,
+        callers: { anyone: "" },
+        events: { anyone: { CREATE: {}, GO: {} } },
+        states: {
+          start: { on: { CREATE: { to: "open", effect: "init", job: ["first", "second"] } } },
+          open: { on: { GO: { to: "done", effect: "go", creates: { machine: "child", event: "SPAWN" }, job: "afterGo" } } },
+          done: {},
+        },
+      },
+      {
+        callers: { anyone: () => true },
+        effects: {
+          init: async () => ({ kind: "open", opId: "op1" }),
+          go: async (_ctx, { id, create }) => {
+            await create(child, { parentId: id }, { type: "SPAWN" });
+            if (failParent) throw new Error("parent failed after create");
+            return { kind: "done" };
+          },
+        },
+        jobs: {
+          first: async (_ctx, { next }) => {
+            log.push(`a:first:${next.opId}`);
+          },
+          second: async (_ctx, { next }) => {
+            log.push(`a:second:${next.opId}`);
+          },
+          afterGo: async () => {
+            log.push("a:afterGo");
+          },
+        },
+      },
+    );
+    const b = defineMachine(
+      orderSchema,
+      {
+        name: "b",
+        table: "orders",
+        field: "bState",
+        history: false,
+        callers: { anyone: "" },
+        events: { anyone: { CREATE: {} } },
+        states: {
+          start: { on: { CREATE: { to: "open", job: "bBorn" } } },
+          open: {},
+        },
+      },
+      {
+        callers: { anyone: () => true },
+        jobs: {
+          bBorn: async () => {
+            log.push("b:born");
+          },
+        },
+      },
+    );
+    defineMachines(orderSchema, [a, b, child]);
+    const t = convexTest(orderSchema, modules);
+
+    const { id } = await t.run((ctx) => a.create(ctx, { tag: "x" }, { type: "CREATE" }));
+    expect(log).toEqual(["a:first:op1", "a:second:op1", "b:born"]);
+
+    // If the parent's effect throws after creating the child, neither child's nor parent's job runs.
+    log.length = 0;
+    failParent = true;
+    await expect(t.run((ctx) => a.send(ctx, id, { type: "GO" }))).rejects.toThrow("parent failed after create");
+    expect(log).toEqual([]);
+
+    // When the parent succeeds, child's start job and parent's job both flush in order.
+    failParent = false;
+    const res = await t.run((ctx) => a.send(ctx, id, { type: "GO" }));
+    const childId = res.created.children![0];
+    expect(log).toEqual([`child:${childId}:c1:from-a`, "a:afterGo"]);
+  });
+
+  test("load-time and type checks reject missing, empty, duplicate, invalid, or prototype job names", () => {
+    const start = (rule: object) => ({ states: { start: { on: { MAKE: { to: "gone", ...rule } } }, here: {}, gone: {} } });
+    expect(defineThing(start({ job: "charge" }))).toContain('Job "charge" has no code in `jobs`.');
+    expect(defineThing(start({ job: "constructor" }), { callers: { anyone: () => true }, jobs: {} })).toContain('Job "constructor" has no code in `jobs`.');
+    expect(defineThing(start({ job: [] }))).toContain('has an empty `job` list');
+    expect(defineThing(start({ job: "" }))).toContain('has job ""');
+    expect(defineThing(start({ job: "bad-name" }))).toContain('has job "bad-name"');
+    expect(defineThing(start({ job: ["a", "a"] }), { callers: { anyone: () => true }, jobs: { a: () => {} } })).toContain('lists job "a" twice');
+
+    expect(() =>
+      defineMachine(
+        tiny,
+        {
+          name: "thing",
+          table: "things",
+          callers: { anyone: "" },
+          events: { anyone: { MAKE: {} } },
+          // @ts-expect-error an empty job list runs nothing
+          states: { start: { on: { MAKE: { to: "gone", job: [] } } }, here: {}, gone: {} },
+        },
+        { callers: { anyone: () => true } },
+      ),
+    ).toThrow();
+  });
+});
