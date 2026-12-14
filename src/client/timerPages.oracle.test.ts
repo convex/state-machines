@@ -39,7 +39,7 @@ type Table = { size: number; filter: Filter };
 const tables: Table[] = [
   { size: 1_001, filter: { event: "DUE" } },
   { size: 1_000, filter: { state: "waiting" } },
-  { size: 1_002, filter: { machine: "old" } },
+  { size: 1_002, filter: { machine: "archived" } },
   { size: 2_001, filter: {} },
 ];
 const current = { machine: "job", state: "waiting", event: "DUE" };
@@ -47,9 +47,10 @@ const last = "last";
 const law = "every failure counts";
 
 // A timer stops scanning at 50 failures, so distribute the older records
-// across distinct timers. Only the final subject still has a live row.
+// across distinct timers. "archived" sorts before "job" so the live row
+// comes last both in the by_event index and in insertion order.
 function resolveTable({ size, filter }: Table) {
-  const old = Array.from({ length: size - 1 }, (_, i) => ({ machine: "old", subject: "row" + i, state: "past", event: "T" + Math.floor(i / 50) }));
+  const old = Array.from({ length: size - 1 }, (_, i) => ({ machine: "archived", subject: "row" + i, state: "past", event: "T" + Math.floor(i / 50) }));
   return { old, filter };
 }
 type Plan = ReturnType<typeof resolveTable>;
