@@ -1734,6 +1734,11 @@ function buildManifest(rules: Rules, field: string, members: Map<string, AnyVali
   };
 }
 
+// A name like "constructor" is legal, but inherited methods aren't application code.
+function hasImplementation(code: Record<string, unknown> | undefined, name: string) {
+  return code !== undefined && Object.hasOwn(code, name) && typeof code[name] === "function";
+}
+
 /** Throws on the mistakes the types can't see, or that plain JS makes. */
 function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValidator>, manifest: Manifest, code: LooseCode) {
   const problems: string[] = [];
@@ -1755,8 +1760,8 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
       if (group !== "server" && !roles.includes(group) && Object.keys(payload).length) problems.push(`${type} comes from the ${group} machine: no payload, read its row by \`from.id\`.`);
     }
   for (const role of roles) {
-    if (!rules.events[role]) problems.push(`Role "${role}" sends no events.`);
-    if (!code.callers?.[role]) problems.push(`Role "${role}" has no code in \`callers\`.`);
+    if (!Object.hasOwn(rules.events, role) || !rules.events[role]) problems.push(`Role "${role}" sends no events.`);
+    if (!hasImplementation(code.callers, role)) problems.push(`Role "${role}" has no code in \`callers\`.`);
   }
   if (!rules.states.start?.on) problems.push(`It needs \`states.start\`: the events a row is born by.`);
   if (rules.states.start && "description" in rules.states.start) problems.push(`\`start\` isn't a state, so it has no description: describe its transitions instead.`);
@@ -1766,7 +1771,7 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
   const explained: (Described | undefined)[] = [rules, ...rulesOf, ...rulesOf.flatMap((rule) => [...Object.values(rule.timers ?? {}), ...Object.values(rule.on ?? {}).flatMap((entry) => list<Transition>(entry))])];
   for (const rule of explained)
     if (rule?.description !== undefined && typeof rule.description !== "string") problems.push(`A description is ${JSON.stringify(rule.description)}: write it as a sentence, a string.`);
-  for (const kind of kinds) if (!rules.states[kind]) problems.push(`State "${kind}" (from the schema) has no rules.`);
+  for (const kind of kinds) if (!Object.hasOwn(rules.states, kind) || !rules.states[kind]) problems.push(`State "${kind}" (from the schema) has no rules.`);
   for (const [kind, rule] of Object.entries(rules.states)) {
     if (kind !== "start" && !kinds.has(kind)) problems.push(`"${kind}" isn't a state in the schema's union.`);
     if (rule.on && !Object.keys(rule.on).length) problems.push(`"${kind}" has \`on: {}\`: a final state, which takes no events, is written \`{}\`.`);
@@ -1785,6 +1790,8 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
   for (const item of manifest.transitions) {
     const where = `"${item.from}" on ${item.event}`;
     const timer = Object.keys(rules.states[item.from]?.timers ?? {}).includes(item.event);
+    if (timer && item.to === null && !item.effect && rules.states[item.from].timers![item.event].after === undefined)
+      problems.push(`${where} stays: give it an effect to set a later deadline, or use \`after\`.`);
     if (!events.has(item.event) && !timer) problems.push(`${where}: no such event, or timer of this state.`);
     if (item.to !== null && !kinds.has(item.to)) problems.push(`${where} goes to unknown state "${item.to}".`);
     if (item.to === item.from) problems.push(`${where} goes to its own state: leave \`to\` out to stay. For a new deadline, set its timer's field.`);
@@ -1795,17 +1802,22 @@ function check(rules: Rules, union: AnyValidator, members: Map<string, AnyValida
     const filled = manifest.states.find((state) => state.kind === item.to)?.timers.filter((timer) => timer.at !== undefined && timer.after !== undefined).length ?? 0;
     if (item.to !== null && !item.effect && Object.keys(members.get(item.to)?.fields ?? {}).length - filled > 1) problems.push(`${where} enters "${item.to}", whose data needs an effect.`);
     if (item.creates.length && !item.effect) problems.push(`${where} creates, but only an effect can: it has none.`);
-    for (const rule of item.creates) if (typeof rule.machine !== "string" || typeof rule.event !== "string") problems.push(`${where}: \`creates\` is { machine, event }.`);
+    const creates = new Set<string>();
+    for (const { machine, event } of item.creates) {
+      if (typeof machine !== "string" || typeof event !== "string") problems.push(`${where}: \`creates\` is { machine, event }.`);
+      else if (creates.has(`${machine}.${event}`)) problems.push(`${where} lists ${machine}.${event} twice in \`creates\`: one declaration covers any number of rows.`);
+      else creates.add(`${machine}.${event}`);
+    }
     for (const send of item.sends) {
       if (send.onRefused !== "rollback" && send.onRefused !== "ignore") problems.push(`${where} sends ${send.event} to ${send.machine}: say \`onRefused: "rollback"\` or \`"ignore"\`.`);
       if (timer && send.onRefused === "rollback") problems.push(`${where} is a timer's: its link sends with \`onRefused: "ignore"\`, or a refusal would fail the timer's step every time it's retried.`);
-      if (!code.links?.[`${send.machine}.${send.event}`]) problems.push(`Link "${send.machine}.${send.event}" has no code in \`links\`.`);
+      if (!hasImplementation(code.links, `${send.machine}.${send.event}`)) problems.push(`Link "${send.machine}.${send.event}" has no code in \`links\`.`);
     }
     if (item.order && !item.guards.length && item.order.index < item.order.of) problems.push(`${where}: item ${item.order.index} has no guard, so the rest never run.`);
-    for (const guard of item.guards) if (!rules.guards?.[guard]) problems.push(`${where} uses undeclared guard "${guard}".`);
-    if (item.effect && !code.effects?.[item.effect]) problems.push(`Effect "${item.effect}" has no code.`);
+    for (const guard of item.guards) if (!Object.hasOwn(rules.guards ?? {}, guard) || !rules.guards?.[guard]) problems.push(`${where} uses undeclared guard "${guard}".`);
+    if (item.effect && !hasImplementation(code.effects, item.effect)) problems.push(`Effect "${item.effect}" has no code.`);
   }
-  for (const guard of Object.keys(rules.guards ?? {})) if (!code.guards?.[guard]) problems.push(`Guard "${guard}" has no code.`);
+  for (const guard of Object.keys(rules.guards ?? {})) if (!hasImplementation(code.guards, guard)) problems.push(`Guard "${guard}" has no code.`);
   for (const type of events.keys()) if (!manifest.transitions.some((item) => item.event === type)) problems.push(`Event ${type} isn't handled by any state.`);
   if (problems.length) throw new Error(`defineMachine("${rules.name}"):\n- ${[...new Set(problems)].join("\n- ")}`);
 }
@@ -1830,9 +1842,11 @@ function linkProblems(machines: Manifest[]): string[] {
       for (const { machine: target, event } of item.sends)
         if (!byName.has(target)) problems.push(`${where} sends to "${target}", which isn't defined.`);
         else if (!takes(byName.get(target)!, machine.name, event)) problems.push(`${where} sends ${event} to ${target}, which doesn't take it from ${machine.name}.`);
+        else if (!byName.get(target)!.transitions.some((step) => step.from !== "start" && step.event === event))
+          problems.push(`${where} sends ${event} to ${target}, which only takes it at start: a send needs an existing row.`);
     }
     for (const { type, from } of machine.events) {
-      if (from === "server" || from in machine.callers) continue;
+      if (from === "server" || Object.hasOwn(machine.callers, from)) continue;
       const sender = byName.get(from);
       // `birth` starts every machine on the new row's table, so a `creates` naming any machine on this one's table sends this one the event too.
       const sent = sender?.transitions.some(

@@ -331,11 +331,11 @@ export const part = defineMachine(
     name: "part",
     table: "parts",
     events: { kit: { MADE: {} } },
-    guards: { inStock: "The kit is empty." },
-    states: { start: { on: { MADE: { to: "made", guard: "inStock", effect: "charge" } } }, made: {} },
+    guards: { inStock: "The kit is empty.", unmade: "The part is already made." },
+    states: { start: { on: { MADE: { to: "made", guard: "inStock", effect: "charge" } } }, made: { on: { MADE: { guard: "unmade" } } } },
   },
   {
-    guards: { inStock: async (ctx, { row }) => (await ctx.db.get("kits", row.kitId))?.name !== "empty" },
+    guards: { unmade: () => false, inStock: async (ctx, { row }) => (await ctx.db.get("kits", row.kitId))?.name !== "empty" },
     effects: {
       // Writes a charge, then a flaky part's card is declined.
       charge: async (ctx, { row }) => {
