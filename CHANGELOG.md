@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A machine now fails to load if it relies on an inherited JavaScript
+  method for a missing rule or implementation, lists the same creation
+  twice in a step, or sends an event the receiver takes only at start.
+- A timer that stays in its state needs an effect to move its deadline
+  unless it has `after`. The definition check now catches a missing effect.
+- The worker, `listFailingTimers` and `retryFailingTimers` include failures
+  beyond the first 1,000, even when earlier failures belong to other timers.
+  Direct callers of the component's `failingTimers` pass `paginationOpts`
+  and receive a page. The catalog's API stays the same.
+
 - A timer whose deadline is below zero, or `-0`, fires at once. Before, the
   loop never found it, so it was never delivered.
 - `defineMachine` refuses two timers in one state that share an `at` field.
