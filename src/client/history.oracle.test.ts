@@ -195,7 +195,8 @@ const common = { resolve: resolveHistory, model: predictHistory, driver: driveHi
 oracleProperty<History, Snapshot[], Plan>({
   ...common,
   id: "history-pages-preserve-every-fact",
-  owns: ["src/component/lib.ts#record", "src/component/lib.ts#list", "src/client/machine.ts#listHistory"],
+  // The gap runner treats Convex registration and the nested handler as separate functions.
+  owns: ["src/component/lib.ts#handler", "src/component/lib.ts#record", "src/component/lib.ts#list", "src/client/machine.ts#listHistory"],
   law: {
     statement: "For every write, concatenating pages returns all and only that machine and subject's facts in the requested order, oldest first by default.",
     authority: "README.md History, listHistory and src/component/lib.test.ts record and list.",
@@ -220,7 +221,7 @@ oracleProperty<History, Snapshot[], Plan>({
 oracleProperty<History, Snapshot[], Plan>({
   ...common,
   id: "history-prunes-oldest-first-globally",
-  owns: ["src/component/lib.ts#prune", "src/client/machine.ts#pruneHistory", "src/component/lib.ts#record", "src/component/lib.ts#list"],
+  owns: ["src/component/lib.ts#handler", "src/component/lib.ts#prune", "src/client/machine.ts#pruneHistory", "src/component/lib.ts#record", "src/component/lib.ts#list"],
   law: {
     statement: "For every prune, delete the oldest 500 or fewer facts strictly before the cutoff across every subject, report the count and a full batch, and reject NaN without deleting.",
     authority: "pruneHistory API in machine.ts, machine.test.ts bounded pruning and src/component/lib.test.ts NaN regression.",

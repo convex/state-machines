@@ -63,29 +63,29 @@ const acceptInvalid = (law: string) => ({
 });
 
 const names = ["constructor", "toString", "valueOf", "hasOwnProperty", "ordinary"];
-const slots = ["caller", "guard", "guard declaration", "effect", "state", "sender"] as const;
+const slots = ["caller", "role events", "guard", "guard declaration", "guard list", "effect", "state", "sender"] as const;
 type Binding = { name: string; slot: typeof slots[number]; supplied: boolean };
 
 // Pass plain JS shapes at the public boundary so a type error can't mask
 // a missing runtime check. Supplying the same name is the positive control.
 function loadBinding({ name, slot, supplied }: Binding) {
   const entry = (value: unknown) => supplied ? { [name]: value } : {};
-  const role = slot === "caller" || slot === "sender";
-  const guarded = slot === "guard" || slot === "guard declaration";
+  const role = slot === "caller" || slot === "sender" || slot === "role events";
+  const guarded = slot === "guard" || slot === "guard declaration" || slot === "guard list";
   const to = slot === "state" ? name : "done";
   const tables = defineSchema({ jobs: defineTable({ state: v.union(v.object({ kind: v.literal("live") }), v.object({ kind: v.literal(to) })) }) });
   const rules = {
     ...base,
-    callers: role && (slot === "caller" || supplied) ? { [name]: "Denied" } : {},
-    events: { [role ? name : "server"]: { OPEN: {}, CLOSE: {} } },
-    guards: slot === "guard declaration" ? entry("Busy") : guarded ? { [name]: "Busy" } : {},
+    callers: role && (slot !== "sender" || supplied) ? { [name]: "Denied" } : {},
+    events: { [role && (slot !== "role events" || supplied) ? name : "server"]: { OPEN: {}, CLOSE: {} } },
+    guards: slot === "guard list" && !supplied ? undefined : slot === "guard declaration" ? entry("Busy") : guarded ? { [name]: "Busy" } : {},
     states: {
       start,
       live: { on: { CLOSE: { to, ...(guarded && { guard: name }), ...(slot === "effect" && { effect: name }) } } },
       ...(slot === "state" ? entry({}) : { done: {} }),
     },
   };
-  const code = { callers: entry(accept), guards: slot === "guard declaration" ? { [name]: accept } : entry(accept), effects: entry(finish) };
+  const code = { callers: slot === "role events" ? { [name]: accept } : entry(accept), guards: guarded && slot !== "guard" ? { [name]: accept } : entry(accept), effects: entry(finish) };
   const job = defineMachine(tables, rules as never, code as never);
   return defineMachines(tables, [job] as never);
 }
@@ -107,8 +107,8 @@ oracleProperty<Binding, boolean>({
   calibrations: [acceptInvalid("app bindings")],
 });
 
-type Destination = { atBirth: boolean; existing: boolean; policy: "rollback" | "ignore" };
-function loadSend({ atBirth, existing, policy }: Destination) {
+type Destination = { resolver: boolean; atBirth: boolean; existing: boolean; policy: "rollback" | "ignore" };
+function loadSend({ atBirth, existing, policy, resolver }: Destination) {
   const tables = defineSchema({ orders: defineTable({ state }), jobs: defineTable({ state }) });
   const job = defineMachine(tables, {
     ...base, events: { ...base.events, order: { ASK: {} } },
@@ -120,7 +120,7 @@ function loadSend({ atBirth, existing, policy }: Destination) {
   const sends = [{ machine: "job", event: "ASK", onRefused: policy }];
   const order = defineMachine(tables, {
     ...base, name: "order", table: "orders", states: { start, live: { on: { CLOSE: { sends } } }, done: {} },
-  } as never, { links: { "job.ASK": () => [] } } as never);
+  } as never, { links: resolver ? { "job.ASK": () => [] } : {} } as never);
   const ref = makeFunctionReference("machines:deliverEvent");
   return defineMachines(tables, [order, job] as never, { functions: { deliverEvent: ref, findDueTimers: ref, deliverDueTimers: ref } } as never);
 }
@@ -129,23 +129,23 @@ oracleProperty<Destination, boolean>({
   id: "definitions-send-to-existing-rows",
   owns: ["src/client/machine.ts#linkProblems", "src/client/machine.ts#check"],
   law: {
-    statement: "For every send, an existing state must take the event from its sender, whether or not start also takes it.",
+    statement: "For every send, the sender must supply a link resolver and an existing state must take the event from its sender, whether or not start also takes it.",
     authority: "README.md Links and API, sends target an existing row by ID.",
     limits: "One link with the right sender. Actual row state and guard results are runtime decisions.",
   },
   histories: {
-    enumerated: (["rollback", "ignore"] as const).flatMap(policy => [true, false].flatMap(atBirth => [false, true].map(existing => ({ policy, atBirth, existing })))),
+    enumerated: (["rollback", "ignore"] as const).flatMap(policy => [true, false].flatMap(atBirth => [false, true].map(existing => ({ policy, atBirth, existing, resolver: true })))).concat([{ policy: "rollback", atBirth: false, existing: true, resolver: false }]),
     states: ["birth only", "both", "existing only", "neither"],
   },
   reached: p => [p.atBirth ? (p.existing ? "both" : "birth only") : (p.existing ? "existing only" : "neither")],
   label: p => JSON.stringify(p),
-  model: p => p.existing,
+  model: p => p.existing && p.resolver,
   driver: (p, observe) => observeDefinition(observe, "ASK", () => loadSend(p)),
   check: checkLoad("existing receiver"),
   calibrations: [acceptInvalid("existing receiver")],
 });
 
-type Creation = { machine: string; event: string };
+type Creation = { machine: string | undefined; event: string | undefined };
 const first = { machine: "job", event: "OPEN" };
 const other = { machine: "order", event: "OPEN" };
 const unique = [first, other, { machine: "job", event: "BEGIN" }];
@@ -155,20 +155,22 @@ oracleProperty<Creation[], boolean>({
   id: "definitions-create-once-per-pair",
   owns: ["src/client/machine.ts#check"],
   law: {
-    statement: "For every transition, each machine and birth event can occur only once in creates.",
+    statement: "For every transition, each creates entry names a machine and birth event, and that pair can occur only once.",
     authority: "README.md API and Transition.creates in machine.ts, one or more rows per declaration.",
     limits: "One transition, up to eight declarations. Resolving the targets belongs to defineMachines.",
   },
   histories: {
-    arbitrary: fc.array(fc.record({ machine: fc.constantFrom("job", "order", "bill"), event: fc.constantFrom("OPEN", "BEGIN", "NEW") }), { maxLength: 8 }),
-    runs: 100, fixedSeeds: [20261214], bases: 1, states: ["duplicate", "distinct"],
+    arbitrary: fc.array(fc.record({ machine: fc.constantFrom("job", "order", "bill", undefined), event: fc.constantFrom("OPEN", "BEGIN", "NEW", undefined) }), { maxLength: 8 }),
+    runs: 100, fixedSeeds: [20261214], bases: 1, states: ["duplicate", "distinct", "incomplete"],
     constructed: [
       { name: "separated duplicate", enters: ["duplicate"], build: () => [...unique, { ...first }] },
+      { name: "no machine", enters: ["incomplete"], build: () => [{ machine: undefined, event: "OPEN" }] },
+      { name: "no event", enters: ["incomplete"], build: () => [{ machine: "job", event: undefined }] },
       { name: "shared halves", enters: ["distinct"], build: () => unique },
     ],
   },
-  reached: (_p, _trace, valid) => [valid ? "distinct" : "duplicate"],
-  model: pairs => new Set(pairs.map(({ machine, event }) => JSON.stringify([machine, event]))).size === pairs.length,
+  reached: (pairs, _trace, valid) => [valid ? "distinct" : pairs.some(p => !p.machine || !p.event) ? "incomplete" : "duplicate"],
+  model: pairs => pairs.every(p => p.machine !== undefined && p.event !== undefined) && new Set(pairs.map(({ machine, event }) => JSON.stringify([machine, event]))).size === pairs.length,
   driver: (creates, observe) => observeDefinition(observe, "CLOSE", () => defineMachine(schema, {
     ...base, states: { start, live: { on: { CLOSE: { to: "done", effect: "finish", creates } } }, done: {} },
   } as never, { effects: { finish } } as never)),

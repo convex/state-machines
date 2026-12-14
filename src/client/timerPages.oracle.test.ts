@@ -71,7 +71,7 @@ function predictRetries({ old, filter }: Plan) {
 async function driveRetries({ old, filter }: Plan, observe: (name: string, value: unknown) => void) {
   vi.useFakeTimers({ now: dueAt });
   try {
-    const t = convexTest(schema, modules);
+    const t = convexTest({ schema, modules, transactionLimits: true });
     register(t);
     const id = await t.run(ctx => ctx.db.insert("jobs", { name: last, mode: "broken", state: { kind: "waiting", dueBy: dueAt } }));
     await (t as unknown as Component).runInComponent("stateMachines", async ({ db }) => {
@@ -104,7 +104,8 @@ async function driveRetries({ old, filter }: Plan, observe: (name: string, value
 
 oracleProperty<Table, ReturnType<typeof predictRetries>, Plan>({
   id: "timers-failure-pages",
-  owns: ["src/client/machine.ts#listFailingTimers", "src/client/machine.ts#findDueTimers", "src/client/machine.ts#retryFailingTimers", "src/component/lib.ts#failingTimers", "src/component/lib.ts#retryTimers"],
+  // The gap runner treats Convex registration and the nested handler as separate functions.
+  owns: ["src/component/lib.ts#handler", "src/client/machine.ts#listFailingTimers", "src/client/machine.ts#findDueTimers", "src/client/machine.ts#retryFailingTimers", "src/component/lib.ts#failingTimers", "src/component/lib.ts#retryTimers"],
   law: {
     statement: "For every failure table, listing, waiting for backoff and clearing exactly the matching failures include records on every page.",
     authority: "README.md Timers, listFailingTimers and retryFailingTimers. The timers oracle's delivery and retry laws.",
