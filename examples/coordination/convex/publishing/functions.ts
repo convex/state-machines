@@ -32,7 +32,9 @@ export const editRevision = mutation({
 async function writeDraft(ctx: MutationCtx, revisionId: Id<"revisions">, title: string, body: string) {
   const row = await ctx.db.get("revisions", revisionId);
   if (row?.state.kind !== "draft") throw new ConvexError({ code: "NOT_A_DRAFT", message: "Only a draft can be edited." });
-  await ctx.db.patch("revisions", revisionId, { title, body });
+  await ctx.db.patch("revisions", revisionId, {
+    title, body, contentVersion: row.contentVersion + 1,
+  });
 }
 
 // EDIT hands back the revision it started.
@@ -44,9 +46,35 @@ export const sendToPost = mutation({
   },
 });
 
+// This example lets anyone review a draft. In an app, check access before
+// returning its text and again before comparing versions in submitReviewed.
+export const readDraft = query({
+  args: { revisionId: v.id("revisions") },
+  handler: async (ctx, { revisionId }) => {
+    const row = await ctx.db.get("revisions", revisionId);
+    if (row?.state.kind !== "draft") return null;
+    return { title: row.title, body: row.body, contentVersion: row.contentVersion };
+  },
+});
+
+export const submitReviewed = mutation({
+  args: { revisionId: v.id("revisions"), expectedVersion: v.number() },
+  handler: async (ctx, { revisionId, expectedVersion }) => {
+    const draft = await ctx.db.get("revisions", revisionId);
+    if (!draft) throw new Error("Draft not found");
+    if (draft.contentVersion !== expectedVersion) {
+      return { status: "stale" as const };
+    }
+    return await revision.trySend(ctx, revisionId, { type: "SUBMIT" });
+  },
+});
+
 export const sendToRevision = mutation({
   args: { revisionId: v.id("revisions"), event: revision.events.anyone },
-  handler: async (ctx, { revisionId, event }) => await revision.send(ctx, revisionId, event),
+  handler: async (ctx, { revisionId, event }) => {
+    if (event.type === "SUBMIT") throw new ConvexError({ code: "VERSION_REQUIRED", message: "Use submitReviewed with the version you read." });
+    return await revision.send(ctx, revisionId, event);
+  },
 });
 
 export const revisionSteps = query({

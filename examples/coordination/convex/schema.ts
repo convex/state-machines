@@ -56,6 +56,7 @@ export default defineSchema({
     state: postState,
   }),
   revisions: defineTable({
+    contentVersion: v.number(),
     postId: v.id("posts"),
     number: v.number(),
     // The content is app data. Nothing stops an edit after publishing except
