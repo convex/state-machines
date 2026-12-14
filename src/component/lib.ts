@@ -6,8 +6,6 @@ import { mutation, query } from "./_generated/server.js";
 import schema, { entry, fact, failure, TIMER_WORKER } from "./schema.js";
 
 const PRUNE_BATCH = 500;
-// More than the loop lets fail on one timer before it stops scanning it, across a few timers.
-const FAILURES_READ = 1_000;
 const MINUTE = 60_000;
 // 1, 5, 25 minutes, about 2 hours, then every 6 hours: a fix deployed meanwhile heals the row at its next try.
 const backoff = (attempts: number) => Math.min(MINUTE * 5 ** (attempts - 1), 360 * MINUTE);
@@ -84,37 +82,41 @@ export const timerResolved = mutation({
   },
 });
 
-/** Every timer failing now, up to 1,000: what the loop skips, and an operator's list. */
+/** The timers failing now, a page at a time: what the loop skips, and an operator's list. Read pages until `isDone`: a table with more rows than one read allows would otherwise lose the rest. */
 export const failingTimers = query({
-  args: {},
-  returns: v.array(failureRow),
-  handler: async (ctx) =>
-    (await ctx.db.query("failures").take(FAILURES_READ)).map(({ machine, subject, state, event, dueAt, error, attempts, retryAt }) => ({ machine, subject, state, event, dueAt, error, attempts, retryAt })),
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(failureRow),
+  handler: async (ctx, { paginationOpts }) => {
+    const result = await paginator(ctx.db, schema).query("failures").paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ machine, subject, state, event, dueAt, error, attempts, retryAt }) => ({ machine, subject, state, event, dueAt, error, attempts, retryAt })) };
+  },
 });
 
 /**
  * Forgets the failures of a machine's timer in a state (or in any state, all
  * of a machine's state's, all of a machine's, or every one), so the loop tries
- * those rows at once. Returns how many.
+ * those rows at once. Returns the number cleared.
  */
 export const retryTimers = mutation({
   args: { machine: v.optional(v.string()), state: v.optional(v.string()), event: v.optional(v.string()) },
   returns: v.number(),
   handler: async (ctx, { machine, state, event }) => {
-    const rows =
-      machine === undefined
-        ? await ctx.db.query("failures").take(FAILURES_READ)
-        : await ctx.db
-            .query("failures")
-            .withIndex("by_event", (q) => {
-              const byMachine = q.eq("machine", machine);
-              if (state === undefined) return byMachine;
-              return event === undefined ? byMachine.eq("state", state) : byMachine.eq("state", state).eq("event", event);
-            })
-            .take(FAILURES_READ);
-    const matching = rows.filter((row) => (state === undefined || row.state === state) && (event === undefined || row.event === event));
-    for (const row of matching) await ctx.db.delete("failures", row._id);
-    return matching.length;
+    // Use the longest available prefix, then scan it once. A full page
+    // of other events can precede the first match.
+    const failures = ctx.db.query("failures").withIndex("by_event", (q) => {
+      if (machine === undefined) return q;
+      const byMachine = q.eq("machine", machine);
+      if (state === undefined) return byMachine;
+      return event === undefined ? byMachine.eq("state", state) : byMachine.eq("state", state).eq("event", event);
+    });
+    let retried = 0;
+    for await (const row of failures) {
+      if (state !== undefined && row.state !== state) continue;
+      if (event !== undefined && row.event !== event) continue;
+      await ctx.db.delete("failures", row._id);
+      retried++;
+    }
+    return retried;
   },
 });
 
