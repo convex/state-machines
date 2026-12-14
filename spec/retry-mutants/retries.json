@@ -1,0 +1,34 @@
+[
+  {
+    "id": "carry",
+    "source": "src/component/lib.ts",
+    "find": "(known?.dueAt === dueAt ? known.attempts : 0) + 1",
+    "replace": "(known?.attempts ?? 0) + 1",
+    "intent": "Carry the old count over on deadline changes",
+    "author": "local timer regression checks"
+  },
+  {
+    "id": "reset",
+    "source": "src/component/lib.ts",
+    "find": "(known?.dueAt === dueAt ? known.attempts : 0) + 1",
+    "replace": "1",
+    "intent": "Forget earlier failures of the same deadline",
+    "author": "local timer regression checks"
+  },
+  {
+    "id": "later",
+    "source": "src/component/lib.ts",
+    "find": "(known?.dueAt === dueAt ? known.attempts : 0) + 1",
+    "replace": "(known && known.dueAt >= dueAt ? known.attempts : 0) + 1",
+    "intent": "Reset only when the deadline moves later",
+    "author": "local timer regression checks"
+  },
+  {
+    "id": "earlier",
+    "source": "src/component/lib.ts",
+    "find": "(known?.dueAt === dueAt ? known.attempts : 0) + 1",
+    "replace": "(known && known.dueAt <= dueAt ? known.attempts : 0) + 1",
+    "intent": "Reset only when the deadline moves earlier",
+    "author": "local timer regression checks"
+  }
+]
