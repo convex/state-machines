@@ -2071,6 +2071,9 @@ describe("jobs", () => {
     const start = (rule: object) => ({ states: { start: { on: { MAKE: { to: "gone", ...rule } } }, here: {}, gone: {} } });
     expect(defineThing(start({ job: "charge" }))).toContain('Job "charge" has no code in `jobs`.');
     expect(defineThing(start({ job: "constructor" }), { callers: { anyone: () => true }, jobs: {} })).toContain('Job "constructor" has no code in `jobs`.');
+    expect(defineThing(start({ job: "charge" }), { callers: { anyone: () => true }, jobs: null })).toContain('Job "charge" has no code in `jobs`.');
+    expect(defineThing(start({ job: "charge" }), { callers: { anyone: () => true }, jobs: { charge: true } })).toContain('Job "charge" has no code in `jobs`.');
+    expect(defineThing(start({ job: "constructor" }), { callers: { anyone: () => true }, jobs: { constructor: () => {} } })).toBe("");
     expect(defineThing(start({ job: [] }))).toContain('has an empty `job` list');
     expect(defineThing(start({ job: "" }))).toContain('has job ""');
     expect(defineThing(start({ job: "bad-name" }))).toContain('has job "bad-name"');

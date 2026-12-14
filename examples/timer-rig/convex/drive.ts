@@ -7,6 +7,7 @@ import {
   query,
 } from "./_generated/server";
 import { mutation } from "./functions";
+import type { machines } from "./machines";
 import { order, relay } from "./order";
 
 // Functions to drive the shop from `npx convex run` and scripts/, and read
@@ -254,8 +255,8 @@ export const results = query({
 
 export const failures = query({
   args: {},
-  handler: async (ctx) =>
-    await ctx.runQuery(components.stateMachines.lib.failingTimers, {}),
+  handler: (ctx): ReturnType<typeof machines.listFailingTimers> =>
+    ctx.runQuery(internal.machines.listFailingTimers, {}),
 });
 
 // A chain of relays, the first armed, `hops` more each sending HOP on to the next, the last arming itself.

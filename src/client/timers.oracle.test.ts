@@ -1141,7 +1141,9 @@ const histories = (needed: State[], constructed: ReturnType<typeof scenario>[], 
 oracleProperty<History, Expected, Plan>({
   ...common,
   id: "timers-fire-at-or-after-their-deadline-once",
+  // The gap runner treats Convex registration and the nested handler as separate functions.
   owns: [
+    "src/component/lib.ts#handler",
     "src/client/machine.ts#defineMachines",
     "src/client/machine.ts#wake",
     "src/client/machine.ts#pingWorker",
