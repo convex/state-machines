@@ -23,6 +23,8 @@ The great thing about doing this on Convex is that the states live right in your
 - **Asking is free.** `inspect` runs the same decision as `send` without writing, in a query, so a page can show what you can do next, and why not, reactively.
 - **A timer is a deadline in its state.** One loop, on the [Batch Worker](https://github.com/convex/batch-worker#readme) the library's component brings with it, finds the rows whose deadline has passed, through an index, and sends each its event. With no deadline pending, nothing runs at all.
 
+[What if a person edits a form while an agent is thinking?](#when-a-person-and-an-agent-edit-the-same-form) See also [Patterns](#patterns) and the [FAQ](#faq).
+
 ## Install
 
 It isn't on npm yet, so install it from GitHub (you need access to the repository):
@@ -377,6 +379,38 @@ drawStateDiagram(manifest, all?), drawLinkedDiagram(manifests), explainTransitio
 - **Calling an outside service.** A step is one mutation, so its effect schedules an action, the state says the call is out (`building`), and the action reports back through an internal mutation as a `server` event (Let's Build It's `projects.report`).
 - **Two independent things on one row.** Give each its own machine on its own field (`paymentState`, `fulfillmentState`), both born by the same event. Each draws its own diagram.
 
+### When a person and an agent edit the same form
+
+An agent reads a draft. While it's deciding whether to submit it, you change the title. It's still a draft, so `SUBMIT` can succeed with a title the agent never saw.
+
+The [publishing example](examples/coordination/convex/publishing/functions.ts) keeps the title and body beside `state`. Comparing the whole state, as the [booking example](examples/coordination/convex/booking/functions.ts) does, would miss a change to either field.
+
+If the agent has to review the exact text it submits, add a `contentVersion: v.number()` field to the [revisions table](examples/coordination/convex/schema.ts). Set it to zero when you [create a revision](examples/coordination/convex/publishing/post.ts). If you already have revisions, backfill the field before making it required.
+
+In every mutation that edits the text, read the draft and bump the version in the same write, even if the edit puts the old title back.
+
+```ts
+// In writeDraft, after checking the caller and that the row is still a draft
+await ctx.db.patch("revisions", revisionId, {
+  title, body, contentVersion: row.contentVersion + 1,
+});
+```
+
+Return the version alongside the text in the query the agent reads. Have the tool pass that same number back as a required argument (`expectedVersion: v.number()`) to your submit mutation. After checking the caller's access, compare it and send the event in that same mutation.
+
+```ts
+const draft = await ctx.db.get("revisions", revisionId);
+if (!draft) throw new Error("Draft not found");
+if (draft.contentVersion !== expectedVersion) {
+  return { status: "stale" as const };
+}
+return await revision.trySend(ctx, revisionId, { type: "SUBMIT" });
+```
+
+On `stale`, read the draft again and decide whether to submit the new text. Retrying with the latest number alone would submit the unseen title. Give the agent only the checked endpoint. If two people can overwrite each other's text, use the same check on save.
+
+This counter belongs to your app. It covers the text. If the decision also depends on another row, such as stock at a warehouse, check that condition in a guard when the event runs.
+
 ## FAQ
 
 **What happens to rows when I change a machine?**
@@ -419,13 +453,25 @@ With a migration, like any Convex data ([the migrations component](https://www.c
 - It needs to go: `purge(ctx, id, { force: true })` deletes it from any state, its deadlines with it, and records that it was forced.
 
 **Do two events on one row conflict?**
-They queue. Each step reads and writes its row, so Convex runs them one after the other, retrying the second. Events on different rows don't touch each other, unless a guard reads a row the other writes, like an account's credits. Within one mutation, await each `send` in turn.
+Convex can retry a mutation if a row it read changed while it ran. A query you ran 20 seconds earlier is a separate transaction. `send` checks the row as it is now. If you need to know whether it changed since you read it, see [the shared form pattern](#when-a-person-and-an-agent-edit-the-same-form). Within one mutation, await each `send` in turn.
+
+**Can the UI and a chat tool use the same transitions?**
+Yes. Call `inspect(ctx, id)` in a query for the caller. It returns `null` if the row is missing or none of their roles apply. An event with required input can show `needs_input`. Try [`inspect(ctx, id, [event])`](examples/business/convex/order/order.test.ts) to check its guards. The endpoint's version check runs separately, so the tool can get `stale` even after seeing `allowed: true`. When you call `trySend`, it checks the caller and guards again and returns ordinary refusals with reasons. An effect or a rollback link can still throw.
+
+**How does the agent know what I changed?**
+A subscribed UI sees saved edits. An agent already thinking about an earlier result needs fresh input. Have the host [subscribe to a query](https://docs.convex.dev/client/javascript) and pass changes to the agent, or have the agent read again before its next decision. If it only needs to know which fields changed, store a short summary such as “Shipping changed to pickup” with the edit. Return only what that caller may see. A direct patch to a plain field won't appear in machine history.
+
+**Can I test a guard without a database?**
+Yes. In the [booking example](examples/coordination/convex/booking/booking.ts), the guard reads capacity and counts the places taken. You can pass those two numbers to a plain function and test the last free place and a full slot without seeding any rows. Keep a `convex-test` case for which bookings count.
+
+**How do I reset several fields when the shipping method changes?**
+If pickup always drops the shipping address and quote, keep those fields in the delivery member of one state union. The effect returns the whole pickup state, so both fields disappear together. For independent lifecycles, [put two machines on the same row](examples/coordination/convex/kyc/parallel.ts). A [rollback link](examples/business/convex/order/fulfillment.ts) can make both steps succeed or fail together. Links run in order, so a later one can see earlier writes. They carry the event name and sender reference. Read any extra data from the sender's row.
 
 **What does it cost?**
 A step is your own mutation, plus one call to the component when history is on. A deadline is a field on the row, so reading it costs nothing extra, and the timers' loop runs only while a deadline is due: one query and one mutation per 25 rows, then it sleeps. `inspect` is a query that runs the guards, so it reads what they read. An `ignore` link runs its receiver as a nested mutation.
 
 **What does history keep?**
-For each step: the event's name, the state before and after, who sent it (a role, `server`, a timer, or the row that linked it), and why a refusal or an ignored link happened. Not the event's payload, so nothing a user typed ends up in it. Prune it with `pruneHistory`, or turn it off per machine.
+For each recorded step you get the event name, the previous and next state kinds, the time and the sender (a role, `server`, a timer or a linked row). An ignored link can also record why the receiver refused it. History leaves out event payloads and snapshots of the row. Prune it with `pruneHistory`, or turn it off per machine.
 
 **Where does auth go?**
 In your app, as roles. Each role's check gets `ctx.auth` and the row, and runs before any guard. The component never sees auth: history records the role's name.

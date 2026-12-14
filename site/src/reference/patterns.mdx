@@ -10,3 +10,35 @@
 - **Suspend and restore.** Keep the state to go back to in the suspended state's data, and give the restoring event a guarded list, one guard per state it can return to.
 - **Calling an outside service.** A step is one mutation, so its effect schedules an action, the state says the call is out (`building`), and the action reports back through an internal mutation as a `server` event (Let's Build It's `projects.report`).
 - **Two independent things on one row.** Give each its own machine on its own field (`paymentState`, `fulfillmentState`), both born by the same event. Each draws its own diagram.
+
+### When a person and an agent edit the same form
+
+An agent reads a draft. While it's deciding whether to submit it, you change the title. It's still a draft, so `SUBMIT` can succeed with a title the agent never saw.
+
+The [publishing example](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/publishing/functions.ts) keeps the title and body beside `state`. Comparing the whole state, as the [booking example](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/booking/functions.ts) does, would miss a change to either field.
+
+If the agent has to review the exact text it submits, add a `contentVersion: v.number()` field to the [revisions table](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/schema.ts). Set it to zero when you [create a revision](https://github.com/convex/state-machines/blob/main/examples/coordination/convex/publishing/post.ts). If you already have revisions, backfill the field before making it required.
+
+In every mutation that edits the text, read the draft and bump the version in the same write, even if the edit puts the old title back.
+
+```ts
+// In writeDraft, after checking the caller and that the row is still a draft
+await ctx.db.patch("revisions", revisionId, {
+  title, body, contentVersion: row.contentVersion + 1,
+});
+```
+
+Return the version alongside the text in the query the agent reads. Have the tool pass that same number back as a required argument (`expectedVersion: v.number()`) to your submit mutation. After checking the caller's access, compare it and send the event in that same mutation.
+
+```ts
+const draft = await ctx.db.get("revisions", revisionId);
+if (!draft) throw new Error("Draft not found");
+if (draft.contentVersion !== expectedVersion) {
+  return { status: "stale" as const };
+}
+return await revision.trySend(ctx, revisionId, { type: "SUBMIT" });
+```
+
+On `stale`, read the draft again and decide whether to submit the new text. Retrying with the latest number alone would submit the unseen title. Give the agent only the checked endpoint. If two people can overwrite each other's text, use the same check on save.
+
+This counter belongs to your app. It covers the text. If the decision also depends on another row, such as stock at a warehouse, check that condition in a guard when the event runs.
