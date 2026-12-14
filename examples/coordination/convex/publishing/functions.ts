@@ -33,7 +33,7 @@ async function writeDraft(ctx: MutationCtx, revisionId: Id<"revisions">, title: 
   const row = await ctx.db.get("revisions", revisionId);
   if (row?.state.kind !== "draft") throw new ConvexError({ code: "NOT_A_DRAFT", message: "Only a draft can be edited." });
   await ctx.db.patch("revisions", revisionId, {
-    title, body, contentVersion: row.contentVersion + 1,
+    title, body, contentVersion: (row.contentVersion ?? 0) + 1,
   });
 }
 
@@ -53,7 +53,7 @@ export const readDraft = query({
   handler: async (ctx, { revisionId }) => {
     const row = await ctx.db.get("revisions", revisionId);
     if (row?.state.kind !== "draft") return null;
-    return { title: row.title, body: row.body, contentVersion: row.contentVersion };
+    return { title: row.title, body: row.body, contentVersion: row.contentVersion ?? 0 };
   },
 });
 
@@ -62,7 +62,7 @@ export const submitReviewed = mutation({
   handler: async (ctx, { revisionId, expectedVersion }) => {
     const draft = await ctx.db.get("revisions", revisionId);
     if (!draft) throw new Error("Draft not found");
-    if (draft.contentVersion !== expectedVersion) {
+    if ((draft.contentVersion ?? 0) !== expectedVersion) {
       return { status: "stale" as const };
     }
     return await revision.trySend(ctx, revisionId, { type: "SUBMIT" });

@@ -80,6 +80,22 @@ describe("reviewing a shared draft", () => {
     expect(await listHistoryOf(t, "revision", revisionId)).toHaveLength(history.length + 1);
   });
 
+  test("the first review of an untouched older draft can submit version zero", async () => {
+    const { t, first: revisionId } = await setup();
+    await t.run((ctx) => ctx.db.patch("revisions", revisionId, { contentVersion: undefined }));
+    expect(await t.mutation(f.submitReviewed, { revisionId, expectedVersion: 0 })).toMatchObject({ status: "done", to: "in_review" });
+  });
+
+  test("a draft saved before versioning starts at zero and the first edit expires its review", async () => {
+    const { t, first: revisionId } = await setup();
+    await t.run((ctx) => ctx.db.patch("revisions", revisionId, { contentVersion: undefined }));
+    const read = () => t.query(f.readDraft, { revisionId });
+    expect(await read()).toMatchObject({ contentVersion: 0 });
+    await t.mutation(f.editRevision, { revisionId, title: "Changed", body: "First draft." });
+    expect(await read()).toMatchObject({ contentVersion: 1 });
+    expect(await t.mutation(f.submitReviewed, { revisionId, expectedVersion: 0 })).toEqual({ status: "stale" });
+  });
+
   test("the general event endpoint cannot submit without a version", async () => {
     const p = await setup();
     expect(await codeOf(p.toRevision(p.first, SUBMIT))).toBe("VERSION_REQUIRED");

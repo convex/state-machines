@@ -385,14 +385,14 @@ An agent reads a draft. While it's deciding whether to submit it, you change the
 
 The [publishing example](examples/coordination/convex/publishing/functions.ts) keeps the title and body beside `state`. Comparing the whole state, as the [booking example](examples/coordination/convex/booking/functions.ts) does, would miss a change to either field.
 
-If the agent has to review the exact text it submits, add a `contentVersion: v.number()` field to the [revisions table](examples/coordination/convex/schema.ts). Set it to zero when you [create a revision](examples/coordination/convex/publishing/post.ts). If you already have revisions, backfill the field before making it required.
+If the agent has to review the exact text it submits, add a `contentVersion: v.optional(v.number())` field to the [revisions table](examples/coordination/convex/schema.ts). Set it to zero when you [create a revision](examples/coordination/convex/publishing/post.ts). Treat a missing version on older revisions as zero when reading, editing or submitting. If you want to make the field required later, backfill it first.
 
 In every mutation that edits the text, read the draft and bump the version in the same write, even if the edit puts the old title back.
 
 ```ts
 // In writeDraft, after checking access and that the row is still a draft
 await ctx.db.patch("revisions", revisionId, {
-  title, body, contentVersion: row.contentVersion + 1,
+  title, body, contentVersion: (row.contentVersion ?? 0) + 1,
 });
 ```
 
@@ -401,7 +401,7 @@ In the example, `readDraft` returns the text and its version together. The tool 
 ```ts
 const draft = await ctx.db.get("revisions", revisionId);
 if (!draft) throw new Error("Draft not found");
-if (draft.contentVersion !== expectedVersion) {
+if ((draft.contentVersion ?? 0) !== expectedVersion) {
   return { status: "stale" as const };
 }
 return await revision.trySend(ctx, revisionId, { type: "SUBMIT" });

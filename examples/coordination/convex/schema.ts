@@ -56,7 +56,8 @@ export default defineSchema({
     state: postState,
   }),
   revisions: defineTable({
-    contentVersion: v.number(),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- revisions saved before versioning can lack this field in any state. Their text starts at version zero.
+    contentVersion: v.optional(v.number()),
     postId: v.id("posts"),
     number: v.number(),
     // The content is app data. Nothing stops an edit after publishing except
