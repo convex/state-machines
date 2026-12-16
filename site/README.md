@@ -2,8 +2,7 @@
 
 Traditional step-by-step documentation for `@convex-dev/state-machines`, styled
 as a chalkboard, with inline statecharts drawn by the real viewer (page 1's with
-made-up orders moving through it), reference pages, and a live playground. Early and unlisted:
-https://convex-state-machines-docs.mikeysee.workers.dev
+made-up orders moving through it), reference pages, and a live playground.
 
 - `src/guide/`: six numbered guide pages (`01-overview.mdx` through `06-viewer.mdx`),
   shared `DocsLayout.tsx`, `Guide.tsx`, and inline `Figure.tsx` components drawn by
@@ -32,27 +31,59 @@ https://convex-state-machines-docs.mikeysee.workers.dev
 - `src/intro/`: the loading intro (4 Dec 2026), two erasers clapping chalk dust over the page each time the
   site loads (a refresh plays it again; moving between pages doesn't). `timeline.ts` is where everything is when
   (unit-tested), `dust.ts` the dust, `Intro.tsx` the overlay, mounted in `main.tsx`. It never plays with reduced motion.
-- `src/Playground.tsx`: the viewer on the tea example (`examples/tea`), deployed to
-  its own Convex project (`mikec:state-machines-playground`, dev deployment
-  `disciplined-falcon-742`). It has `MACHINES_VIEWER`, `MACHINES_VIEWER_SEND`,
-  `DEMO_RESET` and `MACHINES_VIEWER_MAX_ROWS` set, so anyone can send and create,
-  up to the row cap, and it starts again from `seed:seed` every hour (`convex/demo.ts`).
-  To push a change to it, copy the example's `convex/` into a folder whose `.env.local`
-  points there and run `npx convex dev --once`.
+- `src/Playground.tsx` uses the tea example's viewer. [The playground app](../examples/playground/convex)
+  mounts [Static Hosting](https://github.com/convex/static-hosting) at `/` and runs the tea
+  machine on the same deployment. It exports just the functions the demo uses, so the shop's
+  own `orders.ts` mutations stay out of the playground.
 - `src/PlaygroundControls.tsx`: the playground's buttons, above the viewer. They call the
   example's `convex/playground.ts` (place, next move, skip a wait, remove, clear finished, start
   again), which act only where `DEMO_RESET` is on. `src/openOrder.ts` reads the order open in the
   viewer from its hash.
 
-```bash
-npm install
-npm run dev      # http://localhost:5193
-npm run deploy   # build, then wrangler deploy to Cloudflare
+## Run locally
+
+From the repo root, install the library, viewer and site dependencies. The site imports the viewer source.
+
+```sh
+taskpolicy -b npm ci
+taskpolicy -b npm ci --prefix viewer
+taskpolicy -b npm ci --prefix site
+npm run dev --prefix site
 ```
+
+Open http://localhost:5193. The guide works without a Convex deployment. For the interactive playground and the
+browser check, set `VITE_CONVEX_URL` in `site/.env.local` to your demo deployment's
+`.convex.cloud` URL before starting Vite. The browser check creates and removes an order there.
+
+## Host the docs and playground together
+
+Use one dedicated **DevX** project for the public demo. Anyone can move the made-up orders
+or reset the shop. Never point it at customer data.
+
+1. From `examples/playground`, run `npx convex dev --configure --once` and select the DevX
+   team and the docs project. This pushes the backend to development. Check the team and
+   project in the dashboard before continuing.
+2. On each deployment that will serve the demo, set `MACHINES_VIEWER_MAX_ROWS=200`,
+   `DEMO_RESET=1`, `MACHINES_VIEWER=1` and `MACHINES_VIEWER_SEND=1`. The cap counts
+   the eleven seed orders. The hourly reset keeps a day of history.
+3. To check the dev site, run `npx static-hosting upload --build --dist ../../site/dist --build-command "npm --prefix ../../site run build"`
+   from `examples/playground`. Run `npx convex run seed:seed` there to populate an empty shop.
+4. For production, run `npm run deploy` from `site`. This runs Static Hosting from
+   `examples/playground`, using that project's production deployment for both the backend
+   and the site build. From `examples/playground`, run `npx convex run --prod seed:seed` once.
+   Open `/guide/rules` directly, then visit `/playground` and try **New order** and **Skip a wait**.
+
+Static Hosting passes the target deployment's `VITE_CONVEX_URL` to Vite. The site and
+its link previews use `https://<deployment>.convex.site`. For a custom domain, set
+`VITE_DOCS_ORIGIN` to the public origin without a trailing slash when building.
+
+## Checks
 
 Narrow checks, from the repo root:
 
 ```sh
+taskpolicy -b npm run typecheck -w examples/playground
+taskpolicy -b npx vitest run --project playground --no-file-parallelism
 taskpolicy -b npm test --prefix site
 taskpolicy -b npm run build --prefix site
 PLAYWRIGHT_FROM=/folder/with/playwright taskpolicy -c utility node site/scripts/docs-check.mjs

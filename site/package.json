@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --config vitest.config.ts",
     "manifests": "cd .. && tsx site/scripts/manifests.ts",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm --prefix ../examples/playground run deploy --"
   },
   "dependencies": {
     "convex": "1.46.0",

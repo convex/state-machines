@@ -1,7 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexReactClient } from "convex/react";
 
-const url = import.meta.env.VITE_PLAYGROUND_URL as string | undefined;
+const url = import.meta.env.VITE_CONVEX_URL as string | undefined;
 // The chapter's live example and the full playground share one connection.
 export const playgroundClient = url ? new ConvexReactClient(url) : null;
 // The playground's buttons call over plain HTTP: each call ends, answered or failed, rather than

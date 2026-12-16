@@ -1,0 +1,14 @@
+{
+  "name": "state-machines-playground",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@convex-dev/state-machines": "file:../..",
+    "@convex-dev/static-hosting": "^0.2.2",
+    "convex": "1.46.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p convex",
+    "deploy": "static-hosting deploy --dist ../../site/dist --build-command \"npm --prefix ../../site run build\""
+  }
+}

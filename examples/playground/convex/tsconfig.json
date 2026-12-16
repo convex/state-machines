@@ -1,0 +1,5 @@
+{
+  "extends": "../../tea/convex/tsconfig.json",
+  "include": ["./**/*"],
+  "exclude": ["./_generated"]
+}
