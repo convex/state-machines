@@ -1,0 +1,58 @@
+[
+  {
+    "id": "start",
+    "source": "src/client/machine.ts",
+    "find": "for (const jobName of item.jobs)",
+    "replace": "for (const jobName of item.jobs.slice(0,1))",
+    "intent": "drop the second job",
+    "author": "jobs oracle"
+  },
+  {
+    "id": "ignore",
+    "source": "src/client/machine.ts",
+    "find": "step.run.jobs.push(...result.jobs);",
+    "replace": "step.run.jobs.push();",
+    "intent": "lose committed ignore jobs",
+    "author": "jobs oracle"
+  },
+  {
+    "id": "rollback",
+    "source": "src/client/machine.ts",
+    "find": "if (run.wrote) remember(db, error);",
+    "replace": "if (false) remember(db, error);",
+    "intent": "forget a caught error",
+    "author": "jobs oracle"
+  },
+  {
+    "id": "timer",
+    "source": "src/client/machine.ts",
+    "find": "if (shared.jobs.length) {",
+    "replace": "if (false) {",
+    "intent": "skip expiry jobs",
+    "author": "jobs oracle"
+  },
+  {
+    "id": "stale",
+    "source": "src/client/machine.ts",
+    "find": "if (blocked === undefined) return transition;",
+    "replace": "if (true) return transition;",
+    "intent": "accept stale completions",
+    "author": "jobs oracle"
+  },
+  {
+    "id": "swallow",
+    "source": "src/client/machine.ts",
+    "find": "await catalog.machines.get(item.machine)!.runJobs(ctx, item);",
+    "replace": "await catalog.machines.get(item.machine)!.runJobs(ctx, item).catch(() => {});",
+    "intent": "Let a throwing job commit its writes",
+    "author": "jobs oracle"
+  },
+  {
+    "id": "backoff",
+    "source": "src/component/lib.ts",
+    "find": "retryAt: Date.now() + backoff(attempts)",
+    "replace": "retryAt: Date.now() + backoff(1)",
+    "intent": "Retry a failed job after one minute every time",
+    "author": "jobs oracle"
+  }
+]
