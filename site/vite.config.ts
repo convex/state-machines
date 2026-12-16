@@ -9,6 +9,8 @@ import { rehypeCodeFileName } from "./src/codeFileName";
 
 // The docs site. Its diagrams are the real viewer, imported from ../viewer's
 // source, so React and Convex are pinned to this folder's copies (one React).
+let origin = "";
+
 export default defineConfig({
   plugins: [
     {
@@ -16,9 +18,10 @@ export default defineConfig({
       config(_, { mode }) {
         // Static Hosting supplies the target deployment URL at build time.
         const env = loadEnv(mode, process.cwd());
-        const origin = env.VITE_DOCS_ORIGIN || env.VITE_CONVEX_URL?.replace(/\.convex\.cloud$/, ".convex.site") || "";
-        return { define: { "import.meta.env.VITE_DOCS_ORIGIN": JSON.stringify(origin) } };
+        origin = env.VITE_DOCS_ORIGIN || env.VITE_CONVEX_URL?.replace(/\.convex\.cloud$/, ".convex.site") || "";
       },
+      // The link previews in index.html point at the deployed site.
+      transformIndexHtml: { order: "pre", handler: (html) => html.replaceAll("%VITE_DOCS_ORIGIN%", origin) },
     },
     { enforce: "pre", ...mdx({ remarkPlugins: [remarkGfm], rehypePlugins: [[rehypeShiki, { theme: chalk as never }], rehypeCodeFileName] }) },
     react({ include: /\.(mdx|tsx?)$/ }),
