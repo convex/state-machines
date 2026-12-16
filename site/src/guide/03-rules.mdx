@@ -83,3 +83,30 @@ export const order = defineMachine(
 - **Timers** belong to a state. Go into `waiting` and the library sets `startBy` to 2 minutes from now. Leave it and the deadline goes with it, so there's <Mark color="pink">nothing to cancel</Mark>.
 
 And the TypeScript compiler does a lot of work ensuring that everything is set that needs to be set and lines up correctly with our states in our schema.
+
+## Jobs
+
+Say we want to text the customer when their tea's ready. We can add a `job` to the transition we already have.
+
+```ts
+// In steeping.on
+STEEPED: { to: "ready", effect: "serve", job: "notifyCustomer" },
+```
+
+If we've got an internal action called `sendTeaReady` in `convex/sms.ts`, we schedule it in `jobs`, alongside `effects`.
+
+```ts
+jobs: {
+  notifyCustomer: async (ctx, { id }) => {
+    await ctx.scheduler.runAfter(0, internal.sms.sendTeaReady, {
+      orderId: id,
+    });
+  },
+},
+```
+
+What if the text doesn't go out?
+
+If `runAfter` throws, the whole transition rolls back. The order stays in `steeping` and the timer tries again in a minute. If a job throws during `send` or `create`, you get the error back and decide whether to retry.
+
+If the action itself fails, the order's already moved to `ready`. [Convex won't retry the action](https://docs.convex.dev/scheduling/scheduled-functions). If your SMS provider supports idempotency keys, you can queue the action with [Workpool](https://www.convex.dev/components/workpool) and set `retry: true`. Use the order ID as the key so the customer doesn't get the same text twice.
