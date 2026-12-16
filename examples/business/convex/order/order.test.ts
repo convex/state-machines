@@ -136,6 +136,7 @@ describe("the order's two machines", () => {
     });
     expect(await t.stock(t.mug)).toBe(5);
 
+    expect(await t.t.run(ctx => ctx.db.query("providerReceipts").collect())).toMatchObject([{ outcome: "released" }]);
     // Leaving `authorised` dropped the window's timer: no capture an hour on.
     expect(await timersOf(t.t, "payment", id)).toEqual([]);
     await advanceTime(t.t, 60 * 60 * 1000);
@@ -312,4 +313,77 @@ describe("birth is one transaction", () => {
     expect((await t.order(second)).paymentState.kind).toBe("awaiting");
     expect((await listHistoryOf(t.t, "payment", second)).map((step) => step.event)).toEqual(["PLACE"]);
   });
+});
+
+test("an unanswered capture needs review and can still settle by webhook", async () => {
+  const t = await setup();
+  const id = await t.place(t.ana, t.mug, 1);
+  await t.authorise(id, "slow_1");
+  await advanceTime(t.t, WINDOW_MS + 6 * 60_000);
+  expect((await t.order(id)).paymentState.kind).toBe("capture_review");
+  expect(await t.stock(t.mug)).toBe(4);
+  expect((await t.fulfill(id, { type: "PACK" })).to).toBe("packed");
+  expect(await errorOf(t.fulfill(id, t.ship))).toMatchObject({ code: "GUARD_BLOCKED" });
+  await t.provider(id, "late", { type: "CAPTURED", chargeId: "late_charge" });
+  expect((await t.order(id)).paymentState.kind).toBe("captured");
+});
+
+test("a thrown capture callback recovers the provider's result at the deadline", async () => {
+  const t = await setup();
+  const id = await t.place(t.ana, t.mug, 1);
+  await t.authorise(id);
+  vi.spyOn(codeOf(payment).effects, "recordCapture")
+    .mockRejectedValueOnce(new Error("callback failed"))
+    .mockRejectedValueOnce(new Error("reconciliation failed"));
+  await advanceTime(t.t, WINDOW_MS + 1_000);
+  expect((await t.order(id)).paymentState.kind).toBe("capturing");
+  await advanceTime(t.t, 5 * 60_000);
+  expect((await t.order(id)).paymentState.kind).toBe("capturing");
+  expect(await t.t.query(internal.machines.listFailingTimers, {})).toMatchObject([{ event: "CHECK_CAPTURE", attempts: 1 }]);
+  await advanceTime(t.t, 60_000);
+  expect((await t.order(id)).paymentState).toMatchObject({ kind: "captured", chargeId: "ch_auth_1" });
+});
+
+test("a failed refund callback settles once without restocking a second time", async () => {
+  const t = await setup();
+  const id = await t.place(t.ana, t.mug, 1);
+  await t.authorise(id);
+  await advanceTime(t.t, WINDOW_MS + 1_000);
+  for (const event of [{ type: "PACK" }, t.ship, { type: "DELIVERED" }] as const) await t.fulfill(id, event);
+  vi.spyOn(codeOf(payment).effects, "recordRefund").mockRejectedValueOnce(new Error("callback failed"));
+  await t.fulfill(id, { type: "RETURN_RECEIVED" });
+  await advanceTime(t.t, 1_000);
+  expect((await t.order(id)).paymentState.kind).toBe("refunding");
+  await advanceTime(t.t, 5 * 60_000);
+  await t.t.action(internal.order.provider.runPayment, { orderId: id, opId: `refund:${id}` });
+  expect((await t.order(id)).paymentState.kind).toBe("refunded");
+  expect(await t.stock(t.mug)).toBe(5);
+  expect(await t.t.run(ctx => ctx.db.query("providerReceipts").collect())).toHaveLength(2);
+});
+
+test("reconciling a decline returns the stock and cancels packing", async () => {
+  const t = await setup();
+  const id = await t.place(t.ana, t.mug, 1);
+  await t.authorise(id, "declined_1");
+  vi.spyOn(codeOf(payment).effects, "decline").mockRejectedValueOnce(new Error("callback failed"));
+  await advanceTime(t.t, WINDOW_MS + 1_000);
+  await t.fulfill(id, { type: "PACK" });
+  await advanceTime(t.t, 5 * 60_000);
+  expect(await t.order(id)).toMatchObject({
+    paymentState: { kind: "voided", reason: "declined" },
+    fulfillmentState: { kind: "cancelled" },
+  });
+  expect(await t.stock(t.mug)).toBe(5);
+});
+
+test("a provider action starting after review still has a deadline for its callback", async () => {
+  const t = await setup();
+  const id = await t.place(t.ana, t.mug, 1);
+  await t.authorise(id);
+  vi.spyOn(codeOf(payment).jobs, "capture").mockResolvedValueOnce(undefined);
+  await advanceTime(t.t, WINDOW_MS + 6 * 60_000);
+  expect((await t.order(id)).paymentState.kind).toBe("capture_review");
+  await t.t.mutation(internal.order.provider.processPayment, { orderId: id, opId: `capture:${id}` });
+  await advanceTime(t.t, 5 * 60_000);
+  expect((await t.order(id)).paymentState.kind).toBe("captured");
 });

@@ -15,10 +15,12 @@ The payment waits for the provider's authorisation and voids itself after 30 unp
 - Guards that read a sibling's state.
 - Roles: `customer`, and `warehouse` from a roles claim.
 - Server events from the provider.
-- Effects that schedule actions.
+- Transition jobs that schedule capture and refund actions.
 - Links both ways.
 
-Cancelling and a declined capture tell the fulfillment with `rollback`, so a refusal fails the step. Expiry uses `ignore`, since a timer has no caller to hand a refusal to: a refusal would fail its step every time it's retried.
+Cancellation and a decline callback tell fulfillment with `rollback`, so a refusal fails the step. Timers use `ignore` and record a refusal in history.
+
+The stand-in provider saves a receipt under the operation ID before it calls back. If the action dies after taking payment, the five-minute timer checks the receipt and settles the order. With no receipt, the order goes to `capture_review` or `refund_review` for staff to check. A late result can still settle it. If the worker starts after the deadline, saving its receipt starts a fresh check. In a real integration, use the operation ID as the provider's idempotency key and look up the result with that same key.
 
 The library keeps no request receipts, so the app has its own provider inbox. `lib/webhooks.ts` records each provider event ID in the `providerEvents` table, drops a redelivery, and refuses an ID reused for another event.
 
@@ -32,10 +34,17 @@ export const payment = defineMachine(schema, {
   field: "paymentState",
   description: "The money side of an order: the card is authorised, held for a free cancellation window, then charged, and refunded if the goods come back.",
   callers: { customer: "Only the customer who placed the order can do that." },
+  guards: {
+    matchingKey: "This receipt belongs to another operation.",
+    paid: "The provider has no successful charge for this operation.",
+    declined: "The provider has no decline for this operation.",
+    refunded: "The provider has no refund for this operation.",
+  },
   events: {
     customer: { PLACE: {}, CANCEL: {} },
     // From the provider (webhooks, or the action's own result), with send.
     server: {
+      RECEIPT_READY: { opId: v.string() },
       AUTHORISED: { authorisationId: v.string() },
       CAPTURED: { chargeId: v.string() },
       CAPTURE_FAILED: { reason: v.string() },
@@ -51,7 +60,7 @@ export const payment = defineMachine(schema, {
       timers: { NEVER_PAID: { at: "payBy", after: WINDOW_MS, description: "30 minutes have passed and the card was never authorised." } },
       on: {
         AUTHORISED: { to: "authorised", effect: "hold", description: "The payment provider authorises the card; the money is held but not yet taken." },
-        NEVER_PAID: { to: "voided", effect: "expireUnpaid", sends: expired, description: "Nobody paid in time, so the order lapses, its stock goes back, and the order won't be sent." },
+        NEVER_PAID: { to: "voided", effect: "expireUnpaid", sends: timerCancellation, description: "Nobody paid in time, so the order lapses, its stock goes back, and the order won't be sent." },
         ...cancellable,
       },
     },
@@ -60,30 +69,56 @@ export const payment = defineMachine(schema, {
       // The free window: leaving `authorised` drops the capture.
       timers: { WINDOW_CLOSED: { at: "windowClosesAt", after: WINDOW_MS, description: "The 30-minute free cancellation window has closed." } },
       on: {
-        WINDOW_CLOSED: { to: "capturing", effect: "requestCapture", description: "The window is over, so we ask the provider to take the money." },
+        WINDOW_CLOSED: { to: "capturing", effect: "requestCapture", job: "capture", description: "The window is over, so we ask the provider to take the money." },
         ...cancellable,
       },
     },
     capturing: {
       description: "We have asked the payment provider to take the money and are waiting for its answer.",
+      timers: { CHECK_CAPTURE: { at: "reconcileAt", after: RECONCILE_MS, description: "Five minutes have passed without a capture result." } },
       on: {
-        CAPTURED: { to: "captured", effect: "recordCapture", description: "The provider confirms the money has been taken." },
-        CAPTURE_FAILED: { to: "voided", effect: "decline", sends: cancelled, description: "The provider declines the charge; the order is called off, its stock goes back, and it won't be sent." },
+        CHECK_CAPTURE: [
+          { ...captureReplies.CAPTURED, guard: "paid" },
+          { ...captureReplies.CAPTURE_FAILED, guard: "declined", sends: timerCancellation },
+          { to: "capture_review", effect: "reviewCapture", description: "The capture result is unknown. Hold the stock for review." },
+        ],
+        ...captureReplies,
+      },
+    },
+    capture_review: {
+      description: "Check the capture with the provider. If the receipt is missing, staff must follow up.",
+      on: {
+        ...captureReplies,
+        RECEIPT_READY: { to: "capturing", guard: "matchingKey", effect: "requestCapture", description: "The delayed receipt is available. Restart the check without charging again." },
       },
     },
     captured: {
       description: "The customer has paid; the money is ours unless the goods come back.",
-      on: { RETURNED: { to: "refunding", effect: "requestRefund", description: "The warehouse has received the goods back, so we ask the provider to refund the customer." } },
+      on: { RETURNED: { to: "refunding", effect: "requestRefund", job: "refund", description: "The warehouse has received the goods back, so we ask the provider to refund the customer." } },
     },
     refunding: {
       description: "The goods came back and the refund is with the payment provider.",
-      on: { REFUNDED: { to: "refunded", effect: "recordRefund", description: "The provider confirms the customer has their money back." } },
+      timers: { CHECK_REFUND: { at: "reconcileAt", after: RECONCILE_MS, description: "Five minutes have passed without a refund result." } },
+      on: {
+        CHECK_REFUND: [
+          { ...refundReplies.REFUNDED, guard: "refunded" },
+          { to: "refund_review", effect: "reviewRefund", description: "The refund result is unknown. Flag it for review." },
+        ],
+        ...refundReplies,
+      },
+    },
+    refund_review: {
+      description: "Check the refund with the provider. If the receipt is missing, staff must follow up.",
+      on: {
+        ...refundReplies,
+        RECEIPT_READY: { to: "refunding", guard: "matchingKey", effect: "requestRefund", description: "The delayed receipt is available. Restart the check without refunding again." },
+      },
     },
     refunded: { description: "The goods were returned and the customer was refunded in full; nothing more happens." },
     voided: { description: "No money moved: the order was cancelled in the free window, never paid for, or declined at the charge." },
   },
 }, {
-  // The code behind the rules: callers, effects and links.
+  // The code behind the rules: callers, guards, effects, jobs and links.
 });
 ```
 

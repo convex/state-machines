@@ -78,7 +78,7 @@ export const fulfillment = defineMachine(
   {
     callers: { customer: signedInAs("customerId"), warehouse: hasRole("warehouse") },
     guards: {
-      windowClosed: (_ctx, { row }) => row.paymentState.kind === "capturing" || row.paymentState.kind === "captured",
+      windowClosed: (_ctx, { row }) => row.paymentState.kind === "capturing" || row.paymentState.kind === "capture_review" || row.paymentState.kind === "captured",
       paymentCaptured: (_ctx, { row }) => row.paymentState.kind === "captured",
     },
     effects: {

@@ -15,7 +15,7 @@ declare const ctx: MutationCtx;
 declare const orderId: Id<"orders">;
 declare const documentId: Id<"documents">;
 declare const lines: { productId: Id<"products">; quantity: number; price: number }[];
-assert<Equal<(typeof payment)["~types"]["kind"], "awaiting" | "authorised" | "capturing" | "captured" | "refunding" | "refunded" | "voided">>();
+assert<Equal<(typeof payment)["~types"]["kind"], "awaiting" | "authorised" | "capturing" | "capture_review" | "captured" | "refunding" | "refund_review" | "refunded" | "voided">>();
 assert<Equal<(typeof fulfillment)["~types"]["kind"], "unfulfilled" | "packed" | "shipped" | "delivered" | "returned" | "cancelled">>();
 
 export async function creating() {

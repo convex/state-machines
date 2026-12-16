@@ -24,10 +24,12 @@ It shows:
 - Guards that read a sibling's state.
 - Roles: `customer`, and `warehouse` from a roles claim.
 - Server events from the provider.
-- Effects that schedule actions.
+- Transition jobs that schedule capture and refund actions.
 - Links both ways.
 
-Cancelling and a declined capture tell the fulfillment with `rollback`, so a refusal fails the step. Expiry uses `ignore`, since a timer has no caller to hand a refusal to: a refusal would fail its step every time it's retried.
+Cancellation and a decline callback tell fulfillment with `rollback`, so a refusal fails the step. Timers use `ignore` and record a refusal in history.
+
+The stand-in provider saves a receipt under the operation ID before it calls back. If the action dies after taking payment, the five-minute timer checks the receipt and settles the order. With no receipt, the order goes to `capture_review` or `refund_review` for staff to check. A late result can still settle it. If the worker starts after the deadline, saving its receipt starts a fresh check. In a real integration, use the operation ID as the provider's idempotency key and look up the result with that same key.
 
 The library keeps no request receipts, so the app has its own provider inbox. `lib/webhooks.ts` records each provider event ID in the `providerEvents` table, drops a redelivery, and refuses an ID reused for another event.
 
@@ -49,10 +51,13 @@ One machine, `subscription`, on `subscriptions.state`. A 14-day trial turns acti
 It shows:
 
 - `after` and `at` timers. The library sets the trial's end, `trialEndsAt`, from its `after`. The effects write the retry, grace and resume times.
+- A job per invoice retry, with a five-minute deadline for the answer.
 - Stay-put transitions: a plan change keeps the trial's deadline.
 - Guarded alternatives.
 - Transitions shared across states by spreading a constant.
 - A record over every state (`hasAccess`), so a new state is a compile error until it's handled.
+
+Each retry gets its own `opId`. A retry reply must match both the invoice and the current attempt. A separate payment can still settle that invoice. If the callback fails, the timer checks the original receipt, so a paid period starts when the provider took payment. With no receipt, the customer keeps access in `charge_review` while staff check the invoice. Cancelling during a charge ends access and keeps `reviewOpId` so staff can check whether money moved.
 
 It uses the order's provider inbox, `lib/webhooks.ts`, which records each provider event ID and drops a redelivery. Webhooks can also arrive out of order, so the row keeps `providerEventAt`, the time of the newest provider event applied, and a `newer` guard on every webhook-driven transition refuses an older one. The effects on those transitions move it on. `plan` is a plain field on the row, so the write guard doesn't cover it.
 

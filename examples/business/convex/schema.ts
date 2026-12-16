@@ -30,6 +30,7 @@ export default defineSchema({
     .index("by_customer", ["customerId"])
     .index("by_fulfillment", ["fulfillmentState.kind"])
     // The payment's deadlines, for the timers' loop.
+    .index("by_paymentState_reconcileAt", ["paymentState.kind", "paymentState.reconcileAt"])
     .index("by_paymentState_payBy", ["paymentState.kind", "paymentState.payBy"])
     .index("by_paymentState_windowClosesAt", ["paymentState.kind", "paymentState.windowClosesAt"]),
 
@@ -46,6 +47,7 @@ export default defineSchema({
   })
     .index("by_account", ["accountId"])
     // The trial's end, the dunning retries, the grace period and the pause.
+    .index("by_state_reconcileAt", ["state.kind", "state.reconcileAt"])
     .index("by_state_trialEndsAt", ["state.kind", "state.trialEndsAt"])
     .index("by_state_nextRetryAt", ["state.kind", "state.nextRetryAt"])
     .index("by_state_endsAt", ["state.kind", "state.endsAt"])
@@ -62,6 +64,11 @@ export default defineSchema({
   // The providers' webhooks, by their own event IDs, so a redelivery runs
   // once (lib/webhooks.ts). The library keeps no request receipts, so
   // duplicates stop at the boundary.
+  providerReceipts: defineTable({
+    opId: v.string(),
+    occurredAt: v.number(),
+    outcome: v.union(v.literal("paid"), v.literal("declined"), v.literal("refunded"), v.literal("released")),
+  }).index("by_op", ["opId"]),
   providerEvents: defineTable({ eventId: v.string(), event: v.any() }).index("by_eventId", ["eventId"]),
 
   // ------------------------------------------------ 3. Document approval

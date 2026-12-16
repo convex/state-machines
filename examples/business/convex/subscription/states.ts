@@ -13,7 +13,7 @@ export const subscriptionState = v.union(
   // 14 days free. The trial's end is a timer at `trialEndsAt`, 14 days after
   // it starts.
   v.object({ kind: v.literal("trialing"), trialEndsAt: v.number() }),
-  v.object({ kind: v.literal("active"), periodStart: v.number(), periodEnd: v.number() }),
+  v.object({ kind: v.literal("active"), paidInvoiceId: v.optional(v.string()), periodStart: v.number(), periodEnd: v.number() }),
   // Dunning: an invoice failed, and the next retry is due at `nextRetryAt`
   // (days 1, 3 and 7 after the failure). The retry's timer is at that field.
   v.object({
@@ -24,7 +24,8 @@ export const subscriptionState = v.union(
     nextRetryAt: v.number(),
   }),
   // A retry is with the provider.
-  v.object({ kind: v.literal("charging"), invoiceId: v.string(), failedAt: v.number(), retries: v.number() }),
+  v.object({ kind: v.literal("charging"), invoiceId: v.string(), failedAt: v.number(), retries: v.number(), opId: v.string(), reconcileAt: v.number() }),
+  v.object({ kind: v.literal("charge_review"), invoiceId: v.string(), failedAt: v.number(), retries: v.number(), opId: v.string() }),
   // The last retry failed, and the customer keeps access until `endsAt`,
   // 3 days on.
   v.object({ kind: v.literal("grace"), invoiceId: v.string(), endsAt: v.number() }),
@@ -33,6 +34,7 @@ export const subscriptionState = v.union(
   v.object({
     kind: v.literal("canceled"),
     canceledAt: v.number(),
+    reviewOpId: v.optional(v.string()),
     reason: v.union(v.literal("requested"), v.literal("unpaid")),
   }),
 );

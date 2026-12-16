@@ -61,7 +61,7 @@ test("constant fragments expand into every intended state in all five scenarios"
       .sort();
   for (const [name, event, states] of [
     ["payment", "CANCEL", ["awaiting", "authorised"]],
-    ["subscription", "CANCEL", ["trialing", "active", "past_due", "charging", "grace", "paused"]],
+    ["subscription", "CANCEL", ["trialing", "active", "past_due", "charging", "charge_review", "grace", "paused"]],
     ["approval", "APPROVE", ["pending", "escalated"]],
     ["lifecycle", "SOLVE", ["open", "pending_customer", "on_hold"]],
     ["job", "CANCEL", ["queued", "running", "retrying"]],

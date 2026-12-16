@@ -30,7 +30,7 @@ export const switchesPlan: Effects["switchPlan"] = async (_ctx, { state }) => st
 
 // Another state's fields are refused, even through a spread.
 // @ts-expect-error nextRetryAt belongs to past_due, not charging
-export const spreadRetry: Effects["retryCharge"] = async (_ctx, { state }) => ({ ...state, kind: "charging" });
+export const spreadRetry: Effects["retryCharge"] = async (_ctx, { state }) => ({ ...state, kind: "charging", opId: "one" });
 
 // A record over all states catches app code that doesn't handle a new state.
 export const accessMissingGrace = {
@@ -38,6 +38,7 @@ export const accessMissingGrace = {
   active: true,
   past_due: true,
   charging: true,
+  charge_review: true,
   paused: false,
   canceled: false,
   // @ts-expect-error grace is missing
@@ -47,5 +48,5 @@ export const accessMissingGrace = {
 // (subscription.test.ts).
 export const unknownSpread: Effects["retryCharge"] = async (_ctx, { state }) => {
   const extra = { surprise: true };
-  return { ...extra, kind: "charging", invoiceId: state.invoiceId, failedAt: state.failedAt, retries: state.retries };
+  return { ...extra, kind: "charging", opId: "one", invoiceId: state.invoiceId, failedAt: state.failedAt, retries: state.retries };
 };

@@ -6,8 +6,7 @@ import { v } from "convex/values";
 // and total are plain app data next to them, and stock is plain app data on
 // `products`.
 
-// The money. The provider reports every step after `awaiting`, apart from
-// the two timers and the customer's cancel.
+// The payment keeps its operation key until the provider answers.
 export const paymentState = v.union(
   // Placed, its stock held, waiting for the card. Unpaid by `payBy`, 30
   // minutes on, it gives the stock back.
@@ -16,10 +15,12 @@ export const paymentState = v.union(
   // customer can cancel free of charge.
   v.object({ kind: v.literal("authorised"), authorisationId: v.string(), windowClosesAt: v.number() }),
   // The window closed. The capture is with the provider.
-  v.object({ kind: v.literal("capturing"), authorisationId: v.string() }),
+  v.object({ kind: v.literal("capturing"), authorisationId: v.string(), opId: v.string(), reconcileAt: v.number() }),
+  v.object({ kind: v.literal("capture_review"), authorisationId: v.string(), opId: v.string() }),
   v.object({ kind: v.literal("captured"), chargeId: v.string(), capturedAt: v.number() }),
   // The goods came back. The refund is with the provider.
-  v.object({ kind: v.literal("refunding"), chargeId: v.string() }),
+  v.object({ kind: v.literal("refunding"), chargeId: v.string(), opId: v.string(), reconcileAt: v.number() }),
+  v.object({ kind: v.literal("refund_review"), chargeId: v.string(), opId: v.string() }),
   v.object({ kind: v.literal("refunded"), chargeId: v.string(), refundedAt: v.number() }),
   // No money moved: cancelled in the window, never paid, or declined at capture.
   v.object({

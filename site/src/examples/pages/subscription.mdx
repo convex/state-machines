@@ -9,10 +9,13 @@ One machine, `subscription`, on `subscriptions.state`. A 14-day trial turns acti
 ## What it shows
 
 - `after` and `at` timers. The library sets the trial's end, `trialEndsAt`, from its `after`. The effects write the retry, grace and resume times.
+- A job per invoice retry, with a five-minute deadline for the answer.
 - Stay-put transitions: a plan change keeps the trial's deadline.
 - Guarded alternatives.
 - Transitions shared across states by spreading a constant.
 - A record over every state (`hasAccess`), so a new state is a compile error until it's handled.
+
+Each retry gets its own `opId`. A retry reply must match both the invoice and the current attempt. A separate payment can still settle that invoice. If the callback fails, the timer checks the original receipt, so a paid period starts when the provider took payment. With no receipt, the customer keeps access in `charge_review` while staff check the invoice. Cancelling during a charge ends access and keeps `reviewOpId` so staff can check whether money moved.
 
 It uses the order's provider inbox, `lib/webhooks.ts`, which records each provider event ID and drops a redelivery. Webhooks can also arrive out of order, so the row keeps `providerEventAt`, the time of the newest provider event applied, and a `newer` guard on every webhook-driven transition refuses an older one. The effects on those transitions move it on. `plan` is a plain field on the row, so the write guard doesn't cover it.
 
@@ -29,11 +32,17 @@ export const subscription = defineMachine(schema, {
     customer: { SUBSCRIBE: {}, CHANGE_PLAN: { plan }, PAUSE: { resumeAt: v.number() }, RESUME: {}, CANCEL: {} },
     // From the provider's webhooks, through an internalMutation.
     server: {
+      RECEIPT_READY: { opId: v.string() },
       RENEWED: { ...providerEvent, periodStart: v.number(), periodEnd: v.number() },
-      PAYMENT_FAILED: { ...providerEvent, invoiceId: v.string() },
+      PAYMENT_FAILED: providerEvent,
     },
   },
   guards: {
+    paid: "The provider has no successful retry for this operation.",
+    declined: "The provider has no decline for this operation.",
+    currentAttempt: "This result belongs to a different attempt.",
+    unpaidInvoice: "This invoice has already been paid.",
+    sameInvoice: "This result belongs to a different invoice.",
     newer: "The provider sent a newer event, already applied, so this older one is ignored.",
     retriesLeft: "That was the last retry.",
     futureDate: "Pick a date to resume in the future.",
@@ -55,8 +64,8 @@ export const subscription = defineMachine(schema, {
     active: {
       description: "The subscription is paid up and the customer has full access for the current period.",
       on: {
-        RENEWED: { guard: "newer", effect: "renew", description: "The provider reports the next period paid; the subscription carries on into it." },
-        PAYMENT_FAILED: { to: "past_due", guard: "newer", effect: "startDunning", description: "The provider couldn't take a renewal payment, so we start retrying it on a schedule (days 1, 3 and 7)." },
+        RENEWED: { guard: ["newer", "currentAttempt"], effect: "renew", description: "The provider reports the next period paid; the subscription carries on into it." },
+        PAYMENT_FAILED: { to: "past_due", guard: ["newer", "currentAttempt", "unpaidInvoice"], effect: "startDunning", description: "The provider couldn't take a renewal payment, so we start retrying it on a schedule (days 1, 3 and 7)." },
         CHANGE_PLAN: { guard: "otherPlan", effect: "prorate", description: "The customer switches plan mid-period; they are charged or credited the difference for the time left." },
         PAUSE: { to: "paused", guard: "futureDate", effect: "pause", description: "The customer pauses their subscription until a date they choose." },
         ...cancellable,
@@ -65,17 +74,26 @@ export const subscription = defineMachine(schema, {
     past_due: {
       description: "A payment failed and the customer keeps access while we wait for the next scheduled retry (1, 3 and 7 days after the failure).",
       timers: { RETRY_DUE: { at: "nextRetryAt", description: "The next scheduled retry of the failed payment is due." } },
-      on: { RETRY_DUE: { to: "charging", effect: "retryCharge", description: "It's time to retry, so we ask the provider to charge the failed invoice again." }, ...paid, ...cancellable },
+      on: { RETRY_DUE: { to: "charging", effect: "retryCharge", job: "retryInvoice", description: "It's time to retry, so we ask the provider to charge the failed invoice again." }, ...paid, ...cancellable },
     },
     charging: {
       description: "A retry of the failed payment is with the provider and we are waiting for its answer.",
+      timers: { CHECK_CHARGE: { at: "reconcileAt", after: RECONCILE_MS, description: "Five minutes have passed without an answer to the retry." } },
       on: {
-        PAYMENT_FAILED: [
-          { to: "past_due", guard: ["newer", "retriesLeft"], effect: "nextRetry", description: "The retry failed but there are retries left, so we wait for the next one." },
-          { to: "grace", guard: "newer", effect: "startGrace", description: "The last retry failed too, so the customer gets a final 3 days before the subscription ends." },
+        CHECK_CHARGE: [
+          { to: "active", guard: "paid", effect: "recoverRenewal", description: "The receipt confirms the retry was paid." },
+          { to: "past_due", guard: ["declined", "retriesLeft"], effect: "nextRetry", description: "The receipt confirms a decline. Wait for the next retry." },
+          { to: "grace", guard: "declined", effect: "startGrace", description: "The receipt confirms the last retry failed." },
+          { to: "charge_review", effect: "reviewCharge", description: "The retry result is unknown. Flag the invoice for review." },
         ],
-        ...paid,
-        ...cancellable,
+        ...retryReplies,
+      },
+    },
+    charge_review: {
+      description: "Check the invoice with the provider. The customer keeps access while staff investigate a missing receipt.",
+      on: {
+        ...retryReplies,
+        RECEIPT_READY: { to: "charging", guard: "currentAttempt", effect: "resumeCheck", description: "The delayed receipt is available. Restart the check without charging again." },
       },
     },
     grace: {
@@ -95,7 +113,7 @@ export const subscription = defineMachine(schema, {
     canceled: { description: "The subscription has ended, at the customer's request or because they didn't pay; access is gone." },
   },
 }, {
-  // The code behind the rules: callers, guards and effects.
+  // The code behind the rules: callers, guards, jobs and effects.
 });
 ```
 

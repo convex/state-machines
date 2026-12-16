@@ -40,11 +40,18 @@ customer can still cancel free of
 charge.
   end note
   state "capturing" as capturing
-  capturing : authorisationId
+  capturing : authorisationId, opId, reconcileAt
   note right of capturing
 We have asked the payment provider to
 take the money and are waiting for its
 answer.
+  end note
+  state "capture_review" as capture_review
+  capture_review : authorisationId, opId
+  note right of capture_review
+Check the capture with the provider. If
+the receipt is missing, staff must
+follow up.
   end note
   state "captured" as captured
   captured : chargeId, capturedAt
@@ -53,10 +60,17 @@ The customer has paid; the money is ours
 unless the goods come back.
   end note
   state "refunding" as refunding
-  refunding : chargeId
+  refunding : chargeId, opId, reconcileAt
   note right of refunding
 The goods came back and the refund is
 with the payment provider.
+  end note
+  state "refund_review" as refund_review
+  refund_review : chargeId, opId
+  note right of refund_review
+Check the refund with the provider. If
+the receipt is missing, staff must
+follow up.
   end note
   state "refunded" as refunded
   refunded : chargeId, refundedAt
@@ -75,13 +89,23 @@ declined at the charge.
   [*] --> awaiting : PLACE (customer) / reserve
   awaiting --> authorised : AUTHORISED(authorisationId) (server) / hold
   awaiting --> voided : NEVER_PAID after 30 minutes / expireUnpaid, sends ORDER_CANCELLED to fulfillment (ignore)
-  awaiting --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback)
-  authorised --> capturing : WINDOW_CLOSED after 30 minutes / requestCapture
-  authorised --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback)
+  awaiting --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback), starts job releaseHold
+  authorised --> capturing : WINDOW_CLOSED after 30 minutes / requestCapture, starts job capture
+  authorised --> voided : CANCEL (customer) / cancelFree, sends ORDER_CANCELLED to fulfillment (rollback), starts job releaseHold
+  capturing --> captured : CHECK_CAPTURE after 5 minutes [1. paid] / recordCapture
+  capturing --> voided : CHECK_CAPTURE after 5 minutes [2. declined] / decline, sends ORDER_CANCELLED to fulfillment (ignore)
+  capturing --> capture_review : CHECK_CAPTURE after 5 minutes [else] / reviewCapture
   capturing --> captured : CAPTURED(chargeId) (server) / recordCapture
   capturing --> voided : CAPTURE_FAILED(reason) (server) / decline, sends ORDER_CANCELLED to fulfillment (rollback)
-  captured --> refunding : RETURNED from fulfillment / requestRefund
+  capture_review --> captured : CAPTURED(chargeId) (server) / recordCapture
+  capture_review --> voided : CAPTURE_FAILED(reason) (server) / decline, sends ORDER_CANCELLED to fulfillment (rollback)
+  capture_review --> capturing : RECEIPT_READY(opId) (server) [matchingKey] / requestCapture
+  captured --> refunding : RETURNED from fulfillment / requestRefund, starts job refund
+  refunding --> refunded : CHECK_REFUND after 5 minutes [1. refunded] / recordRefund
+  refunding --> refund_review : CHECK_REFUND after 5 minutes [else] / reviewRefund
   refunding --> refunded : REFUNDED (server) / recordRefund
+  refund_review --> refunded : REFUNDED (server) / recordRefund
+  refund_review --> refunding : RECEIPT_READY(opId) (server) [matchingKey] / requestRefund
   refunded --> [*]
   voided --> [*]
 ```
@@ -105,8 +129,18 @@ From `authorised`:
 
 From `capturing`:
 
+- The clock sends `CHECK_CAPTURE` after 5 minutes. Five minutes have passed without a capture result.
+- `CHECK_CAPTURE after 5 minutes` [1. paid] → `captured`. The provider confirms the money has been taken.
+- `CHECK_CAPTURE after 5 minutes` [2. declined] → `voided`. The provider declines the charge; the order is called off, its stock goes back, and it won't be sent.
+- `CHECK_CAPTURE after 5 minutes` [else] → `capture_review`. The capture result is unknown. Hold the stock for review.
 - `CAPTURED(chargeId) (server)` → `captured`. The provider confirms the money has been taken.
 - `CAPTURE_FAILED(reason) (server)` → `voided`. The provider declines the charge; the order is called off, its stock goes back, and it won't be sent.
+
+From `capture_review`:
+
+- `CAPTURED(chargeId) (server)` → `captured`. The provider confirms the money has been taken.
+- `CAPTURE_FAILED(reason) (server)` → `voided`. The provider declines the charge; the order is called off, its stock goes back, and it won't be sent.
+- `RECEIPT_READY(opId) (server)` [matchingKey] → `capturing`. The delayed receipt is available. Restart the check without charging again.
 
 From `captured`:
 
@@ -114,7 +148,15 @@ From `captured`:
 
 From `refunding`:
 
+- The clock sends `CHECK_REFUND` after 5 minutes. Five minutes have passed without a refund result.
+- `CHECK_REFUND after 5 minutes` [1. refunded] → `refunded`. The provider confirms the customer has their money back.
+- `CHECK_REFUND after 5 minutes` [else] → `refund_review`. The refund result is unknown. Flag it for review.
 - `REFUNDED (server)` → `refunded`. The provider confirms the customer has their money back.
+
+From `refund_review`:
+
+- `REFUNDED (server)` → `refunded`. The provider confirms the customer has their money back.
+- `RECEIPT_READY(opId) (server)` [matchingKey] → `refunding`. The delayed receipt is available. Restart the check without refunding again.
 
 ### `fulfillment`, on `orders.fulfillmentState`
 
@@ -214,7 +256,7 @@ The customer is trying the product free
 for 14 days, with full access.
   end note
   state "active" as active
-  active : periodStart, periodEnd
+  active : paidInvoiceId?, periodStart, periodEnd
   note right of active
 The subscription is paid up and the
 customer has full access for the current
@@ -229,11 +271,18 @@ scheduled retry (1, 3 and 7 days after
 the failure).
   end note
   state "charging" as charging
-  charging : invoiceId, failedAt, retries
+  charging : invoiceId, failedAt, retries, opId, reconcileAt
   note right of charging
 A retry of the failed payment is with
 the provider and we are waiting for its
 answer.
+  end note
+  state "charge_review" as charge_review
+  charge_review : invoiceId, failedAt, retries, opId
+  note right of charge_review
+Check the invoice with the provider. The
+customer keeps access while staff
+investigate a missing receipt.
   end note
   state "grace" as grace
   grace : invoiceId, endsAt
@@ -249,7 +298,7 @@ subscription until a chosen date; they
 have no access and aren't billed.
   end note
   state "canceled" as canceled
-  canceled : canceledAt, reason
+  canceled : canceledAt, reviewOpId?, reason
   note right of canceled
 The subscription has ended, at the
 customer's request or because they
@@ -259,20 +308,29 @@ didn't pay; access is gone.
   trialing --> active : TRIAL_OVER after 14 days / startPeriod
   trialing --> trialing : CHANGE_PLAN(plan) (customer) [otherPlan] / switchPlan
   trialing --> canceled : CANCEL (customer) / cancelRequested
-  active --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
-  active --> past_due : PAYMENT_FAILED(occurredAt, invoiceId) (server) [newer] / startDunning
+  active --> active : RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server) [newer, currentAttempt] / renew
+  active --> past_due : PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server) [newer, currentAttempt, unpaidInvoice] / startDunning
   active --> active : CHANGE_PLAN(plan) (customer) [otherPlan] / prorate
   active --> paused : PAUSE(resumeAt) (customer) [futureDate] / pause
   active --> canceled : CANCEL (customer) / cancelRequested
-  past_due --> charging : RETRY_DUE at nextRetryAt / retryCharge
-  past_due --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
+  past_due --> charging : RETRY_DUE at nextRetryAt / retryCharge, starts job retryInvoice
+  past_due --> active : RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server) [newer, currentAttempt, sameInvoice] / renew
   past_due --> canceled : CANCEL (customer) / cancelRequested
-  charging --> past_due : PAYMENT_FAILED(occurredAt, invoiceId) (server) [1. newer, retriesLeft] / nextRetry
-  charging --> grace : PAYMENT_FAILED(occurredAt, invoiceId) (server) [2. newer] / startGrace
-  charging --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
+  charging --> active : CHECK_CHARGE after 5 minutes [1. paid] / recoverRenewal
+  charging --> past_due : CHECK_CHARGE after 5 minutes [2. declined, retriesLeft] / nextRetry
+  charging --> grace : CHECK_CHARGE after 5 minutes [3. declined] / startGrace
+  charging --> charge_review : CHECK_CHARGE after 5 minutes [else] / reviewCharge
+  charging --> past_due : PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server) [1. newer, currentAttempt, sameInvoice, retriesLeft] / nextRetry
+  charging --> grace : PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server) [2. newer, currentAttempt, sameInvoice] / startGrace
+  charging --> active : RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server) [newer, currentAttempt, sameInvoice] / renew
   charging --> canceled : CANCEL (customer) / cancelRequested
+  charge_review --> past_due : PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server) [1. newer, currentAttempt, sameInvoice, retriesLeft] / nextRetry
+  charge_review --> grace : PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server) [2. newer, currentAttempt, sameInvoice] / startGrace
+  charge_review --> active : RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server) [newer, currentAttempt, sameInvoice] / renew
+  charge_review --> canceled : CANCEL (customer) / cancelRequested
+  charge_review --> charging : RECEIPT_READY(opId) (server) [currentAttempt] / resumeCheck
   grace --> canceled : GRACE_OVER at endsAt / cancelUnpaid
-  grace --> active : RENEWED(occurredAt, periodStart, periodEnd) (server) [newer] / renew
+  grace --> active : RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server) [newer, currentAttempt, sameInvoice] / renew
   grace --> canceled : CANCEL (customer) / cancelRequested
   paused --> active : RESUME_DUE at resumeAt / resume
   paused --> active : RESUME (customer) / resume
@@ -293,8 +351,8 @@ From `trialing`:
 
 From `active`:
 
-- `RENEWED(occurredAt, periodStart, periodEnd) (server)` [newer] stays put. The provider reports the next period paid; the subscription carries on into it.
-- `PAYMENT_FAILED(occurredAt, invoiceId) (server)` [newer] → `past_due`. The provider couldn't take a renewal payment, so we start retrying it on a schedule (days 1, 3 and 7).
+- `RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server)` [newer, currentAttempt] stays put. The provider reports the next period paid; the subscription carries on into it.
+- `PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server)` [newer, currentAttempt, unpaidInvoice] → `past_due`. The provider couldn't take a renewal payment, so we start retrying it on a schedule (days 1, 3 and 7).
 - `CHANGE_PLAN(plan) (customer)` [otherPlan] stays put. The customer switches plan mid-period; they are charged or credited the difference for the time left.
 - `PAUSE(resumeAt) (customer)` [futureDate] → `paused`. The customer pauses their subscription until a date they choose.
 - `CANCEL (customer)` → `canceled`. The customer cancels their subscription; it ends straight away.
@@ -303,21 +361,34 @@ From `past_due`:
 
 - The clock sends `RETRY_DUE` at nextRetryAt. The next scheduled retry of the failed payment is due.
 - `RETRY_DUE at nextRetryAt` → `charging`. It's time to retry, so we ask the provider to charge the failed invoice again.
-- `RENEWED(occurredAt, periodStart, periodEnd) (server)` [newer] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
+- `RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server)` [newer, currentAttempt, sameInvoice] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
 - `CANCEL (customer)` → `canceled`. The customer cancels their subscription; it ends straight away.
 
 From `charging`:
 
-- `PAYMENT_FAILED(occurredAt, invoiceId) (server)` [1. newer, retriesLeft] → `past_due`. The retry failed but there are retries left, so we wait for the next one.
-- `PAYMENT_FAILED(occurredAt, invoiceId) (server)` [2. newer] → `grace`. The last retry failed too, so the customer gets a final 3 days before the subscription ends.
-- `RENEWED(occurredAt, periodStart, periodEnd) (server)` [newer] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
+- The clock sends `CHECK_CHARGE` after 5 minutes. Five minutes have passed without an answer to the retry.
+- `CHECK_CHARGE after 5 minutes` [1. paid] → `active`. The receipt confirms the retry was paid.
+- `CHECK_CHARGE after 5 minutes` [2. declined, retriesLeft] → `past_due`. The receipt confirms a decline. Wait for the next retry.
+- `CHECK_CHARGE after 5 minutes` [3. declined] → `grace`. The receipt confirms the last retry failed.
+- `CHECK_CHARGE after 5 minutes` [else] → `charge_review`. The retry result is unknown. Flag the invoice for review.
+- `PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server)` [1. newer, currentAttempt, sameInvoice, retriesLeft] → `past_due`. The retry failed but there are retries left, so we wait for the next one.
+- `PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server)` [2. newer, currentAttempt, sameInvoice] → `grace`. The last retry failed too, so the customer gets a final 3 days before the subscription ends.
+- `RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server)` [newer, currentAttempt, sameInvoice] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
 - `CANCEL (customer)` → `canceled`. The customer cancels their subscription; it ends straight away.
+
+From `charge_review`:
+
+- `PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server)` [1. newer, currentAttempt, sameInvoice, retriesLeft] → `past_due`. The retry failed but there are retries left, so we wait for the next one.
+- `PAYMENT_FAILED(occurredAt, invoiceId, opId?) (server)` [2. newer, currentAttempt, sameInvoice] → `grace`. The last retry failed too, so the customer gets a final 3 days before the subscription ends.
+- `RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server)` [newer, currentAttempt, sameInvoice] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
+- `CANCEL (customer)` → `canceled`. The customer cancels their subscription; it ends straight away.
+- `RECEIPT_READY(opId) (server)` [currentAttempt] → `charging`. The delayed receipt is available. Restart the check without charging again.
 
 From `grace`:
 
 - The clock sends `GRACE_OVER` at endsAt. The 3-day grace period after the last failed retry has run out.
 - `GRACE_OVER at endsAt` → `canceled`. The customer never paid, so the subscription is cancelled for non-payment.
-- `RENEWED(occurredAt, periodStart, periodEnd) (server)` [newer] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
+- `RENEWED(occurredAt, invoiceId, opId?, periodStart, periodEnd) (server)` [newer, currentAttempt, sameInvoice] → `active`. The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period.
 - `CANCEL (customer)` → `canceled`. The customer cancels their subscription; it ends straight away.
 
 From `paused`:

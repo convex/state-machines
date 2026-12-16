@@ -132,7 +132,7 @@ describe("the provider's webhooks", () => {
     const failed = { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" } as const;
     expect(await s.webhook("evt_1", failed)).toMatchObject({ status: "done", to: "past_due" });
     expect(await s.webhook("evt_1", failed)).toEqual({ status: "duplicate" });
-    const renewed = { type: "RENEWED", occurredAt: Date.now(), periodStart: 0, periodEnd: 1 } as const;
+    const renewed = { type: "RENEWED", invoiceId: "in_1", occurredAt: Date.now(), periodStart: 0, periodEnd: 1 } as const;
     expect(await errorOf(s.webhook("evt_1", renewed))).toMatchObject({ code: "EVENT_ID_REUSED" });
   });
 
@@ -141,7 +141,7 @@ describe("the provider's webhooks", () => {
     const now = Date.now();
     // The renewal happened after the failure (the card was updated), but
     // its webhook arrived first.
-    await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS });
+    await s.webhook("evt_paid", { type: "RENEWED", invoiceId: "in_1", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS });
     expect((await s.row()).providerEventAt).toBe(now);
     expect(await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: now - 60_000, invoiceId: "in_1" })).toMatchObject({
       status: "rejected",
@@ -190,7 +190,7 @@ describe("the provider's webhooks", () => {
     expect((await s.state()).kind).toBe("grace");
     // Without `RENEWED: paid` on grace, this compiles and is refused.
     const now = Date.now();
-    expect(await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS })).toMatchObject({
+    expect(await s.webhook("evt_paid", { type: "RENEWED", invoiceId: "in_1", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS })).toMatchObject({
       status: "done",
       from: "grace",
       to: "active",
@@ -204,7 +204,7 @@ describe("the provider's webhooks", () => {
     await s.webhook("evt_failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "in_1" });
     expect(await s.change({ type: "CANCEL" })).toMatchObject({ from: "past_due", to: "canceled" });
     const now = Date.now();
-    expect(await s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS })).toMatchObject({
+    expect(await s.webhook("evt_paid", { type: "RENEWED", invoiceId: "in_1", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS })).toMatchObject({
       status: "rejected",
       code: "NOT_ACCEPTED",
     });
@@ -225,7 +225,7 @@ describe("what the types and the runtime catch, and what they don't", () => {
       async (_ctx, { event }) => ({ periodStart: event.periodStart, periodEnd: event.periodEnd }) as never,
     );
     const now = Date.now();
-    expect(await errorOf(s.webhook("evt_paid", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }))).toMatchObject({
+    expect(await errorOf(s.webhook("evt_paid", { type: "RENEWED", invoiceId: "in_1", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }))).toMatchObject({
       code: "WRONG_STATE",
       message: expect.stringContaining("subscription's renew effect returned undefined"),
     });
@@ -240,7 +240,7 @@ describe("what the types and the runtime catch, and what they don't", () => {
     // JavaScript fails safely, and the failing timer shows.
     const spread = vi
       .spyOn(codeOf(subscription).effects, "retryCharge")
-      .mockImplementation(async (_ctx, { state }) => ({ ...state, kind: "charging" }) as never);
+      .mockImplementation(async (_ctx, { state }) => ({ ...state, kind: "charging", opId: "one" }) as never);
     await advanceTime(s.t, DAY + 30_000, 1_000);
     expect((await s.state()).kind).toBe("past_due");
     expect(spread).toHaveBeenCalledTimes(1); // its retry is a minute after its deadline
@@ -293,7 +293,7 @@ test("a direct server send updates the watermark too, so an older endpoint webho
   const now = Date.now();
   await internalRun(s.t, (ctx) =>
     subscription.send(ctx, s.id, {
-      type: "RENEWED",
+      type: "RENEWED", invoiceId: "in_1",
       occurredAt: now,
       periodStart: now,
       periodEnd: now + PERIOD_MS,
@@ -326,7 +326,7 @@ test("a cancellation from a page loaded before a renewal still applies after it"
   const seen = await s.state();
   if (seen.kind !== "active") throw new Error("Not active");
   const periodEnd = seen.periodEnd + PERIOD_MS;
-  await s.webhook("renew-before-cancel", { type: "RENEWED", occurredAt: Date.now(), periodStart: seen.periodEnd, periodEnd });
+  await s.webhook("renew-before-cancel", { type: "RENEWED", invoiceId: "in_1", occurredAt: Date.now(), periodStart: seen.periodEnd, periodEnd });
   expect(await s.row()).toMatchObject({ state: { kind: "active", periodEnd } });
   // The customer saw another period, but the same kind of state, and nothing
   // checks what they saw.
@@ -341,8 +341,93 @@ test("an unknown extra field through a spread compiles, but fails runtime valida
     return { ...extra, kind: "active", periodStart: event.periodStart, periodEnd: event.periodEnd };
   });
   const now = Date.now();
-  expect(await errorOf(s.webhook("unknown-field", { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }))).toMatchObject(
+  expect(await errorOf(s.webhook("unknown-field", { type: "RENEWED", invoiceId: "in_1", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS }))).toMatchObject(
     { code: "WRONG_STATE" },
   );
   expect(await s.t.run((ctx) => ctx.db.query("providerEvents").collect())).toEqual([]);
+});
+
+test("a thrown renewal callback recovers the original period without charging again", async () => {
+  const s = await activeSetup();
+  const start = Date.now() + DAY;
+  await s.webhook("failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "one" });
+  vi.spyOn(codeOf(subscription).effects, "renew").mockRejectedValueOnce(new Error("callback failed"));
+  await advanceTime(s.t, DAY, 60_000);
+  expect((await s.state()).kind).toBe("charging");
+  await advanceTime(s.t, 5 * 60_000, 1_000);
+  expect(await s.state()).toEqual({ kind: "active", paidInvoiceId: "one", periodStart: start, periodEnd: start + PERIOD_MS });
+});
+
+test("a late callback from an earlier attempt cannot settle the next retry", async () => {
+  const s = await activeSetup("slow");
+  const failedAt = Date.now();
+  await s.webhook("failed", { type: "PAYMENT_FAILED", occurredAt: failedAt, invoiceId: "one" });
+  await advanceTime(s.t, DAY + 6 * 60_000, 60_000);
+  const first = await s.state();
+  if (first.kind !== "charge_review") throw new Error("Expected a missing receipt to need review");
+  expect(await s.webhook("wrong", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "other", opId: first.opId })).toMatchObject({ code: "GUARD_BLOCKED" });
+  await s.webhook("declined", { type: "PAYMENT_FAILED", opId: first.opId, occurredAt: Date.now(), invoiceId: "one" });
+  await advanceTime(s.t, failedAt + 3 * DAY - Date.now(), 60_000);
+  const second = await s.state();
+  expect(second).toMatchObject({ kind: "charging", retries: 1, opId: expect.not.stringMatching(first.opId) });
+  await s.t.run(ctx => ctx.db.insert("providerReceipts", { opId: first.opId, occurredAt: Date.now(), outcome: "paid" }));
+  await s.t.mutation(internal.subscription.provider.finishInvoice, { subscriptionId: s.id, opId: first.opId });
+  expect(await s.webhook("old-attempt", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "one", opId: first.opId })).toMatchObject({ code: "GUARD_BLOCKED" });
+  expect(await s.state()).toEqual(second);
+  await s.change({ type: "CANCEL" });
+  await advanceTime(s.t, 6 * 60_000);
+  expect(await s.state()).toMatchObject({ kind: "canceled", reason: "requested" });
+});
+
+test("reconciled declines keep the original retry dates and end in grace", async () => {
+  const s = await activeSetup("broke");
+  const failedAt = Date.now();
+  await s.webhook("failed", { type: "PAYMENT_FAILED", occurredAt: failedAt, invoiceId: "one" });
+  for (const [i, day] of [1, 3, 7].entries()) {
+    const dueAt = failedAt + day * DAY;
+    vi.spyOn(codeOf(subscription).effects, i === 2 ? "startGrace" : "nextRetry").mockRejectedValueOnce(new Error("callback failed"));
+    await advanceTime(s.t, dueAt - Date.now(), 60_000);
+    expect(await s.state()).toMatchObject({ kind: "charging", retries: i });
+    await advanceTime(s.t, 5 * 60_000, 60_000);
+    expect((await s.row()).providerEventAt).toBe(dueAt);
+    expect((await s.state()).kind).toBe(i === 2 ? "grace" : "past_due");
+  }
+});
+
+test("cancel keeps a paid attempt available for review without reopening access", async () => {
+  const s = await activeSetup();
+  await s.webhook("failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "one" });
+  vi.spyOn(codeOf(subscription).effects, "renew").mockRejectedValueOnce(new Error("callback failed"));
+  await advanceTime(s.t, DAY, 60_000);
+  const state = await s.state();
+  if (state.kind !== "charging") throw new Error("Expected an outstanding payment");
+  await s.change({ type: "CANCEL" });
+  await s.t.mutation(internal.subscription.provider.finishInvoice, { subscriptionId: s.id, opId: state.opId });
+  expect(await s.state()).toMatchObject({ kind: "canceled", reviewOpId: state.opId });
+  expect(await s.t.run(ctx => ctx.db.query("providerReceipts").collect())).toMatchObject([{ opId: state.opId, outcome: "paid" }]);
+});
+
+test("an invoice paid separately wins over a same-time decline", async () => {
+  const s = await activeSetup("slow");
+  await s.webhook("failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "one" });
+  await advanceTime(s.t, DAY, 60_000);
+  const now = Date.now();
+  const paid = { type: "RENEWED", occurredAt: now, periodStart: now, periodEnd: now + PERIOD_MS } as const;
+  expect(await s.webhook("other", { ...paid, invoiceId: "other" })).toMatchObject({ code: "GUARD_BLOCKED" });
+  expect(await s.webhook("paid", { ...paid, invoiceId: "one" })).toMatchObject({ to: "active" });
+  expect(await s.webhook("tie", { type: "PAYMENT_FAILED", occurredAt: now, invoiceId: "one" })).toMatchObject({ code: "GUARD_BLOCKED" });
+  expect(await s.timers()).toEqual([]);
+});
+
+test("a delayed worker restarts the receipt check without a second charge", async () => {
+  const s = await activeSetup();
+  await s.webhook("failed", { type: "PAYMENT_FAILED", occurredAt: Date.now(), invoiceId: "one" });
+  const enqueue = vi.spyOn(codeOf(subscription).jobs, "retryInvoice").mockResolvedValueOnce(undefined);
+  await advanceTime(s.t, DAY + 6 * 60_000, 60_000);
+  const state = await s.state();
+  if (state.kind !== "charge_review") throw new Error("Expected review before the worker started");
+  await s.t.mutation(internal.subscription.provider.processInvoice, { subscriptionId: s.id, opId: state.opId });
+  await advanceTime(s.t, 5 * 60_000, 60_000);
+  expect(await s.state()).toMatchObject({ kind: "active", paidInvoiceId: "one" });
+  expect(enqueue).toHaveBeenCalledTimes(1);
 });
