@@ -2,26 +2,15 @@
 
 ## Releases
 
-Include a changeset with changes that need a release:
+To release, open a PR that bumps `version` in `package.json` (and
+`package-lock.json`, with `npm install`) and adds a `## <version>` section at the
+top of `CHANGELOG.md` saying what changed for users. Docs-only and
+development-tooling changes don't need a release.
 
-```sh
-npx changeset
-```
+The examples are npm workspaces that install the library from the root, which
+Changesets can't version, so the bump is done by hand.
 
-Choose the version bump, describe the user-visible change, and commit the
-generated file with your implementation. Docs-only and development-tooling
-changes do not need a changeset.
-
-Once your PR is open, add its number in parentheses at the end of the first
-paragraph of each changeset, for example `(#279)`.
-
-Merging to `main` opens or updates a release PR that bumps the version and moves
-the changesets into `CHANGELOG.md`. Review and merge it when ready. Click
-**Approve workflows to run** on the PR if its checks are waiting for approval.
-To refresh it manually, run the
-[Update release PR workflow](./.github/workflows/version.yml) on main.
-
-When the release PR merges, CI tags the commit that set the new version as
+When that PR merges, CI tags the commit that set the new version as
 `v<version>` and starts the [Release workflow](./.github/workflows/release.yml)
 on that tag. To release a different commit, tag it yourself:
 
@@ -46,21 +35,10 @@ npm stage approve <stage-id>
 Use the stage ID from the workflow log. Approve versions in order to avoid
 moving `latest` backward.
 
-### Local preparation and prereleases
+### Prereleases
 
-To prepare a release locally instead of using the bot:
-
-```sh
-npm ci
-npm run check
-npx changeset version
-```
-
-Review and commit the version, changelog, and consumed changesets, then merge
-through a checked PR.
-
-For a branch prerelease, prepare a prerelease version with Changesets on that
-branch and tag its commit, such as `v1.2.3-alpha.0`. The first prerelease
+For a branch prerelease, set a prerelease version on that branch, such as
+`1.2.3-alpha.0`, and tag its commit `v1.2.3-alpha.0`. The first prerelease
 identifier selects the npm channel, such as `alpha`.
 
 ### Recovery
