@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+The README now links to the docs, playground and examples, with a picture of orders moving through a machine. No code changes (#34).
+
 ## 0.2.0
 
 Timers are now a deadline field in the row's state, delivered by one loop on the component's own Batch Worker, and machine definitions are checked more strictly. Apps with timers need a migration: see the upgrade steps below (#32).
