@@ -1,5 +1,9 @@
 # State machines for Convex
 
+[Docs](https://grandiose-aardvark-778.convex.site) · [Playground](https://grandiose-aardvark-778.convex.site/playground) · [Examples](https://grandiose-aardvark-778.convex.site/examples)
+
+[![Made-up tea orders moving between their states, with each move lighting up its arrow on the diagram](https://raw.githubusercontent.com/convex/state-machines/main/docs/orders.gif)](https://grandiose-aardvark-778.convex.site)
+
 Write your app's lifecycles (an order, a build, a booking) as state machines that run inside your own Convex mutations. The rules are plain data, so the diagram is drawn from the same rules the code runs and can't drift from it. The state is a typed field on your own row, so you query it like any other field.
 
 It's a Convex component, `@convex-dev/state-machines`: a library your mutations call, and a small component that keeps each machine's history. It's experimental.

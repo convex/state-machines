@@ -2,7 +2,7 @@
   "name": "@convex-dev/state-machines",
   "description": "State machines for Convex: the rules are data, the state is a typed field on your own row, and the diagram is drawn from the rules the code runs.",
   "repository": "github:convex/state-machines",
-  "homepage": "https://github.com/convex/state-machines#readme",
+  "homepage": "https://grandiose-aardvark-778.convex.site",
   "bugs": {
     "url": "https://github.com/convex/state-machines/issues"
   },
