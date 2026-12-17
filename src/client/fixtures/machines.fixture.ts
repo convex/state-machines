@@ -160,7 +160,7 @@ export const poll = defineMachine(
   },
   {
     callers: { anyone: () => true },
-    guards: { more: (_ctx, { state }) => state.ticks < state.stopAt },
+    guards: { more: (ctx, args) => probe.pollMore(ctx, args) },
     effects: {
       watch: async (_ctx, { event }) => ({ kind: "watching", ticks: 0, stopAt: event.stopAt }),
       tick: async (_ctx, { state }) => ({ ...state, ticks: state.ticks + 1 }),
@@ -357,6 +357,10 @@ export const probe = {
   echo: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 10 }),
   due: async (_ctx: unknown, args: { id: string; state: Idle }): Promise<unknown> => ({ ...args.state, n: args.state.n + 1, dueAt: Date.now() + 60_000 }),
   ok: async (_ctx: unknown, _args: unknown): Promise<boolean> => true,
+  anyone: async (_ctx: unknown, _args: unknown): Promise<boolean> => true,
+  pollMore: async (_ctx: unknown, args: { state: { ticks: number; stopAt: number } }): Promise<boolean> => args.state.ticks < args.state.stopAt,
+  viewerRead: async (_ctx: unknown): Promise<boolean> => viewerChecks.read,
+  viewerSend: async (_ctx: unknown): Promise<boolean> => viewerChecks.send,
   targets: (_args: { id: string }): unknown => [],
   job: async (_ctx: unknown, _args: unknown): Promise<void> => {},
   startJob: async (_ctx: unknown, _args: unknown): Promise<void> => {},
@@ -395,7 +399,7 @@ export const tester = defineMachine(
     },
   },
   {
-    callers: { anyone: () => true },
+    callers: { anyone: (ctx, args) => probe.anyone(ctx, args) },
     guards: { ok: (ctx, args) => probe.ok(ctx, args) },
     effects: {
       make: async (_ctx, { event }) => ({ kind: "idle", n: 0, dueAt: event.dueAt, data: new ArrayBuffer(1) }),
@@ -435,7 +439,7 @@ export const surveyJob = machines.internalQuery({ args: { id: v.id("jobs") }, ha
 
 // The viewer's functions as a page calls them: public, behind the app's checks, which a test turns off.
 export const viewerChecks = { read: true, send: true };
-const viewer = machines.defineViewer({ read: () => viewerChecks.read, send: () => viewerChecks.send });
+const viewer = machines.defineViewer({ read: (ctx) => probe.viewerRead(ctx), send: (ctx) => probe.viewerSend(ctx) });
 export const { getOverview: viewerOverview, countRowsByState: viewerCounts, listRows: viewerRows, findRow: viewerRow, sendEvent: viewerSend, createRow: viewerCreate } = viewer.defineFunctions();
 // With an app's own query builder (one that counts its calls here), a page reads through it.
 export const ownQueryCalls = { count: 0 };
@@ -492,4 +496,21 @@ export const pokeCatchingError = machines.mutation({
       return "caught";
     }
   },
+});
+
+export const inspectTesterQuery = queryGeneric({
+  args: { id: v.id("testers") },
+  handler: (ctx, { id }) => tester.inspect(ctx, id),
+});
+export const inspectTesterMutation = machines.mutation({
+  args: { id: v.id("testers") },
+  handler: (ctx, { id }) => tester.inspect(ctx, id),
+});
+export const surveyTesterQuery = machines.internalQuery({
+  args: { id: v.id("testers") },
+  handler: (ctx, { id }) => tester.survey(ctx, id),
+});
+export const surveyTesterMutation = machines.internalMutation({
+  args: { id: v.id("testers") },
+  handler: (ctx, { id }) => tester.survey(ctx, id),
 });

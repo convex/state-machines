@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { color, guest, HEARTBEAT_MS, job, kit, KIT_MS, machines, MAX_RUN_MS, part, ping, poll, power, probe, room, tester, TICK_MS } from "./fixtures/machines.fixture.js";
 import * as fixture from "./fixtures/machines.fixture.js";
 import schema from "./fixtures/schema.fixture.js";
-import { defineMachine, defineMachines, deliverEventArgs, listMissingDescriptions, type AppCtx } from "./machine.js";
+import { defineMachine, defineMachines, deliverEventArgs, listMissingDescriptions, type AppCtx, type GuardCtx } from "./machine.js";
 import { drawLinkedDiagram, drawStateDiagram, explainTransitions, formatDuration } from "./mermaid.js";
 import { advanceTime, getInternalCtx, components, listHistoryOf, initFixtureTest, modules } from "./setup.test.js";
 
@@ -2110,5 +2110,226 @@ describe("jobs", () => {
         { callers: { anyone: () => true } },
       ),
     ).toThrow();
+  });
+});
+
+describe("GuardCtx runQuery", () => {
+  const countLedger = makeFunctionReference<"query", Record<string, never>, number>("fixtures/machines.fixture:countLedger");
+  const inspectTesterQuery = makeFunctionReference<"query", { id: GenericId<"testers"> }, { kind: string; events: { event: string; allowed: boolean | string; code?: string }[] } | null>(
+    "fixtures/machines.fixture:inspectTesterQuery",
+  );
+  const inspectTesterMutation = makeFunctionReference<"mutation", { id: GenericId<"testers"> }, { kind: string; events: { event: string; allowed: boolean | string; code?: string }[] } | null>(
+    "fixtures/machines.fixture:inspectTesterMutation",
+  );
+  const surveyTesterQuery = makeFunctionReference<"query", { id: GenericId<"testers"> }, { kind: string; events: { event: string; allowed: boolean | string; code?: string }[] } | null>(
+    "fixtures/machines.fixture:surveyTesterQuery",
+  );
+  const surveyTesterMutation = makeFunctionReference<"mutation", { id: GenericId<"testers"> }, { kind: string; events: { event: string; allowed: boolean | string; code?: string }[] } | null>(
+    "fixtures/machines.fixture:surveyTesterMutation",
+  );
+  const viewerOverview = makeFunctionReference<"query", Record<string, never>, { send: boolean } | null>("fixtures/machines.fixture:viewerOverview");
+  const viewerRow = makeFunctionReference<"query", { table: string; id: string }, { doc: unknown } | null>("fixtures/machines.fixture:viewerRow");
+  const viewerSend = makeFunctionReference<"mutation", { machine: string; id: string; event: { type: string } }, { status: string; to?: string }>("fixtures/machines.fixture:viewerSend");
+  const viewerCreate = makeFunctionReference<"mutation", { machine: string; fields: { name: string }; event: { type: string; dueAt: number } }, { status: string; to?: string }>(
+    "fixtures/machines.fixture:viewerCreate",
+  );
+
+  function assertReadOnlyGuardCtx(ctx: unknown) {
+    const g = ctx as Record<string, unknown> & { db: Record<string, unknown> };
+    expect(Object.keys(g).sort()).toEqual(["auth", "db", "runQuery"]);
+    expect("runMutation" in g).toBe(false);
+    expect("scheduler" in g).toBe(false);
+    expect(g.runMutation).toBeUndefined();
+    expect(g.scheduler).toBeUndefined();
+    expect(Object.keys(g.db).sort()).toEqual(["get", "normalizeId", "query", "system"]);
+    for (const method of ["insert", "patch", "replace", "delete"]) {
+      expect(method in g.db).toBe(false);
+      expect(g.db[method]).toBeUndefined();
+    }
+    expect(typeof g.runQuery).toBe("function");
+  }
+
+  test("callers and guards run bound ctx.runQuery on create, tryCreate, send, and trySend with read-only db and no runMutation/scheduler", async () => {
+    const t = initFixtureTest();
+    // Caller requires at least 1 ledger row; guard requires at least 2 (and also queries the stateMachines component).
+    vi.spyOn(probe, "anyone").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) >= 1;
+    });
+    vi.spyOn(probe, "ok").mockImplementation(async (ctx, args) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      const { id } = args as { id: string };
+      const hist = await runQuery(components.stateMachines.lib.list, { machine: "tester", subject: id, paginationOpts: { numItems: 10, cursor: null } });
+      return (await runQuery(countLedger, {})) >= 2 && hist.page.length >= 1;
+    });
+
+    const dueAt = Date.now() + 60_000;
+    // 0 ledger rows: create and tryCreate are refused by the caller's runQuery check.
+    expect(await codeOf(t.run((ctx) => tester.create(ctx, { name: "a" }, { type: "MAKE", dueAt })))).toBe("NOT_ALLOWED");
+    expect(await t.run((ctx) => tester.tryCreate(ctx, { name: "a" }, { type: "MAKE", dueAt }))).toMatchObject({ status: "rejected", code: "NOT_ALLOWED" });
+
+    // 1 ledger row: create and tryCreate pass the caller check; send and trySend are blocked by the guard's runQuery check.
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r1" }));
+    const id = await created(t.run((ctx) => tester.create(ctx, { name: "a" }, { type: "MAKE", dueAt })));
+    expect(await t.run((ctx) => tester.tryCreate(ctx, { name: "b" }, { type: "MAKE", dueAt }))).toMatchObject({ status: "done", to: "idle" });
+    expect(await codeOf(t.run((ctx) => tester.send(ctx, id, { type: "POKE" })))).toBe("GUARD_BLOCKED");
+    expect(await t.run((ctx) => tester.trySend(ctx, id, { type: "POKE" }))).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED" });
+
+    // 2 ledger rows: both caller and guard pass on send and trySend.
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r2" }));
+    expect(await t.run((ctx) => tester.send(ctx, id, { type: "POKE" }))).toMatchObject({ from: "idle", to: "idle" });
+    expect(await t.run((ctx) => tester.trySend(ctx, id, { type: "POKE" }))).toMatchObject({ status: "done", from: "idle", to: "idle" });
+    expect(await testerState(t, id)).toMatchObject({ kind: "idle", n: 2 });
+
+    // A start guard also gets bound ctx.runQuery on create and tryCreate.
+    const mini = defineSchema({
+      ledger: defineTable({ note: v.string() }),
+      items: defineTable({ state: v.union(v.object({ kind: v.literal("open") })) }),
+    });
+    const item = defineMachine(
+      mini,
+      {
+        name: "item",
+        table: "items",
+        history: false,
+        callers: { anyone: "Anyone." },
+        events: { anyone: { OPEN: {} } },
+        guards: { hasLedger: "Ledger is empty." },
+        states: { start: { on: { OPEN: { to: "open", guard: "hasLedger" } } }, open: {} },
+      },
+      {
+        callers: { anyone: () => true },
+        guards: {
+          hasLedger: async (ctx) => {
+            assertReadOnlyGuardCtx(ctx);
+            const { runQuery } = ctx;
+            return (await runQuery(countLedger, {})) > 0;
+          },
+        },
+      },
+    );
+    defineMachines(mini, [item], builders);
+    const mt = convexTest(mini, modules);
+    expect(await mt.run((ctx) => item.tryCreate(ctx, {}, { type: "OPEN" }))).toMatchObject({ status: "rejected", code: "GUARD_BLOCKED" });
+    expect(await codeOf(mt.run((ctx) => item.create(ctx, {}, { type: "OPEN" })))).toBe("GUARD_BLOCKED");
+    await mt.run((ctx) => ctx.db.insert("ledger", { note: "ready" }));
+    expect(await mt.run((ctx) => item.tryCreate(ctx, {}, { type: "OPEN" }))).toMatchObject({ status: "done", to: "open" });
+    expect(await mt.run((ctx) => item.create(ctx, {}, { type: "OPEN" }))).toMatchObject({ from: "start", to: "open" });
+  });
+
+  test("inspect runs callers and guards with ctx.runQuery from both QueryCtx and MutationCtx", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+
+    vi.spyOn(probe, "anyone").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) >= 1;
+    });
+    vi.spyOn(probe, "ok").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) >= 2;
+    });
+
+    // 0 ledger rows: caller check fails -> inspect returns null from both QueryCtx and MutationCtx.
+    expect(await t.query(inspectTesterQuery, { id })).toBeNull();
+    expect(await t.mutation(inspectTesterMutation, { id })).toBeNull();
+
+    // 1 ledger row: caller passes, guard fails -> POKE is GUARD_BLOCKED in both QueryCtx and MutationCtx.
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r1" }));
+    const fromQuery1 = (await t.query(inspectTesterQuery, { id }))!;
+    const fromMutation1 = (await t.mutation(inspectTesterMutation, { id }))!;
+    expect(fromQuery1.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: false, code: "GUARD_BLOCKED" });
+    expect(fromMutation1.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: false, code: "GUARD_BLOCKED" });
+
+    // 2 ledger rows: both caller and guard pass -> POKE is allowed in both QueryCtx and MutationCtx.
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r2" }));
+    const fromQuery2 = (await t.query(inspectTesterQuery, { id }))!;
+    const fromMutation2 = (await t.mutation(inspectTesterMutation, { id }))!;
+    expect(fromQuery2.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: true });
+    expect(fromMutation2.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: true });
+  });
+
+  test("survey runs guards with ctx.runQuery from both internalQuery and internalMutation", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+
+    vi.spyOn(probe, "ok").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) >= 1;
+    });
+
+    // 0 ledger rows: POKE is GUARD_BLOCKED in both internalQuery and internalMutation.
+    const q0 = (await t.query(surveyTesterQuery, { id }))!;
+    const m0 = (await t.mutation(surveyTesterMutation, { id }))!;
+    expect(q0.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: false, code: "GUARD_BLOCKED" });
+    expect(m0.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: false, code: "GUARD_BLOCKED" });
+
+    // 1 ledger row: POKE is allowed in both internalQuery and internalMutation.
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r1" }));
+    const q1 = (await t.query(surveyTesterQuery, { id }))!;
+    const m1 = (await t.mutation(surveyTesterMutation, { id }))!;
+    expect(q1.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: true });
+    expect(m1.events.find((e) => e.event === "POKE")).toMatchObject({ allowed: true });
+  });
+
+  test("timer delivery runs guards with bound ctx.runQuery and read-only GuardCtx", async () => {
+    const t = initFixtureTest();
+    const ledgerId = await t.run((ctx) => ctx.db.insert("ledger", { note: "keep-going" }));
+    vi.spyOn(probe, "pollMore").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) > 0;
+    });
+
+    const id = await created(t.run((ctx) => poll.create(ctx, {}, { type: "WATCH", stopAt: 99 })));
+    // With a ledger row present, the timer's guard returns true and keeps polling.
+    await advanceTime(t, TICK_MS);
+    expect(await t.run(async (ctx) => (await ctx.db.get("polls", id))!.state)).toMatchObject({ kind: "watching", ticks: 1 });
+
+    // Once the ledger row is removed, the next timer delivery sees 0 and stops.
+    await t.run((ctx) => ctx.db.delete("ledger", ledgerId));
+    await advanceTime(t, TICK_MS);
+    expect(await t.run(async (ctx) => (await ctx.db.get("polls", id))!.state)).toEqual({ kind: "stopped" });
+  });
+
+  test("ViewerChecks read and send receive bound ctx.runQuery, read-only db, and no runMutation/scheduler", async () => {
+    const t = initFixtureTest();
+    const [id] = await makeTesters(t, 1);
+
+    vi.spyOn(probe, "viewerRead").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) >= 1;
+    });
+    vi.spyOn(probe, "viewerSend").mockImplementation(async (ctx) => {
+      assertReadOnlyGuardCtx(ctx);
+      const { runQuery } = ctx as GuardCtx;
+      return (await runQuery(countLedger, {})) >= 2;
+    });
+
+    // 0 ledger rows: read fails -> queries return null, mutations refuse with VIEWER_SEND_OFF.
+    expect(await t.query(viewerOverview, {})).toBeNull();
+    expect(await t.query(viewerRow, { table: "testers", id })).toBeNull();
+    expect(await codeOf(t.mutation(viewerSend, { machine: "tester", id, event: { type: "POKE" } }))).toBe("VIEWER_SEND_OFF");
+    expect(await codeOf(t.mutation(viewerCreate, { machine: "tester", fields: { name: "v" }, event: { type: "MAKE", dueAt: Date.now() + 60_000 } }))).toBe("VIEWER_SEND_OFF");
+
+    // 1 ledger row: read passes, send fails.
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r1" }));
+    expect(await t.query(viewerOverview, {})).toMatchObject({ send: false });
+    expect(await t.query(viewerRow, { table: "testers", id })).not.toBeNull();
+    expect(await codeOf(t.mutation(viewerSend, { machine: "tester", id, event: { type: "POKE" } }))).toBe("VIEWER_SEND_OFF");
+    expect(await codeOf(t.mutation(viewerCreate, { machine: "tester", fields: { name: "v" }, event: { type: "MAKE", dueAt: Date.now() + 60_000 } }))).toBe("VIEWER_SEND_OFF");
+
+    // 2 ledger rows: both read and send pass, including through MutationCtx (where db must still be read-only).
+    await t.run((ctx) => ctx.db.insert("ledger", { note: "r2" }));
+    expect(await t.query(viewerOverview, {})).toMatchObject({ send: true });
+    expect(await t.mutation(viewerSend, { machine: "tester", id, event: { type: "POKE" } })).toMatchObject({ status: "done", to: "idle" });
+    expect(await t.mutation(viewerCreate, { machine: "tester", fields: { name: "v" }, event: { type: "MAKE", dueAt: Date.now() + 60_000 } })).toMatchObject({ status: "done", to: "idle" });
+    expect(await testerState(t, id)).toMatchObject({ kind: "idle", n: 1 });
   });
 });

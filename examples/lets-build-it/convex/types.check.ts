@@ -1,9 +1,9 @@
-import { defineSchema, defineTable, type Auth, type FunctionReference, type GenericDatabaseReader } from "convex/server";
+import { defineSchema, defineTable, type Auth, type FunctionReference, type GenericDatabaseReader, type GenericQueryCtx } from "convex/server";
 import { v, type Infer, type ObjectType } from "convex/values";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx as RawMutationCtx } from "./_generated/server";
 import type { MutationCtx } from "./functions";
-import { defineMachine, defineMachines, deliverEventArgs, type InternalCtx } from "@convex-dev/state-machines";
+import { defineMachine, defineMachines, deliverEventArgs, type GuardCtx, type InternalCtx } from "@convex-dev/state-machines";
 import { internal } from "./_generated/api";
 import { machines } from "./machines";
 // @ts-expect-error the library exports what an app uses, not its type machinery
@@ -174,10 +174,13 @@ export const effectCreates = defineMachine(
       kid: (guard, { id, row }) => {
         assert<Equal<typeof id, Id<"projects"> | undefined>>();
         assert<Equal<typeof row.accountId, Id<"accounts">>>();
-        // Guards and callers read, and see who's asking. Nothing else: no runQuery, no storage.
-        assert<Equal<typeof guard, { db: GenericDatabaseReader<DataModel>; auth: Auth }>>();
-        // @ts-expect-error a role's check can't run another function
-        void guard.runQuery;
+        // Guards and callers read (db and runQuery) and see who's asking. Nothing that writes: no runMutation, no scheduler, no storage.
+        assert<Equal<typeof guard, GuardCtx<DataModel>>>();
+        assert<Equal<typeof guard, { db: GenericDatabaseReader<DataModel>; auth: Auth; runQuery: GenericQueryCtx<DataModel>["runQuery"] }>>();
+        // @ts-expect-error a role's check can't run a mutation
+        void guard.runMutation;
+        // @ts-expect-error nor schedule work
+        void guard.scheduler;
         // @ts-expect-error nor write
         void guard.db.insert;
         return true;

@@ -247,8 +247,8 @@ type CreateFn<C, U> = <M extends AnyMachine & { name: MachineOf<Declared<U>> }>(
   event: Extract<EventFrom<RulesOf<M>, NameOf<C>>, { type: EventIn<Extract<Declared<U>, { machine: M["name"] }>> & StartEvents<RulesOf<M>> }>,
 ) => Promise<GenericId<M["~types"]["table"]>>;
 
-/** What guards and callers get: reads, and who's asking. */
-type GuardCtx<DM extends DM0> = { db: GenericDatabaseReader<DM>; auth: Auth };
+/** What guards, callers, and viewer checks get: read-only db, auth, and read-only runQuery. */
+export type GuardCtx<DM extends DM0 = DM0> = { db: GenericDatabaseReader<DM>; auth: Auth; runQuery: GenericQueryCtx<DM>["runQuery"] };
 /** A role's check. `id` is undefined on create, where `row` is the fields the row would have. */
 type CallerFn<DM extends DM0, C> = (ctx: GuardCtx<DM>, args: { id: GenericId<TableOf<C>> | undefined; row: Readonly<FieldsOf<DM, C>> }) => boolean | Promise<boolean>;
 type GuardFn<DM extends DM0, C, N> = (ctx: GuardCtx<DM>, args: StepArgs<DM, C, Uses<C, "guard", N>>) => boolean | Promise<boolean>;
@@ -573,7 +573,7 @@ function unwrapped(ctx: { db: unknown }) {
 }
 const reader = (db: Db) =>
   ({ get: db.get.bind(db), query: db.query.bind(db), normalizeId: db.normalizeId.bind(db), system: db.system }) as unknown as GenericDatabaseReader<DM0>;
-const guardCtx = (ctx: { db: unknown; auth: unknown }) => ({ db: reader(raw(ctx)), auth: ctx.auth });
+const guardCtx = (ctx: { db: unknown; auth: unknown; runQuery: GenericQueryCtx<DM0>["runQuery"] }) => ({ db: reader(raw(ctx)), auth: ctx.auth, runQuery: ctx.runQuery.bind(ctx) });
 
 // Callers, guards, effects and links get frozen copies of the row, the state
 // and the event, so `state.n++` throws instead of changing the snapshot the

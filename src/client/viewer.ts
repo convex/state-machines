@@ -19,7 +19,7 @@
 // without one they always refuse.
 import type { Auth, GenericDatabaseReader, GenericDatabaseWriter, GenericDataModel, GenericMutationCtx, GenericQueryCtx, PaginationResult } from "convex/server";
 import { ConvexError, v, type GenericId, type Value } from "convex/values";
-import type { HistoryEntry, Manifest, Survey, SurveyOptions, TryCreateResult, TrySendResult } from "./machine.js";
+import type { GuardCtx, HistoryEntry, Manifest, Survey, SurveyOptions, TryCreateResult, TrySendResult } from "./machine.js";
 
 type Loose = Record<string, unknown>;
 type Db = GenericDatabaseWriter<GenericDataModel>;
@@ -28,12 +28,12 @@ type ReadCtx = { auth: Auth; db: object; runQuery: GenericQueryCtx<GenericDataMo
 type WriteCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & { db: object };
 type Event = { type: string } & Loose;
 
-/** Who may use the viewer. Each check gets what a guard gets: reads, and who's asking. */
+/** Who may use the viewer. Each check gets what a guard gets: read-only db, who's asking, and read-only runQuery. */
 export type ViewerChecks<DM extends GenericDataModel = GenericDataModel> = {
   /** Runs before every one of the viewer's functions. False: it answers null. */
-  read: (ctx: { db: GenericDatabaseReader<DM>; auth: Auth }) => boolean | Promise<boolean>;
+  read: (ctx: GuardCtx<DM>) => boolean | Promise<boolean>;
   /** Who may send and create as an operator, past the roles' checks. Left out, nobody can. */
-  send?: (ctx: { db: GenericDatabaseReader<DM>; auth: Auth }) => boolean | Promise<boolean>;
+  send?: (ctx: GuardCtx<DM>) => boolean | Promise<boolean>;
 };
 
 /** The args of the viewer's functions, for an app that wraps one. An event and a new row's fields are checked by the machine. */
@@ -152,6 +152,9 @@ export function cutParentLoops(infos: { table: string; parent: { table: string }
   }
 }
 
+const reader = <DM extends GenericDataModel>(db: Db) =>
+  ({ get: db.get.bind(db), query: db.query.bind(db), normalizeId: db.normalizeId.bind(db), system: db.system }) as unknown as GenericDatabaseReader<DM>;
+
 export function makeViewer<DM extends GenericDataModel>({ tables, owned, runs, raw }: ViewerDeps, checks: ViewerChecks<DM>) {
   const byName = new Map(runs.map((run) => [run.name, run]));
   const machineTables = [...new Set(runs.map((run) => run.table))];
@@ -197,7 +200,11 @@ export function makeViewer<DM extends GenericDataModel>({ tables, owned, runs, r
     ...Object.values(details).flatMap((detail) => Object.values(detail.ids).flatMap((fields) => Object.values(fields).filter((table) => !table.startsWith("_")))),
   ]);
 
-  const guardCtx = (ctx: { db: object; auth: Auth }) => ({ db: raw(ctx) as unknown as GenericDatabaseReader<DM>, auth: ctx.auth });
+  const guardCtx = (ctx: ReadCtx): GuardCtx<DM> => ({
+    db: reader<DM>(raw(ctx)),
+    auth: ctx.auth,
+    runQuery: ctx.runQuery.bind(ctx) as GenericQueryCtx<DM>["runQuery"],
+  });
   const reads = async (ctx: ReadCtx) => !!(await checks.read(guardCtx(ctx)));
   const sends = async (ctx: ReadCtx) => !!checks.send && (await reads(ctx)) && !!(await checks.send(guardCtx(ctx)));
   // The operator's functions throw when they're off: a page that offers them was told it could.
