@@ -562,7 +562,7 @@ describe("the catalog's checks", () => {
     const problems = define(false);
     expect(problems).toContain("mug, cup, jug have timers or ignore links, which run through three of the app's functions: the stateMachines component's loop calls findDueTimers and deliverDueTimers");
     expect(problems).toContain("Pass the catalog `functions: internal.machines`");
-    expect(problems).toContain("add to convex/machines.ts:\n  export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory } = machines.defineFunctions();");
+    expect(problems).toContain("add to convex/machines.ts:\n  export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory, deleteSubjectHistory } = machines.defineFunctions();");
     expect(problems.match(/component's loop/g)).toHaveLength(1);
     // A catalog with no timers needs neither the loop nor its component.
     const plain = defineSchema({ cups: defineTable({ state: v.union(v.object({ kind: v.literal("full") }), v.object({ kind: v.literal("empty") })) }) });

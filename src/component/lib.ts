@@ -11,6 +11,7 @@ const MINUTE = 60_000;
 const backoff = (attempts: number) => Math.min(MINUTE * 5 ** (attempts - 1), 360 * MINUTE);
 const failureKey = { machine: v.string(), subject: v.string(), state: v.string(), event: v.string() };
 const failureRow = v.object(failure);
+const subjectKey = v.object({ machine: v.string(), subject: v.string() });
 
 export const record = mutation({
   args: { facts: v.array(v.object(fact)) },
@@ -48,6 +49,48 @@ export const prune = mutation({
       .take(PRUNE_BATCH);
     for (const row of rows) await ctx.db.delete("history", row._id);
     return { deleted: rows.length, more: rows.length === PRUNE_BATCH };
+  },
+});
+
+/** Deletes up to `limit` (default 500) history and timer-failure rows across the given `(machine, subject)` pairs. Run until `more` is false. */
+export const deleteSubjectHistory = mutation({
+  args: { subjects: v.array(subjectKey), limit: v.optional(v.number()) },
+  returns: v.object({ deletedHistory: v.number(), deletedFailures: v.number(), more: v.boolean() }),
+  handler: async (ctx, { subjects, limit = PRUNE_BATCH }) => {
+    if (!Number.isFinite(limit) || limit < 1) throw new Error("`limit` must be a finite number >= 1.");
+    let remaining = Math.floor(limit);
+    let deletedHistory = 0;
+    let deletedFailures = 0;
+    const byMachine = new Map<string, Set<string>>();
+    for (const { machine, subject } of subjects) {
+      let set = byMachine.get(machine);
+      if (!set) byMachine.set(machine, (set = new Set()));
+      set.add(subject);
+    }
+    for (const [machine, subjectSet] of byMachine) {
+      for (const subject of subjectSet) {
+        const historyRows = await ctx.db
+          .query("history")
+          .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
+          .take(remaining + 1);
+        const historyToDelete = Math.min(historyRows.length, remaining);
+        for (let i = 0; i < historyToDelete; i++) await ctx.db.delete("history", historyRows[i]._id);
+        deletedHistory += historyToDelete;
+        remaining -= historyToDelete;
+        if (historyRows.length > historyToDelete) return { deletedHistory, deletedFailures, more: true };
+
+        const failureRows = await ctx.db
+          .query("failures")
+          .withIndex("by_subject", (q) => q.eq("machine", machine).eq("subject", subject))
+          .take(remaining + 1);
+        const failuresToDelete = Math.min(failureRows.length, remaining);
+        for (let i = 0; i < failuresToDelete; i++) await ctx.db.delete("failures", failureRows[i]._id);
+        deletedFailures += failuresToDelete;
+        remaining -= failuresToDelete;
+        if (failureRows.length > failuresToDelete) return { deletedHistory, deletedFailures, more: true };
+      }
+    }
+    return { deletedHistory, deletedFailures, more: false };
   },
 });
 

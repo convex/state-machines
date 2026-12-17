@@ -15,12 +15,13 @@
 //   trySend(ctx, id, event)       like send, returning `{ status: "done", ... } | { status: "rejected", ... }` instead of throwing on refusal
 //   inspect(ctx, id)              what this caller may do now, and why not, without writing
 //   survey(ctx, id)              internal code: every event its state takes, whoever sends it, decided the same way
-//   purge(ctx, id)               internal code: delete a row in a final state
+//   purge(ctx, id, options)      internal code: delete a row in a final state (or drop its history and failing timers)
+//   purgeMany(ctx, ids, options) internal code: delete a batch of rows atomically in one transaction
 //
 // And the catalog's functions, which `defineFunctions()` registers for the
 // app to export: `deliverEvent` (the loop's deliveries and `ignore` links),
 // `findDueTimers` and `deliverDueTimers` (the loop), `listFailingTimers`,
-// `retryFailingTimers` and `pruneHistory` (an operator's), and
+// `retryFailingTimers`, `pruneHistory` and `deleteSubjectHistory` (an operator's), and
 // `wakeTimerLoop` (for code that writes deadlines itself).
 //
 // `decide` is the one code path send and inspect share, so inspect predicts
@@ -441,6 +442,8 @@ export type SurveyedEvent<K extends string = string> = {
 export type Survey<K extends string = string> = { kind: K; state: { kind: K } & Record<string, unknown>; events: SurveyedEvent<K>[]; timers: { event: string; dueAt: number }[] };
 /** Events to try with their payloads, and rows that might send its links' events (`{ machine, id }`). */
 export type SurveyOptions = { events?: ({ type: string } & Record<string, unknown>)[]; senders?: { machine: string; id: string }[] };
+/** Options for `purge` and `purgeMany`. `force` deletes non-final rows; `dropHistory` deletes up to `limit` (default 500) history and failing-timer rows per call instead of recording `"purged"` facts. */
+export type PurgeOptions = { force?: boolean; dropHistory?: boolean; limit?: number };
 
 export type Machine<DM extends DM0, C> = {
   readonly name: NameOf<C>;
@@ -487,8 +490,10 @@ export type Machine<DM extends DM0, C> = {
    * caller's role check. Null if the row is gone. It doesn't write.
    */
   survey(ctx: ReadCtx<DM> & InternalCtx, id: GenericId<TableOf<C>>, options?: SurveyOptions): Promise<Survey<KindOf<DM, C>> | null>;
-  /** Internal code only: deletes a row whose machines are all in final states (or any, with `force`), and records it. A deadline goes with its row. */
-  purge(ctx: StepCtx<DM> & InternalCtx, id: GenericId<TableOf<C>>, options?: { force?: boolean }): Promise<void>;
+  /** Internal code only: deletes a row whose machines are all in final states (or any, with `force`), recording a `"purged"` fact or, with `dropHistory`, deleting up to `limit` (default 500) history and failing-timer rows across all machines on its table per call. When `more` is true, the row is kept until a follow-up call finishes draining its history. A deadline goes with its row. */
+  purge(ctx: StepCtx<DM> & InternalCtx, id: GenericId<TableOf<C>>, options?: PurgeOptions): Promise<{ deleted: boolean; more: boolean }>;
+  /** Internal code only: deletes multiple rows on this table in one transaction. Deduplicates IDs, skips missing rows, validates finality across all existing rows before writing, and either drops up to `limit` (default 500) scoped history & failing-timer rows per call (`dropHistory`, keeping rows until `more` is false) or records `"purged"` facts in one batched component call. */
+  purgeMany(ctx: StepCtx<DM> & InternalCtx, ids: readonly GenericId<TableOf<C>>[], options?: PurgeOptions): Promise<{ deleted: number; more: boolean }>;
   /** The row's history, oldest first unless `order` is "desc". Empty for a machine with `history: false`. */
   listHistory(ctx: HistoryCtx, id: GenericId<TableOf<C>>, options: { paginationOpts: PaginationOptions; order?: "asc" | "desc" }): Promise<PaginationResult<HistoryEntry>>;
   readonly "~types": { rules: C; table: TableOf<C>; fields: FieldsOf<DM, C>; state: StateOf<DM, C>; kind: KindOf<DM, C> };
@@ -1264,6 +1269,59 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
     },
   };
 
+  function checkLimit(limit: number | undefined) {
+    if (limit !== undefined && (!Number.isFinite(limit) || limit < 1)) throw new Error("`limit` must be a finite number >= 1.");
+  }
+
+  async function purgeRows(ctx: AnyCtx, targets: { id: GenericId<string>; row: Loose }[], options: PurgeOptions, shared: Run): Promise<{ deleted: number; more: boolean }> {
+    const db = raw(ctx);
+    const catalog = catalogOf(runtime);
+    const machines = machinesOn(runtime);
+    const plans = targets.map(({ id, row }) => {
+      // A state the rules don't know (renamed by a refactor) isn't refused.
+      const busy = machines.filter((machine) => machine.manifest.states.some((state) => state.kind === (row[machine.field] as State)?.kind && !state.final));
+      return { id, row, busy };
+    });
+    if (!options.force) {
+      const firstBusy = plans.find((plan) => plan.busy.length);
+      if (firstBusy) {
+        const states = firstBusy.busy.map((machine) => `${machine.name} ${(firstBusy.row[machine.field] as State).kind}`).join(" and ");
+        fail("NOT_FINAL", `The ${table} row is ${states}, not final: send it to a final state first, or force it.`);
+      }
+    }
+    shared.wrote = true;
+    if (options.dropHistory) {
+      // One bounded component call per transaction: keep app rows until `more` is false so callers resume across transactions without hitting limits or orphaning component data.
+      if (catalog.component) {
+        const subjects = plans.flatMap(({ id }) => machines.map((machine) => ({ machine: machine.name, subject: id })));
+        const { more } = await ctx.runMutation(catalog.component.lib.deleteSubjectHistory, {
+          subjects,
+          ...(options.limit !== undefined ? { limit: options.limit } : {}),
+        });
+        if (more) return { deleted: 0, more: true };
+      }
+    } else {
+      // Its deadlines go with it. A failure the component holds for one is stale, and the loop clears it when it next runs.
+      const facts = plans.flatMap(({ id, row, busy }) =>
+        machines
+          .filter((machine) => machine.manifest.history)
+          .map((machine) => ({
+            machine: machine.name,
+            subject: id,
+            kind: "purged" as const,
+            event: "",
+            from: String((row[machine.field] as State)?.kind),
+            to: "",
+            by: "server",
+            reasons: busy.includes(machine) ? ["forced"] : [],
+          })),
+      );
+      if (facts.length) await ctx.runMutation(catalog.component!.lib.record, { facts });
+    }
+    for (const { id } of plans) await db.delete(id);
+    return { deleted: plans.length, more: false };
+  }
+
   // The public machine: what an app calls. Every method needs the machine to be in a catalog.
   const machine = {
     ...{ name, table, field, manifest },
@@ -1315,25 +1373,35 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
       internalOnly(ctx, `${name}.survey`);
       return await survey(ctx, id, options);
     },
-    async purge(ctx: AnyCtx, id: string, options: { force?: boolean } = {}) {
+    async purge(ctx: AnyCtx, id: string, options: PurgeOptions = {}): Promise<{ deleted: boolean; more: boolean }> {
       catalogOf(runtime);
       internalOnly(ctx, `${name}.purge`);
-      await exclusive(ctx, async (shared) => {
+      if (options.dropHistory) checkLimit(options.limit);
+      return await exclusive(ctx, async (shared) => {
         const db = raw(ctx);
         const normal = db.normalizeId(table as never, id);
         const row = (normal && ((await db.get(normal)) as Loose | null)) || fail("NOT_FOUND", `No ${table} row with that ID.`);
-        const machines = machinesOn(runtime);
-        // A state the rules don't know (renamed by a refactor) isn't refused.
-        const busy = machines.filter((machine) => machine.manifest.states.some((state) => state.kind === (row[machine.field] as State)?.kind && !state.final));
-        const states = busy.map((machine) => `${machine.name} ${(row[machine.field] as State).kind}`).join(" and ");
-        if (busy.length && !options.force) fail("NOT_FINAL", `The ${table} row is ${states}, not final: send it to a final state first, or force it.`);
-        shared.wrote = true;
-        // Its deadlines go with it. A failure the component holds for one is stale, and the loop clears it when it next runs.
-        for (const machine of machines) {
-          const [from, reasons] = [String((row[machine.field] as State)?.kind), busy.includes(machine) ? ["forced"] : []];
-          await machine.record(ctx, { subject: id, kind: "purged", event: "", from, to: "", by: { kind: "server" }, reasons });
+        const { deleted, more } = await purgeRows(ctx, [{ id: normal as GenericId<string>, row }], options, shared);
+        return { deleted: deleted > 0, more };
+      });
+    },
+    async purgeMany(ctx: AnyCtx, ids: readonly string[], options: PurgeOptions = {}): Promise<{ deleted: number; more: boolean }> {
+      catalogOf(runtime);
+      internalOnly(ctx, `${name}.purgeMany`);
+      if (options.dropHistory) checkLimit(options.limit);
+      return await exclusive(ctx, async (shared) => {
+        const db = raw(ctx);
+        const seen = new Set<string>();
+        const targets: { id: GenericId<string>; row: Loose }[] = [];
+        for (const id of ids) {
+          const normal = db.normalizeId(table as never, id);
+          if (!normal || seen.has(normal)) continue;
+          seen.add(normal);
+          const row = (await db.get(normal)) as Loose | null;
+          if (row) targets.push({ id: normal as GenericId<string>, row });
         }
-        await db.delete(normal as GenericId<string>);
+        if (!targets.length) return { deleted: 0, more: false };
+        return await purgeRows(ctx, targets, options, shared);
       });
     },
     async listHistory(ctx: HistoryCtx, id: string, { paginationOpts, order }: { paginationOpts: PaginationOptions; order?: "asc" | "desc" }) {
@@ -1349,7 +1417,7 @@ export function defineMachine<Schema extends AnySchema, const C extends Rules>(
 // -------------------------------------------------------------- The catalog
 
 // The one line that exports the catalog's functions, as the load-time errors name it.
-const FUNCTIONS_LINE = "export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory } = machines.defineFunctions();";
+const FUNCTIONS_LINE = "export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory, deleteSubjectHistory } = machines.defineFunctions();";
 
 /**
  * Every machine, in one list, and the app's builders, made from Convex's
@@ -1691,6 +1759,16 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
       if (!catalog.component) return { deleted: 0, more: false };
       return await (ctx as unknown as AnyCtx).runMutation(catalog.component.lib.prune, { before });
     },
+    /** Deletes up to `limit` (default 500) history and failing-timer rows for the given `(machine, subject)` pairs. Run until `more` is false. */
+    async deleteSubjectHistory(ctx: StepCtx<DM> & InternalCtx, args: { subjects: readonly { machine: string; subject: string }[]; limit?: number }) {
+      internalOnly(ctx, "machines.deleteSubjectHistory");
+      if (args.limit !== undefined && (!Number.isFinite(args.limit) || args.limit < 1)) throw new Error("`limit` must be a finite number >= 1.");
+      if (!catalog.component) return { deletedHistory: 0, deletedFailures: 0, more: false };
+      return await (ctx as unknown as AnyCtx).runMutation(catalog.component.lib.deleteSubjectHistory, {
+        subjects: [...args.subjects],
+        ...(args.limit !== undefined ? { limit: args.limit } : {}),
+      });
+    },
   };
   return {
     /** Every machine's manifest, for the diagrams. */
@@ -1705,7 +1783,7 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
     /**
      * The catalog's functions, registered, for convex/machines.ts to export:
      *
-     *   export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory } = machines.defineFunctions();
+     *   export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory, deleteSubjectHistory } = machines.defineFunctions();
      *
      * All are internal. `deliverEvent` runs the loop's deliveries and
      * `ignore` links, and `findDueTimers` and `deliverDueTimers` are the
@@ -1722,6 +1800,10 @@ export function defineMachines<Schema extends AnySchema, const Free extends Stat
         retryFailingTimers: internalMutation({ args: { machine: v.optional(v.string()), state: v.optional(v.string()), event: v.optional(v.string()) }, handler: handlers.retryFailingTimers }),
         wakeTimerLoop: internalMutation({ args: {}, handler: handlers.wakeTimerLoop }),
         pruneHistory: internalMutation({ args: { before: v.number() }, handler: handlers.pruneHistory }),
+        deleteSubjectHistory: internalMutation({
+          args: { subjects: v.array(v.object({ machine: v.string(), subject: v.string() })), limit: v.optional(v.number()) },
+          handler: handlers.deleteSubjectHistory,
+        }),
       };
     },
     /**

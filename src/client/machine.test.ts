@@ -1063,16 +1063,18 @@ describe("purge and the operator's functions", () => {
       (ctx: Ctx) => machines.retryFailingTimers(ctx as never, {}),
       (ctx: Ctx) => machines.wakeTimerLoop(ctx as never),
       (ctx: Ctx) => machines.pruneHistory(ctx as never, { before: Date.now() }),
+      (ctx: Ctx) => machines.deleteSubjectHistory(ctx as never, { subjects: [] }),
+      (ctx: Ctx) => tester.purgeMany(ctx as never, [id]),
     ];
     for (const call of calls) expect(await codeOf(t.run((ctx) => call(ctx)))).toBe("INTERNAL_ONLY");
     expect(await codeOf(t.run(async (ctx) => machines.deliverEvent(await internal(ctx), { machine: "nope", id, event: "DUE" })))).toContain(`No machine "nope" in the catalog.`);
   });
 
-  test("defineFunctions() registers the catalog's seven, all internal, and an operator runs them as they are", async () => {
-    const names = ["deliverEvent", "findDueTimers", "deliverDueTimers", "listFailingTimers", "retryFailingTimers", "wakeTimerLoop", "pruneHistory"] as const;
+  test("defineFunctions() registers the catalog's eight, all internal, and an operator runs them as they are", async () => {
+    const names = ["deliverEvent", "findDueTimers", "deliverDueTimers", "listFailingTimers", "retryFailingTimers", "wakeTimerLoop", "pruneHistory", "deleteSubjectHistory"] as const;
     expect(Object.fromEntries(names.map((name) => [name, kindOf(fixture[name])]))).toEqual({
       ...{ deliverEvent: "internal mutation", findDueTimers: "internal query", deliverDueTimers: "internal mutation", listFailingTimers: "internal query" },
-      ...{ retryFailingTimers: "internal mutation", wakeTimerLoop: "internal mutation", pruneHistory: "internal mutation" },
+      ...{ retryFailingTimers: "internal mutation", wakeTimerLoop: "internal mutation", pruneHistory: "internal mutation", deleteSubjectHistory: "internal mutation" },
     });
     const t = initFixtureTest();
     const [id] = await makeTesters(t, 1);
@@ -1083,6 +1085,12 @@ describe("purge and the operator's functions", () => {
     expect(await t.mutation(makeFunctionReference<"mutation", Record<string, never>, null>("fixtures/machines.fixture:wakeTimerLoop"), {})).toBeNull();
     const prune = makeFunctionReference<"mutation", { before: number }, { deleted: number; more: boolean }>("fixtures/machines.fixture:pruneHistory");
     expect(await t.mutation(prune, { before: 0 })).toEqual({ deleted: 0, more: false });
+    const drop = makeFunctionReference<
+      "mutation",
+      { subjects: { machine: string; subject: string }[]; limit?: number },
+      { deletedHistory: number; deletedFailures: number; more: boolean }
+    >("fixtures/machines.fixture:deleteSubjectHistory");
+    expect(await t.mutation(drop, { subjects: [] })).toEqual({ deletedHistory: 0, deletedFailures: 0, more: false });
   });
 });
 

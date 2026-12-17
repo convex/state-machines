@@ -422,7 +422,7 @@ export const machines = defineMachines(schema, [power, color, job, poll, room, g
   component: components.stateMachines,
   functions: { deliverEvent: makeFunctionReference("fixtures/machines.fixture:deliverEvent") as unknown as DeliveryRef, findDueTimers: ref("findDueTimers"), deliverDueTimers: ref("deliverDueTimers") },
 });
-export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory } = machines.defineFunctions();
+export const { deliverEvent, findDueTimers, deliverDueTimers, listFailingTimers, retryFailingTimers, wakeTimerLoop, pruneHistory, deleteSubjectHistory } = machines.defineFunctions();
 
 // A kit's BUILD through the app's builder, which fails the mutation when a create failed, caught or not.
 export const buildKit = machines.mutation({
