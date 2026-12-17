@@ -2,7 +2,7 @@
 
 Write your app's lifecycles (an order, a build, a booking) as state machines that run inside your own Convex mutations. The rules are plain data, so the diagram is drawn from the same rules the code runs and can't drift from it. The state is a typed field on your own row, so you query it like any other field.
 
-It's a Convex component, `@convex-dev/state-machines`: a library your mutations call, and a small component that keeps each machine's history. It's experimental: not published to npm yet.
+It's a Convex component, `@convex-dev/state-machines`: a library your mutations call, and a small component that keeps each machine's history. It's experimental.
 
 ## Why
 
@@ -27,10 +27,10 @@ The great thing about doing this on Convex is that the states live right in your
 
 ## Install
 
-It isn't on npm yet, so install it from GitHub (you need access to the repository):
+Install it from npm:
 
 ```bash
-npm install github:convex/state-machines
+npm install @convex-dev/state-machines
 ```
 
 Then install its component in `convex/convex.config.ts`. It keeps history and runs the timers' loop, on a Batch Worker of its own:
