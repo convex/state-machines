@@ -2,7 +2,7 @@
 "@convex-dev/state-machines": minor
 ---
 
-Timers are now a deadline field in the row's state, delivered by one loop on the component's own Batch Worker, and machine definitions are checked more strictly. Apps with timers need a migration: see the upgrade steps below.
+Timers are now a deadline field in the row's state, delivered by one loop on the component's own Batch Worker, and machine definitions are checked more strictly. Apps with timers need a migration: see the upgrade steps below (#32).
 
 - A machine now fails to load if it relies on an inherited JavaScript
   method for a missing rule or implementation, lists the same creation
