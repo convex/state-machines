@@ -62,11 +62,52 @@
         "kind": "capturing",
         "description": "We have asked the payment provider to take the money and are waiting for its answer.",
         "data": [
-          "authorisationId"
+          "authorisationId",
+          "opId",
+          "reconcileAt"
         ],
         "fields": [
           {
             "name": "authorisationId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "reconcileAt",
+            "type": "number",
+            "optional": false
+          }
+        ],
+        "final": false,
+        "timers": [
+          {
+            "event": "CHECK_CAPTURE",
+            "at": "reconcileAt",
+            "after": 300000,
+            "description": "Five minutes have passed without a capture result."
+          }
+        ]
+      },
+      {
+        "kind": "capture_review",
+        "description": "Check the capture with the provider. If the receipt is missing, staff must follow up.",
+        "data": [
+          "authorisationId",
+          "opId"
+        ],
+        "fields": [
+          {
+            "name": "authorisationId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "opId",
             "type": "string",
             "optional": false
           }
@@ -100,11 +141,52 @@
         "kind": "refunding",
         "description": "The goods came back and the refund is with the payment provider.",
         "data": [
-          "chargeId"
+          "chargeId",
+          "opId",
+          "reconcileAt"
         ],
         "fields": [
           {
             "name": "chargeId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "reconcileAt",
+            "type": "number",
+            "optional": false
+          }
+        ],
+        "final": false,
+        "timers": [
+          {
+            "event": "CHECK_REFUND",
+            "at": "reconcileAt",
+            "after": 300000,
+            "description": "Five minutes have passed without a refund result."
+          }
+        ]
+      },
+      {
+        "kind": "refund_review",
+        "description": "Check the refund with the provider. If the receipt is missing, staff must follow up.",
+        "data": [
+          "chargeId",
+          "opId"
+        ],
+        "fields": [
+          {
+            "name": "chargeId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "opId",
             "type": "string",
             "optional": false
           }
@@ -171,6 +253,20 @@
         "payload": []
       },
       {
+        "type": "RECEIPT_READY",
+        "from": "server",
+        "fields": [
+          "opId"
+        ],
+        "payload": [
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": false
+          }
+        ]
+      },
+      {
         "type": "AUTHORISED",
         "from": "server",
         "fields": [
@@ -228,7 +324,12 @@
     "callers": {
       "customer": "Only the customer who placed the order can do that."
     },
-    "guards": {},
+    "guards": {
+      "matchingKey": "This receipt belongs to another operation.",
+      "paid": "The provider has no successful charge for this operation.",
+      "declined": "The provider has no decline for this operation.",
+      "refunded": "The provider has no refund for this operation."
+    },
     "transitions": [
       {
         "from": "start",
@@ -272,6 +373,9 @@
         "to": "voided",
         "guards": [],
         "effect": "cancelFree",
+        "jobs": [
+          "releaseHold"
+        ],
         "sends": [
           {
             "machine": "fulfillment",
@@ -288,6 +392,9 @@
         "to": "capturing",
         "guards": [],
         "effect": "requestCapture",
+        "jobs": [
+          "capture"
+        ],
         "sends": [],
         "creates": [],
         "description": "The window is over, so we ask the provider to take the money."
@@ -298,6 +405,9 @@
         "to": "voided",
         "guards": [],
         "effect": "cancelFree",
+        "jobs": [
+          "releaseHold"
+        ],
         "sends": [
           {
             "machine": "fulfillment",
@@ -307,6 +417,58 @@
         ],
         "creates": [],
         "description": "The customer cancels before any money is taken; the stock goes back on the shelf, any card hold is released, and the order won't be sent."
+      },
+      {
+        "from": "capturing",
+        "event": "CHECK_CAPTURE",
+        "to": "captured",
+        "guards": [
+          "paid"
+        ],
+        "effect": "recordCapture",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 1,
+          "of": 3
+        },
+        "description": "The provider confirms the money has been taken."
+      },
+      {
+        "from": "capturing",
+        "event": "CHECK_CAPTURE",
+        "to": "voided",
+        "guards": [
+          "declined"
+        ],
+        "effect": "decline",
+        "sends": [
+          {
+            "machine": "fulfillment",
+            "event": "ORDER_CANCELLED",
+            "onRefused": "ignore"
+          }
+        ],
+        "creates": [],
+        "order": {
+          "index": 2,
+          "of": 3
+        },
+        "description": "The provider declines the charge; the order is called off, its stock goes back, and it won't be sent."
+      },
+      {
+        "from": "capturing",
+        "event": "CHECK_CAPTURE",
+        "to": "capture_review",
+        "guards": [],
+        "effect": "reviewCapture",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 3,
+          "of": 3
+        },
+        "description": "The capture result is unknown. Hold the stock for review."
       },
       {
         "from": "capturing",
@@ -335,14 +497,85 @@
         "description": "The provider declines the charge; the order is called off, its stock goes back, and it won't be sent."
       },
       {
+        "from": "capture_review",
+        "event": "CAPTURED",
+        "to": "captured",
+        "guards": [],
+        "effect": "recordCapture",
+        "sends": [],
+        "creates": [],
+        "description": "The provider confirms the money has been taken."
+      },
+      {
+        "from": "capture_review",
+        "event": "CAPTURE_FAILED",
+        "to": "voided",
+        "guards": [],
+        "effect": "decline",
+        "sends": [
+          {
+            "machine": "fulfillment",
+            "event": "ORDER_CANCELLED",
+            "onRefused": "rollback"
+          }
+        ],
+        "creates": [],
+        "description": "The provider declines the charge; the order is called off, its stock goes back, and it won't be sent."
+      },
+      {
+        "from": "capture_review",
+        "event": "RECEIPT_READY",
+        "to": "capturing",
+        "guards": [
+          "matchingKey"
+        ],
+        "effect": "requestCapture",
+        "sends": [],
+        "creates": [],
+        "description": "The delayed receipt is available. Restart the check without charging again."
+      },
+      {
         "from": "captured",
         "event": "RETURNED",
         "to": "refunding",
         "guards": [],
         "effect": "requestRefund",
+        "jobs": [
+          "refund"
+        ],
         "sends": [],
         "creates": [],
         "description": "The warehouse has received the goods back, so we ask the provider to refund the customer."
+      },
+      {
+        "from": "refunding",
+        "event": "CHECK_REFUND",
+        "to": "refunded",
+        "guards": [
+          "refunded"
+        ],
+        "effect": "recordRefund",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 1,
+          "of": 2
+        },
+        "description": "The provider confirms the customer has their money back."
+      },
+      {
+        "from": "refunding",
+        "event": "CHECK_REFUND",
+        "to": "refund_review",
+        "guards": [],
+        "effect": "reviewRefund",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 2,
+          "of": 2
+        },
+        "description": "The refund result is unknown. Flag it for review."
       },
       {
         "from": "refunding",
@@ -353,6 +586,28 @@
         "sends": [],
         "creates": [],
         "description": "The provider confirms the customer has their money back."
+      },
+      {
+        "from": "refund_review",
+        "event": "REFUNDED",
+        "to": "refunded",
+        "guards": [],
+        "effect": "recordRefund",
+        "sends": [],
+        "creates": [],
+        "description": "The provider confirms the customer has their money back."
+      },
+      {
+        "from": "refund_review",
+        "event": "RECEIPT_READY",
+        "to": "refunding",
+        "guards": [
+          "matchingKey"
+        ],
+        "effect": "requestRefund",
+        "sends": [],
+        "creates": [],
+        "description": "The delayed receipt is available. Restart the check without refunding again."
       }
     ]
   },
@@ -652,10 +907,16 @@
         "kind": "active",
         "description": "The subscription is paid up and the customer has full access for the current period.",
         "data": [
+          "paidInvoiceId?",
           "periodStart",
           "periodEnd"
         ],
         "fields": [
+          {
+            "name": "paidInvoiceId",
+            "type": "string",
+            "optional": true
+          },
           {
             "name": "periodStart",
             "type": "number",
@@ -716,7 +977,9 @@
         "data": [
           "invoiceId",
           "failedAt",
-          "retries"
+          "retries",
+          "opId",
+          "reconcileAt"
         ],
         "fields": [
           {
@@ -732,6 +995,57 @@
           {
             "name": "retries",
             "type": "number",
+            "optional": false
+          },
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "reconcileAt",
+            "type": "number",
+            "optional": false
+          }
+        ],
+        "final": false,
+        "timers": [
+          {
+            "event": "CHECK_CHARGE",
+            "at": "reconcileAt",
+            "after": 300000,
+            "description": "Five minutes have passed without an answer to the retry."
+          }
+        ]
+      },
+      {
+        "kind": "charge_review",
+        "description": "Check the invoice with the provider. The customer keeps access while staff investigate a missing receipt.",
+        "data": [
+          "invoiceId",
+          "failedAt",
+          "retries",
+          "opId"
+        ],
+        "fields": [
+          {
+            "name": "invoiceId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "failedAt",
+            "type": "number",
+            "optional": false
+          },
+          {
+            "name": "retries",
+            "type": "number",
+            "optional": false
+          },
+          {
+            "name": "opId",
+            "type": "string",
             "optional": false
           }
         ],
@@ -793,6 +1107,7 @@
         "description": "The subscription has ended, at the customer's request or because they didn't pay; access is gone.",
         "data": [
           "canceledAt",
+          "reviewOpId?",
           "reason"
         ],
         "fields": [
@@ -800,6 +1115,11 @@
             "name": "canceledAt",
             "type": "number",
             "optional": false
+          },
+          {
+            "name": "reviewOpId",
+            "type": "string",
+            "optional": true
           },
           {
             "name": "reason",
@@ -859,10 +1179,26 @@
         "payload": []
       },
       {
+        "type": "RECEIPT_READY",
+        "from": "server",
+        "fields": [
+          "opId"
+        ],
+        "payload": [
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": false
+          }
+        ]
+      },
+      {
         "type": "RENEWED",
         "from": "server",
         "fields": [
           "occurredAt",
+          "invoiceId",
+          "opId?",
           "periodStart",
           "periodEnd"
         ],
@@ -871,6 +1207,16 @@
             "name": "occurredAt",
             "type": "number",
             "optional": false
+          },
+          {
+            "name": "invoiceId",
+            "type": "string",
+            "optional": false
+          },
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": true
           },
           {
             "name": "periodStart",
@@ -889,7 +1235,8 @@
         "from": "server",
         "fields": [
           "occurredAt",
-          "invoiceId"
+          "invoiceId",
+          "opId?"
         ],
         "payload": [
           {
@@ -901,6 +1248,11 @@
             "name": "invoiceId",
             "type": "string",
             "optional": false
+          },
+          {
+            "name": "opId",
+            "type": "string",
+            "optional": true
           }
         ]
       }
@@ -909,6 +1261,11 @@
       "customer": "Only the subscribed account can do that."
     },
     "guards": {
+      "paid": "The provider has no successful retry for this operation.",
+      "declined": "The provider has no decline for this operation.",
+      "currentAttempt": "This result belongs to a different attempt.",
+      "unpaidInvoice": "This invoice has already been paid.",
+      "sameInvoice": "This result belongs to a different invoice.",
       "newer": "The provider sent a newer event, already applied, so this older one is ignored.",
       "retriesLeft": "That was the last retry.",
       "futureDate": "Pick a date to resume in the future.",
@@ -961,7 +1318,8 @@
         "event": "RENEWED",
         "to": null,
         "guards": [
-          "newer"
+          "newer",
+          "currentAttempt"
         ],
         "effect": "renew",
         "sends": [],
@@ -973,7 +1331,9 @@
         "event": "PAYMENT_FAILED",
         "to": "past_due",
         "guards": [
-          "newer"
+          "newer",
+          "currentAttempt",
+          "unpaidInvoice"
         ],
         "effect": "startDunning",
         "sends": [],
@@ -1020,6 +1380,9 @@
         "to": "charging",
         "guards": [],
         "effect": "retryCharge",
+        "jobs": [
+          "retryInvoice"
+        ],
         "sends": [],
         "creates": [],
         "description": "It's time to retry, so we ask the provider to charge the failed invoice again."
@@ -1029,7 +1392,9 @@
         "event": "RENEWED",
         "to": "active",
         "guards": [
-          "newer"
+          "newer",
+          "currentAttempt",
+          "sameInvoice"
         ],
         "effect": "renew",
         "sends": [],
@@ -1048,10 +1413,75 @@
       },
       {
         "from": "charging",
+        "event": "CHECK_CHARGE",
+        "to": "active",
+        "guards": [
+          "paid"
+        ],
+        "effect": "recoverRenewal",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 1,
+          "of": 4
+        },
+        "description": "The receipt confirms the retry was paid."
+      },
+      {
+        "from": "charging",
+        "event": "CHECK_CHARGE",
+        "to": "past_due",
+        "guards": [
+          "declined",
+          "retriesLeft"
+        ],
+        "effect": "nextRetry",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 2,
+          "of": 4
+        },
+        "description": "The receipt confirms a decline. Wait for the next retry."
+      },
+      {
+        "from": "charging",
+        "event": "CHECK_CHARGE",
+        "to": "grace",
+        "guards": [
+          "declined"
+        ],
+        "effect": "startGrace",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 3,
+          "of": 4
+        },
+        "description": "The receipt confirms the last retry failed."
+      },
+      {
+        "from": "charging",
+        "event": "CHECK_CHARGE",
+        "to": "charge_review",
+        "guards": [],
+        "effect": "reviewCharge",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 4,
+          "of": 4
+        },
+        "description": "The retry result is unknown. Flag the invoice for review."
+      },
+      {
+        "from": "charging",
         "event": "PAYMENT_FAILED",
         "to": "past_due",
         "guards": [
           "newer",
+          "currentAttempt",
+          "sameInvoice",
           "retriesLeft"
         ],
         "effect": "nextRetry",
@@ -1068,7 +1498,9 @@
         "event": "PAYMENT_FAILED",
         "to": "grace",
         "guards": [
-          "newer"
+          "newer",
+          "currentAttempt",
+          "sameInvoice"
         ],
         "effect": "startGrace",
         "sends": [],
@@ -1084,7 +1516,9 @@
         "event": "RENEWED",
         "to": "active",
         "guards": [
-          "newer"
+          "newer",
+          "currentAttempt",
+          "sameInvoice"
         ],
         "effect": "renew",
         "sends": [],
@@ -1102,6 +1536,79 @@
         "description": "The customer cancels their subscription; it ends straight away."
       },
       {
+        "from": "charge_review",
+        "event": "PAYMENT_FAILED",
+        "to": "past_due",
+        "guards": [
+          "newer",
+          "currentAttempt",
+          "sameInvoice",
+          "retriesLeft"
+        ],
+        "effect": "nextRetry",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 1,
+          "of": 2
+        },
+        "description": "The retry failed but there are retries left, so we wait for the next one."
+      },
+      {
+        "from": "charge_review",
+        "event": "PAYMENT_FAILED",
+        "to": "grace",
+        "guards": [
+          "newer",
+          "currentAttempt",
+          "sameInvoice"
+        ],
+        "effect": "startGrace",
+        "sends": [],
+        "creates": [],
+        "order": {
+          "index": 2,
+          "of": 2
+        },
+        "description": "The last retry failed too, so the customer gets a final 3 days before the subscription ends."
+      },
+      {
+        "from": "charge_review",
+        "event": "RENEWED",
+        "to": "active",
+        "guards": [
+          "newer",
+          "currentAttempt",
+          "sameInvoice"
+        ],
+        "effect": "renew",
+        "sends": [],
+        "creates": [],
+        "description": "The provider reports the overdue invoice paid after all; the subscription is back in good standing for a new period."
+      },
+      {
+        "from": "charge_review",
+        "event": "CANCEL",
+        "to": "canceled",
+        "guards": [],
+        "effect": "cancelRequested",
+        "sends": [],
+        "creates": [],
+        "description": "The customer cancels their subscription; it ends straight away."
+      },
+      {
+        "from": "charge_review",
+        "event": "RECEIPT_READY",
+        "to": "charging",
+        "guards": [
+          "currentAttempt"
+        ],
+        "effect": "resumeCheck",
+        "sends": [],
+        "creates": [],
+        "description": "The delayed receipt is available. Restart the check without charging again."
+      },
+      {
         "from": "grace",
         "event": "GRACE_OVER",
         "to": "canceled",
@@ -1116,7 +1623,9 @@
         "event": "RENEWED",
         "to": "active",
         "guards": [
-          "newer"
+          "newer",
+          "currentAttempt",
+          "sameInvoice"
         ],
         "effect": "renew",
         "sends": [],

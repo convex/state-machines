@@ -9,7 +9,7 @@ import business from "../data/business.manifests.json";
 import coordination from "../data/coordination.manifests.json";
 import letsBuildIt from "../data/lets-build-it.manifests.json";
 import blog from "./fixtures/blog.manifests.json";
-import { layout } from "./layout";
+import { layout, placeDoors } from "./layout";
 import { measure, type Score } from "./measure";
 import type { Manifest } from "./types";
 
@@ -31,6 +31,45 @@ describe("layout", () => {
         expect(was, `no baseline for ${key} ${dir}: run UPDATE_LAYOUT_BASELINE=1 npm test`).toBeDefined();
         for (const name of GUARDED) expect(score[name], `${name} (${width}x${height})`).toBeLessThanOrEqual(was[name]);
       });
+
+  test("failed renewals and receipt reviews stay off the normal path without losing any arrows", () => {
+    const subscription = examples.business.find((m) => m.name === "subscription")!;
+    const payment = examples.business.find((m) => m.name === "payment")!;
+    const camelCase = { ...subscription, transitions: subscription.transitions.map((t) => t.event === "PAYMENT_FAILED" ? { ...t, event: "paymentFailed" } : t) };
+    for (const m of [subscription, camelCase, payment]) {
+      const lay = layout(m);
+      expect(lay.spine).toEqual(m === payment ? ["awaiting", "authorised", "capturing", "captured"] : ["trialing", "active", "paused"]);
+      for (const t of m.transitions) expect(lay.byId[`${t.from}>${t.to ?? t.from}`].events).toContain(t.event);
+    }
+    const path = ["trialing", "active", "past_due", "charging"];
+    expect(layout(subscription, {}, path).spine).toEqual(path);
+  });
+
+  test("a polling timer can finish normally on its last branch even when the next state allows a recheck", () => {
+    const source = examples.business.find((m) => m.name === "payment")!;
+    const m: Manifest = {
+      ...source,
+      states: ["polling", "ready_for_review", "done"].map((kind) => ({ kind, final: kind === "done", data: [], timers: kind === "polling" ? [{ event: "POLL", at: "nextAt" }] : [] })),
+      transitions: [
+        { from: "start", event: "BEGIN", to: "polling" },
+        { from: "polling", event: "POLL", to: null, order: { index: 1, of: 2 }, guards: ["pending"] },
+        { from: "polling", event: "POLL", to: "ready_for_review", order: { index: 2, of: 2 } },
+        { from: "ready_for_review", event: "RECHECK", to: "polling" },
+        { from: "ready_for_review", event: "FINISH", to: "done" },
+      ].map((t) => ({ guards: [], sends: [], creates: [], ...t })),
+    };
+    expect(layout(m).spine).toEqual(["polling", "ready_for_review", "done"]);
+  });
+
+  test("the vertical payment diagram fits a capture failure with its input and lock icons", () => {
+    const m = examples.business.find((item) => item.name === "payment")!;
+    const lay = layout(m, { capture_review: { w: 208, h: 38 } }, undefined, "vertical");
+    const edge = lay.byId["capture_review>voided"];
+    const w = 36 + 116 + 16 + 17; // base, label at 1.25 scale, input, lock
+    const at = placeDoors(lay, "capture_review", [{ key: "failure", edge, w }]).failure;
+    expect(at.x - w / 2).toBeGreaterThan(lay.boxes.capture_review.x + lay.boxes.capture_review.w);
+    expect(at.x + w / 2).toBeLessThan(lay.boxes.voided.x);
+  });
 
   test("the happy path is a straight line, both ways round", () => {
     for (const { m } of machines)

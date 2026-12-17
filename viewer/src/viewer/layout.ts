@@ -18,7 +18,7 @@
 // swapped to x and y at the end. Text is drawn upright on the boxes, so nothing
 // is rotated.
 import type { Manifest } from "./types";
-import { cross, hitsRect, inset, tangles } from "./tangles";
+import { cross, hitsRect, inset, tangles, textW } from "./tangles";
 import { human, unhappy } from "./words";
 
 export type Pt = { x: number; y: number };
@@ -169,6 +169,24 @@ function firstPlan(m: Manifest, path?: string[]) {
     if (!succ[item.from].includes(item.to)) succ[item.from].push(item.to);
     if (!preds[item.to].includes(item.from)) preds[item.to].push(item.from);
   }
+  // A failure or a timer sending work for review can be longer than the
+  // normal route. Keep every arrow, but only follow a pair on the happy
+  // path if some event can take it without going through recovery.
+  const ordinary = new Set<string>();
+  const detours = new Set<string>();
+  const timers = new Set(m.states.flatMap((state) => state.timers.map(({ event }) => `${state.kind}>${event}`)));
+  for (const { from, to, event, order } of m.transitions) {
+    if (!to || from === "start" || from === to) continue;
+    const pair = `${from}>${to}`;
+    // A timer fallback is a detour only if it can return to this state
+    // and every other destination is already reachable in one step.
+    // A required review on the way to a new destination stays on the path.
+    const lastChoice = order && order.of > 1 && order.index === order.of;
+    const isDetour = lastChoice && timers.has(`${from}>${event}`) && succ[to]?.includes(from)
+      && succ[to].every((next) => next === from || succ[from].includes(next));
+    if (isDetour) detours.add(pair);
+    else if (!/\bfailed$/i.test(human(event))) ordinary.add(pair);
+  }
   const starts = unique(m.transitions.filter((item) => item.from === "start" && item.to).map((item) => item.to!));
   const first = starts[0] ?? kinds[0];
   const good = (kind: string) => kind === first || !unhappy(kind);
@@ -182,7 +200,7 @@ function firstPlan(m: Manifest, path?: string[]) {
       const at = trail[trail.length - 1];
       if ((target === undefined || at === target) && trail.length > best.length) best = trail;
       if (at === target || budget-- < 0) return;
-      for (const next of succ[at]) if (good(next) && !trail.includes(next)) walk([...trail, next]);
+      for (const next of succ[at]) if (good(next) && ordinary.has(`${at}>${next}`) && !trail.includes(next)) walk([...trail, next]);
     };
     walk([first]);
     return best;
@@ -213,7 +231,8 @@ function firstPlan(m: Manifest, path?: string[]) {
   const rest = kinds.filter((kind) => !onSpine.has(kind)).sort((a, b) => col[a] - col[b] || kinds.indexOf(a) - kinds.indexOf(b));
   for (const kind of rest) {
     const off = preds[kind].filter((pred) => !onSpine.has(pred) && pred in lane);
-    const below = final.has(kind) || unhappy(kind) || (!preds[kind].some((pred) => onSpine.has(pred)) && off.some((pred) => lane[pred] > 0)) || !preds[kind].length;
+    const isTimerDetour = preds[kind].some((pred) => onSpine.has(pred) && detours.has(`${pred}>${kind}`) && !ordinary.has(`${pred}>${kind}`));
+    const below = isTimerDetour || final.has(kind) || unhappy(kind) || (!preds[kind].some((pred) => onSpine.has(pred)) && off.some((pred) => lane[pred] > 0)) || !preds[kind].length;
     const step = below ? 1 : -1;
     let at = step;
     while (taken.has(`${col[kind]}:${at}`)) at += step;
@@ -273,7 +292,24 @@ function compute(m: Manifest, extra: Extra, path: string[] | undefined, dir: Dir
   };
   // Vertical: a lane is a column of boxes, all as wide as its widest, centred on the path's lane at 0.
   const laneW = (l: number) => Math.max(w, ...kinds.filter((kind) => lane[kind] === l).map((kind) => extra[kind]?.w ?? 0));
-  const laneStart = (l: number): number => (l === 0 ? -laneW(0) / 2 : l > 0 ? laneStart(l - 1) + laneW(l - 1) + LANE_GAP_V : laneStart(l + 1) - LANE_GAP_V - laneW(l));
+  // A straight arrow between neighbours has nowhere else for its event
+  // label. Reserve its width in just that gap, before placing the boxes.
+  const gapsByLane = new Map<number, number>();
+  if (vertical) {
+    const inputs = new Set(m.events.filter((e) => e.fields.length).map((e) => e.type));
+    for (const { from, to, event } of m.transitions) {
+      if (!to || col[from] !== col[to] || Math.abs(lane[from] - lane[to]) !== 1) continue;
+      const left = Math.min(lane[from], lane[to]);
+      // Diagram scales text up to 1.25 and adds icons for timed,
+      // input and blocked events. Leave 8px clear of each box.
+      const timer = m.states.find((state) => state.kind === from)?.timers.some((item) => item.event === event);
+      const icons = (timer ? 28 * 1.25 : 0) + (inputs.has(event) ? 16 : 0) + 17;
+      const width = Math.ceil(36 + textW(human(event), 12 * 1.25) + icons) + 16;
+      gapsByLane.set(left, Math.max(gapsByLane.get(left) ?? LANE_GAP_V, width));
+    }
+  }
+  const laneGap = (left: number) => gapsByLane.get(left) ?? LANE_GAP_V;
+  const laneStart = (l: number): number => (l === 0 ? -laneW(0) / 2 : l > 0 ? laneStart(l - 1) + laneW(l - 1) + laneGap(l - 1) : laneStart(l + 1) - laneGap(l) - laneW(l));
   /** Where a lane's boxes begin, across the path: what an arrow running in the gap before it keeps clear of. */
   const crossStart = (l: number) => (vertical ? laneStart(l) : laneY(l) - H / 2);
   // A box's width across its lane (vertical) or column: the widest of the others there, unless it grows alone.
@@ -975,7 +1011,8 @@ export function placeDoors(lay: Layout, kind: string, specs: DoorSpec[]): Record
       const boxes = lay.kinds.map((other) => lay.boxes[other]);
       const score = ({ at: p, cost }: { at: Pt; cost: number }) => {
         const rect = { l: p.x - w / 2 + 1, t: p.y - DOOR_H / 2 + 1, r: p.x + w / 2 - 1, b: p.y + DOOR_H / 2 - 1 };
-        let total = cost + (hits(p, w) ? 1000 : 0);
+        // A clear spot further along a long arrow beats a nearby collision.
+        let total = 100 * cost / (100 + cost) + (hits(p, w) ? 1000 : 0);
         for (const b of boxes) if (rect.l < b.x + b.w + 2 && b.x - 2 < rect.r && rect.t < b.y + b.h + 2 && b.y - 2 < rect.b) total += 300;
         for (const other of others) if (other.slice(1).some((q, i) => hitsRect([other[i], q], rect))) total += 100;
         return total;
