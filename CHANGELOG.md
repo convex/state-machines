@@ -101,7 +101,7 @@ Upgrading an app with timers:
    `internalMutation` from `_generated/server`: for each row in a timed state,
    set `state.<at>` to the `dueAt` of the matching `stateTimers` entry (by
    event). For an `after` timer with no entry, choose now, or now + `after`.
-3. Upgrade, write each timer as `{ at, after }`, and make the fields
+3. Upgrade, write each timer as `{ at }` or `{ at, after }`, and make the fields
    required. Convex refuses the deploy if a row lacks one, so run the
    backfill again just before. A row in a timed state without its deadline
    fails on any step, and the loop never finds it.
