@@ -36,12 +36,7 @@
     "test:site": "node site/scripts/test.mjs",
     "diagrams": "npm run diagrams --workspaces --if-present",
     "check": "npm run build && npm run build:viewer && npm run typecheck && npm run lint && npm test && npm run test:viewer && npm run test:site && npm run diagrams:check --workspaces --if-present && npm run check:probes -w examples/coordination",
-    "prepare": "npm run build",
-    "preversion": "npm ci && npm run build:clean && npm run check",
-    "alpha": "npm version prerelease --preid alpha && npm publish --tag alpha && git push --follow-tags",
-    "release": "npm version patch && npm publish && git push --follow-tags",
-    "version": "(npm whoami || npm login) && vim -c 'normal o' -c 'normal o## '$npm_package_version CHANGELOG.md && prettier -w CHANGELOG.md && git add CHANGELOG.md",
-    "prepack": "npm run build:viewer"
+    "prepare": "npm run build"
   },
   "files": [
     "dist",
@@ -52,7 +47,8 @@
     "!src/client/_generated",
     "!src/eslint/fixture",
     "!src/eslint/testing.js",
-    "!src/eslint/tsconfig.json"
+    "!src/eslint/tsconfig.json",
+    "CHANGELOG.md"
   ],
   "exports": {
     "./package.json": "./package.json",
@@ -96,6 +92,8 @@
     "convex-helpers": "0.1.128"
   },
   "devDependencies": {
+    "@changesets/changelog-github": "1.0.1",
+    "@changesets/cli": "3.0.3",
     "@convex-dev/eslint-plugin": "^5.0.0",
     "@edge-runtime/vm": "^5.0.0",
     "@eslint/js": "^10.0.1",
